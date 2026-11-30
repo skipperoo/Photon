@@ -3,6 +3,8 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
+#include <QSharedPointer>
 #include <QQuickWindow>
 #include <QSGNode>
 #include <QSGSimpleTextureNode>
@@ -175,6 +177,10 @@ class RawViewport : public QQuickItem {
                  maskFeatherChanged)
   Q_PROPERTY(float focusDetect READ focusDetect WRITE setFocusDetect NOTIFY
                  focusDetectChanged)
+  // White-balance picker mode; the QML interaction layer shows the pipette
+  // cursor and the loupe, and applies a click.
+  Q_PROPERTY(bool pickingWhiteBalance READ pickingWhiteBalance WRITE
+                 setPickingWhiteBalance NOTIFY pickingWhiteBalanceChanged)
   Q_PROPERTY(bool showSharpenMask READ showSharpenMask WRITE setShowSharpenMask
                  NOTIFY showSharpenMaskChanged)
   Q_PROPERTY(bool denoiseEnabled READ denoiseEnabled WRITE setDenoiseEnabled
@@ -712,6 +718,27 @@ class RawViewport : public QQuickItem {
     m_engine.applySettings(settings);
   }
   Q_INVOKABLE void commitEdit() { m_engine.commitEdit(); }
+
+  bool pickingWhiteBalance() const { return m_pickingWhiteBalance; }
+  void setPickingWhiteBalance(bool on);
+  // Shows the pipette cursor over `item` (the interaction layer above the
+  // viewport: the topmost item under the pointer decides the cursor).
+  Q_INVOKABLE void setPipetteCursor(QQuickItem* item, bool on);
+  // What the picker would set for the point (x, y) in viewport coordinates,
+  // from the source under a `size` x `size` viewport-pixel square:
+  // {valid, kelvinMode, temperatureKelvin | temperature, tint, clamped,
+  //  current values (fromKelvin | fromTemperature, fromTint)}; valid false
+  // outside the image, or with busy true while the engine is busy.
+  // (A QVariant holding the map: QML's AOT compiler crashed reading the
+  // fields of a QVariantMap return type, Qt 6.11.)
+  Q_INVOKABLE QVariant whiteBalanceAt(qreal x, qreal y, qreal size = 10.0);
+  // Applies the pick at (x, y) as one history step ("White Balance").
+  Q_INVOKABLE bool applyWhiteBalanceAt(qreal x, qreal y, qreal size = 10.0);
+  // The per-channel median of the rendered pixels in the 10 x 10 viewport
+  // square at (x, y): `item` (the loupe's magnified render) is grabbed, or,
+  // where items cannot be grabbed (the remote session's offscreen window),
+  // the window. Delivered by displayedColorSampled; one grab at a time.
+  Q_INVOKABLE void sampleDisplayedColor(QQuickItem* item, qreal x, qreal y);
   Q_INVOKABLE void reloadWithGeometry() { m_engine.reloadWithGeometry(); }
   Q_INVOKABLE void enterCropMode() { m_engine.enterCropMode(); }
   Q_INVOKABLE void exitCropMode() { m_engine.exitCropMode(); }
@@ -805,6 +832,8 @@ class RawViewport : public QQuickItem {
   void maskFeatherChanged();
   void focusDetectChanged();
   void showSharpenMaskChanged();
+  void pickingWhiteBalanceChanged();
+  void displayedColorSampled(const QColor& color, const QString& hex);
   void denoiseEnabledChanged();
   void isDenoisingChanged();
   void toneBandScaleChanged();
@@ -894,6 +923,8 @@ class RawViewport : public QQuickItem {
   RawEngine m_engine;
   float m_zoom = 1.0f;
   bool m_showSharpenMask = false;
+  bool m_pickingWhiteBalance = false;
+  QSharedPointer<QQuickItemGrabResult> m_colorGrab;
   QPointF m_panOffset = QPointF(0, 0);
   QRectF m_imageRect;
   // The normalized part of the image the current texture covers (render

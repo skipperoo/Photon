@@ -4,8 +4,21 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.6.4] - 2026-11-30
+
+### Highlights
+
+- **White balance picker.** Click the pipette next to White Balance, then click something that should be neutral grey or white. A loupe follows the cursor with the magnified pixels, their colour and hex code, and the Temperature and Tint a click would set. Esc cancels.
+- **The Temperature slider shows the camera's own white balance** (for example 5330 K) instead of a fixed 5500 K for every photo.
+- **Edits are safer:** a crash while saving can no longer wipe a photo's edits, and exports never overwrite another file.
+
+### Added
+
+- **White balance picker** in Develop › Light, with a loupe showing the 10 × 10 pixels under the cursor, their dominant colour and what a click would set. Works in remote mode too.
+
 ### Changed
 
+- **The RAW Temperature slider starts at the temperature the camera recorded.** Edits made before this keep exactly their look.
 - **Exports never overwrite.** Exporting a photo again, a RAW+JPEG pair with the same name, or exporting into the photo's own folder now saves as `name (2).jpg` instead of replacing a file. HDR merges and panoramas keep earlier results the same way.
 - **Export shows each photo's progress:** the photo's name, its step (Decoding, AI denoise, Developing, Saving) and its own bar, above the overall bar. A message at the end says how many were exported, or how many failed and why.
 - **Remote mode is for your local network only.** It now listens on IPv4 only; Settings and the README say to reach it from outside through a VPN and never to expose the port.
@@ -19,6 +32,7 @@ All notable changes to Photon. Each release's section is published as its GitHub
 - **Remote downloads stopped after 15 seconds**, so large videos and "download several" zips failed.
 - **Cancelling an export froze the window** until the current photo was done.
 - **Wrong remote passwords from many addresses were not limited**, and each attempt briefly froze the window.
+- **Library previews ignored RAW temperature edits** and showed the camera's white balance.
 - Faster preview: switching photos, panning, the AI denoise slider and white balance drags no longer stall the window on large photos.
 
 ## [v0.6.3] - 2026-11-21

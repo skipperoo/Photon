@@ -194,18 +194,9 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
   if (processor.unpack() != LIBRAW_SUCCESS ||
       processor.dcraw_process() != LIBRAW_SUCCESS)
     return false;
-  // Kelvin white balance: multipliers relative to the neutral anchor (the
-  // as-shot rendering), so the render matches the preview. RAW renders use
-  // the Kelvin path (the relative key is ignored).
-  const float asShot = photon::whitebalance::kNeutralKelvin;
-  const float targetKelvin =
-      float(state.value("temperatureKelvin").toDouble(asShot));
-  float wbGains[3] = {1.0f, 1.0f, 1.0f};
-  photon::whitebalance::relativeGains(targetKelvin, asShot, wbGains);
-  state["wbGainR"] = wbGains[0];
-  state["wbGainG"] = wbGains[1];
-  state["wbGainB"] = wbGains[2];
-  state["temperature"] = 0.0;
+  // Kelvin white balance relative to the camera's as-shot temperature, the
+  // same multipliers as the preview (RawEngine::recomputeWhiteBalanceGains).
+  photon::raw::applyRawWhiteBalance(state, photon::raw::asShotKelvin(processor));
   int ret = 0;
   libraw_processed_image_t* mem = processor.dcraw_make_mem_image(&ret);
   if (!mem || mem->type != LIBRAW_IMAGE_BITMAP || mem->colors != 3 ||

@@ -26,6 +26,7 @@ const std::vector<EditGroup>& editGroups() {
       // White balance lives in Light; the exporter's Kelvin gains go with it.
       {QStringLiteral("Light"),
        {QStringLiteral("temperature"), QStringLiteral("temperatureKelvin"),
+        QStringLiteral("whiteBalanceKelvin"),
         QStringLiteral("tint"), QStringLiteral("wbGainR"),
         QStringLiteral("wbGainG"), QStringLiteral("wbGainB"),
         QStringLiteral("exposure"), QStringLiteral("contrast"),

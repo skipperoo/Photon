@@ -892,6 +892,9 @@ void RawEngine::setSource(const QString& source) {
   if (hadCameraLook) emit cameraLookAvailableChanged();
   // White balance is resolved per photo once the raw decode completes.
   m_temperatureKelvinLoaded = false;
+  m_whiteBalanceResolved = false;
+  m_pendingLegacyKelvin = 0.0f;
+  m_cameraAsShotKelvin = photon::whitebalance::kNeutralKelvin;
   m_asShotKelvin = 5500.0f;
   m_temperatureKelvin = 5500.0f;
   m_whiteBalanceGains = QVector3D(1.0f, 1.0f, 1.0f);
@@ -1060,7 +1063,32 @@ void RawEngine::setTemperatureKelvin(float kelvin) {
 
 void RawEngine::setTemperatureKelvinFromState(float kelvin) {
   m_temperatureKelvinLoaded = true;
+  m_pendingLegacyKelvin = 0.0f;
   setTemperatureKelvin(kelvin);
+}
+
+void RawEngine::setLegacyTemperatureKelvinFromState(float kelvin) {
+  // Converted with the state's tint (applyPendingLegacyWhiteBalance, after
+  // the whole state is applied) once this photo's as-shot value is known.
+  m_temperatureKelvinLoaded = true;
+  m_pendingLegacyKelvin = std::clamp(kelvin, photon::whitebalance::kMinKelvin,
+                                     photon::whitebalance::kMaxKelvin);
+}
+
+void RawEngine::applyPendingLegacyWhiteBalance() {
+  if (!m_whiteBalanceResolved || m_pendingLegacyKelvin <= 0.0f) return;
+  const photon::whitebalance::AnchoredWhiteBalance converted =
+      photon::whitebalance::legacyToAnchored(m_pendingLegacyKelvin, m_tint,
+                                             m_asShotKelvin);
+  m_pendingLegacyKelvin = 0.0f;
+  setTemperatureKelvin(converted.kelvin);
+  setTint(converted.tint);
+}
+
+void RawEngine::setTemperatureKelvinAsShot() {
+  m_temperatureKelvinLoaded = false;
+  m_pendingLegacyKelvin = 0.0f;
+  setTemperatureKelvin(m_asShotKelvin);
 }
 
 void RawEngine::recomputeWhiteBalanceGains() {
@@ -1075,20 +1103,36 @@ void RawEngine::recomputeWhiteBalanceGains() {
 }
 
 void RawEngine::resolveAsShotWhiteBalance() {
-  // The as-shot rendering is the neutral anchor (LibRaw's camera matrices are
-  // already white-balanced, so the scene temperature is not recoverable).
-  m_asShotKelvin = photon::whitebalance::kNeutralKelvin;
+  // The anchor is the camera's as-shot temperature (rendered files: 5500 K,
+  // their temperature slider is relative), so the slider opens at the value
+  // the camera chose and the default rendering is the camera's.
+  namespace wb = photon::whitebalance;
+  m_asShotKelvin = m_isBitmap ? wb::kNeutralKelvin : m_cameraAsShotKelvin;
+  m_whiteBalanceResolved = true;
   if (!m_temperatureKelvinLoaded) {
-    // Legacy sidecars stored a relative temperature: map it around the anchor
-    // (each ±100 ≈ ±3000 K). New edits store Kelvin directly.
-    m_temperatureKelvin = std::clamp(
-        m_asShotKelvin + m_temperature * 30.0f, photon::whitebalance::kMinKelvin,
-                         photon::whitebalance::kMaxKelvin);
-    m_temperatureKelvinLoaded = true;
-  } else {
-    m_temperatureKelvin = std::clamp(m_temperatureKelvin, photon::whitebalance::kMinKelvin,
-                         photon::whitebalance::kMaxKelvin);
+    // No Kelvin in the edit: as shot, or the oldest relative temperature
+    // (each +-100 ~ +-3000 K around the old 5500 K anchor).
+    if (qFuzzyIsNull(m_temperature))
+      m_temperatureKelvin = m_asShotKelvin;
+    else
+      m_pendingLegacyKelvin = std::clamp(
+          wb::kNeutralKelvin + m_temperature * 30.0f, wb::kMinKelvin,
+          wb::kMaxKelvin);
   }
+  m_temperatureKelvinLoaded = true;
+  if (m_pendingLegacyKelvin > 0.0f && !m_isBitmap) {
+    // An older edit, relative to 5500 K: the same rendering, camera-anchored.
+    const wb::AnchoredWhiteBalance converted =
+        wb::legacyToAnchored(m_pendingLegacyKelvin, m_tint, m_asShotKelvin);
+    m_temperatureKelvin = converted.kelvin;
+    if (!qFuzzyCompare(m_tint, converted.tint)) {
+      m_tint = converted.tint;
+      emit tintChanged();
+    }
+  }
+  m_pendingLegacyKelvin = 0.0f;
+  m_temperatureKelvin =
+      std::clamp(m_temperatureKelvin, wb::kMinKelvin, wb::kMaxKelvin);
   if (!m_isBitmap && !qFuzzyIsNull(m_temperature)) {
     // RAW rendering uses the Kelvin path; retire the legacy relative value.
     m_temperature = 0.0f;
@@ -3332,6 +3376,7 @@ bool RawEngine::loadRawFileSync(const QString& path, int loadId) {
         QString("Failed to open file: %1").arg(LibRaw::strerror(ret)));
     return false;
   }
+  m_cameraAsShotKelvin = photon::raw::asShotKelvin(*m_processor);
 
   if (loadId != m_currentLoadId) return false;
 
@@ -3628,6 +3673,60 @@ QImage RawEngine::getProcessedImage(QImage::Format format, bool* busy,
   return output(m_processedImage->data, width, height);
 }
 
+bool RawEngine::sampleSourceLinear(const QRectF& rect, float linear[3]) const {
+  if (!m_isLoaded) return false;
+  std::unique_lock<QMutex> locker(m_processorMutex, std::try_to_lock);
+  if (!locker.owns_lock() || !m_isLoaded) return false;
+
+  // The displayed source: the baked buffer (RGBA64) or the develop source.
+  const ushort* data = nullptr;
+  int w = 0, h = 0, channels = 3;
+  if (m_geometryBaked && !m_geometryBuffer.empty() && m_geometryWidth > 0 &&
+      m_geometryHeight > 0) {
+    data = reinterpret_cast<const ushort*>(m_geometryBuffer.data());
+    w = m_geometryWidth;
+    h = m_geometryHeight;
+    channels = 4;
+  } else {
+    data = activeRgbSource(w, h);
+  }
+  if (!data || w <= 0 || h <= 0) return false;
+
+  const QRectF area = rect.intersected(QRectF(0, 0, 1, 1));
+  if (area.isEmpty()) return false;
+  const int x0 = std::clamp(int(std::floor(area.left() * w)), 0, w - 1);
+  const int y0 = std::clamp(int(std::floor(area.top() * h)), 0, h - 1);
+  const int x1 = std::clamp(int(std::ceil(area.right() * w)), x0 + 1, w);
+  const int y1 = std::clamp(int(std::ceil(area.bottom() * h)), y0 + 1, h);
+  // At most ~64 x 64 samples (zoomed out, 10 screen pixels span many).
+  const int step = std::max(1, std::max(x1 - x0, y1 - y0) / 64);
+
+  std::vector<ushort> r, g, b;
+  for (int y = y0; y < y1; y += step) {
+    const ushort* row = data + size_t(y) * size_t(w) * size_t(channels);
+    for (int x = x0; x < x1; x += step) {
+      const ushort* p = row + size_t(x) * size_t(channels);
+      r.push_back(p[0]);
+      g.push_back(p[1]);
+      b.push_back(p[2]);
+    }
+  }
+  if (r.empty()) return false;
+  const auto median = [](std::vector<ushort>& v) {
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+  };
+  // Sources keep the sRGB curve (Rec.2020 primaries): decode to linear.
+  const auto decode = [](ushort v) {
+    const float c = float(v) / 65535.0f;
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+  };
+  linear[0] = decode(median(r));
+  linear[1] = decode(median(g));
+  linear[2] = decode(median(b));
+  return true;
+}
+
 QImage RawEngine::previewImage() const {
   QMutexLocker locker(&m_previewImageMutex);
   return m_previewImage;
@@ -3645,7 +3744,8 @@ static QJsonObject stateToJson(const RawEngine* e) {
   obj["vibrance"] = e->vibrance();
   obj["saturation"] = e->saturation();
   obj["temperature"] = e->temperature();
-  obj["temperatureKelvin"] = e->temperatureKelvin();
+  // Camera-anchored (see photon::raw::kWhiteBalanceKelvinKey).
+  obj[photon::raw::kWhiteBalanceKelvinKey] = e->temperatureKelvin();
   obj["tint"] = e->tint();
   obj["calibShadowsTint"] = e->calibShadowsTint();
   obj["calibRedHue"] = e->calibRedHue();
@@ -3789,10 +3889,14 @@ static void applyJsonToState(RawEngine* e, const QJsonObject& obj) {
     e->setSaturation(obj["saturation"].toDouble());
   if (obj.contains("temperature"))
     e->setTemperature(obj["temperature"].toDouble());
-  if (obj.contains("temperatureKelvin"))
+  if (obj.contains(photon::raw::kWhiteBalanceKelvinKey))
     e->setTemperatureKelvinFromState(
-        obj["temperatureKelvin"].toDouble());
+        obj[photon::raw::kWhiteBalanceKelvinKey].toDouble());
+  else if (obj.contains(photon::raw::kLegacyKelvinKey))
+    e->setLegacyTemperatureKelvinFromState(
+        obj[photon::raw::kLegacyKelvinKey].toDouble());
   if (obj.contains("tint")) e->setTint(obj["tint"].toDouble());
+  e->applyPendingLegacyWhiteBalance();  // needs the tint above
   if (obj.contains("calibShadowsTint"))
     e->setCalibShadowsTint(obj["calibShadowsTint"].toDouble());
   if (obj.contains("calibRedHue"))
@@ -4024,7 +4128,7 @@ static void resetToDefaults(RawEngine* e) {
   e->setVibrance(0.0f);
   e->setSaturation(0.0f);
   e->setTemperature(0.0f);
-  e->setTemperatureKelvinFromState(e->asShotKelvin());
+  e->setTemperatureKelvinAsShot();
   e->setTint(0.0f);
   e->setCalibShadowsTint(0.0f);
   e->setCalibRedHue(0.0f);
@@ -4219,6 +4323,7 @@ static QString historyLabelForKey(const QString& key) {
       {"whites", "Whites"},          {"blacks", "Blacks"},
       {"temperature", "White Balance"}, {"tint", "White Balance"},
       {"temperatureKelvin", "White Balance"},
+      {"whiteBalanceKelvin", "White Balance"},
       {"vibrance", "Presence"},      {"saturation", "Presence"},
       {"profile", "Profile"},        {"adaptation", "Adaptation"},
       {"clarity", "Clarity"},        {"dehaze", "Dehaze"},

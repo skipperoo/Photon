@@ -455,6 +455,7 @@ Rectangle {
             refreshFiles();
         }
         function onCurrentViewChanged() {
+            if (rawViewport) rawViewport.pickingWhiteBalance = false
             // Strictly hide topbar in Develop view
             if (AppState.currentView === AppState.ViewState.Develop) {
                 window.showTopbar = false
@@ -520,6 +521,12 @@ Rectangle {
         Shortcut {
             sequence: "Escape"; context: Qt.WindowShortcut; enabled: developLayout.activeSidebar === 2
             onActivated: cropPanel.cancel()  // back to the Edit panel (cropDiscarded)
+        }
+        // White-balance picker: Esc leaves pipette mode.
+        Shortcut {
+            sequence: "Escape"; context: Qt.WindowShortcut
+            enabled: rawViewport ? rawViewport.pickingWhiteBalance : false
+            onActivated: rawViewport.pickingWhiteBalance = false
         }
         Shortcut {
             sequence: "Return"; context: Qt.WindowShortcut; enabled: developLayout.activeSidebar === 2
@@ -1184,8 +1191,48 @@ Rectangle {
                             }
                         }
 
+                        // Pipette mode belongs to the Edit panel and the plain view:
+                        // other panels, another photo or a compare mode end it.
+                        Connections {
+                            target: rawViewport
+                            function onPickingWhiteBalanceChanged() {
+                                rawViewport.setPipetteCursor(interactionArea, rawViewport.pickingWhiteBalance)
+                                if (!rawViewport.pickingWhiteBalance) return
+                                window.showOriginal = false
+                                window.compareMode = 0
+                                wbLoupe.moveTo(interactionArea.mouseX, interactionArea.mouseY)
+                            }
+                            function onDisplayedColorSampled(color, hex) {
+                                if (hex !== "") {  // "" = not readable this time: keep the last
+                                    wbLoupe.sampleColor = color
+                                    wbLoupe.sampleHex = hex
+                                }
+                                wbLoupe.samplePending = false
+                                if (wbLoupe.resamplePending) {
+                                    wbLoupe.resamplePending = false
+                                    wbLoupe.requestSample()
+                                }
+                            }
+                        }
+                        Connections {
+                            target: developLayout
+                            function onActiveSidebarChanged() {
+                                if (developLayout.activeSidebar !== 1) rawViewport.pickingWhiteBalance = false
+                            }
+                        }
+                        Connections {
+                            target: AppState
+                            function onCurrentImageChanged() { rawViewport.pickingWhiteBalance = false }
+                        }
+                        Connections {
+                            target: window
+                            function onCompareModeChanged() { if (window.compareMode !== 0) rawViewport.pickingWhiteBalance = false }
+                            function onShowOriginalChanged() { if (window.showOriginal) rawViewport.pickingWhiteBalance = false }
+                        }
+
                         // Interaction Layer
                         MouseArea {
+                            id: interactionArea
                             anchors.fill: rawViewport
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -1216,7 +1263,7 @@ Rectangle {
                             }
                             
                             onPressed: (mouse) => {
-                                if (mouse.button === Qt.RightButton)
+                                if (mouse.button === Qt.RightButton || rawViewport.pickingWhiteBalance)
                                     return;
                                 lastPos = Qt.point(mouse.x, mouse.y)
                                 startPos = Qt.point(mouse.x, mouse.y)
@@ -1224,7 +1271,7 @@ Rectangle {
                             }
                             
                             onReleased: (mouse) => {
-                                if (mouse.button !== Qt.LeftButton)
+                                if (mouse.button !== Qt.LeftButton || rawViewport.pickingWhiteBalance)
                                     return;
                                 if (rawViewport.isPanning) {
                                     rawViewport.isPanning = false;
@@ -1237,6 +1284,12 @@ Rectangle {
                             }
 
                             onClicked: (mouse) => {
+                                if (rawViewport.pickingWhiteBalance) {
+                                    // Click picks the white point (one step), then leaves pipette mode.
+                                    if (mouse.button === Qt.LeftButton && rawViewport.applyWhiteBalanceAt(mouse.x, mouse.y, wbLoupe.sampleSize))
+                                        rawViewport.pickingWhiteBalance = false
+                                    return;
+                                }
                                 if (mouse.button !== Qt.RightButton || !AppState.currentImage)
                                     return;
                                 if (AppState.selectedImages.indexOf(AppState.currentImage) === -1) {
@@ -1249,7 +1302,7 @@ Rectangle {
                             }
                             
                             onDoubleClicked: (mouse) => {
-                                if (developLayout.activeSidebar === 2) return;
+                                if (developLayout.activeSidebar === 2 || rawViewport.pickingWhiteBalance) return;
                                 // Cycle: 1.0 -> 2.0 -> 4.0 -> 1.0
                                 // Delay zoom to allow detecting if user wants to pan instead
                                 if (rawViewport.zoom < 1.0) doubleClickZoomTimer.targetZoom = 1.0;
@@ -1261,6 +1314,11 @@ Rectangle {
                             }
                             
                             onPositionChanged: (mouse) => {
+                                if (rawViewport.pickingWhiteBalance) {
+                                    // No dragging in pipette mode: the loupe follows the cursor.
+                                    wbLoupe.moveTo(mouse.x, mouse.y)
+                                    return;
+                                }
                                 if (developLayout.activeSidebar === 2) return;
                                 if (!(pressedButtons & Qt.LeftButton)) return;
                                 if (pressed) {
@@ -1300,6 +1358,155 @@ Rectangle {
                             
                             opacity: visible ? 1.0 : 0.0
                             Behavior on opacity { NumberAnimation { duration: 250 } }
+                        }
+
+                        // White-balance picker loupe: what a click would set, and the
+                        // rendered 10 x 10 pixels under the cursor with their dominant
+                        // (median) colour. A square kept inside the viewport.
+                        Item {
+                            id: wbLoupe
+                            readonly property int boxSize: 200
+                            readonly property int gap: 18          // from the cursor
+                            readonly property real sampleSize: 10  // viewport pixels
+                            // Plain reals, not a point: the AOT-compiled functions
+                            // crashed reading a point's x/y.
+                            property real cursorX: 0
+                            property real cursorY: 0
+                            property var pick: ({ valid: false })
+                            property color sampleColor: "transparent"
+                            property string sampleHex: ""
+                            property bool samplePending: false
+                            property bool resamplePending: false
+
+                            function moveTo(x, y) {
+                                cursorX = x
+                                cursorY = y
+                                refresh()
+                            }
+                            function refresh() {
+                                const p = rawViewport.whiteBalanceAt(cursorX, cursorY, sampleSize)
+                                // Busy engine (a bake): keep the last values.
+                                if (p.valid || !p.busy) pick = p
+                                requestSample()
+                            }
+                            function requestSample() {
+                                if (!visible) return
+                                if (samplePending) { resamplePending = true; return }
+                                samplePending = true
+                                rawViewport.sampleDisplayedColor(loupeSource, cursorX, cursorY)
+                            }
+                            function signed(v) { return (v > 0 ? "+" : "") + Math.round(v) }
+
+                            visible: rawViewport.pickingWhiteBalance && interactionArea.containsMouse && pick.valid === true
+                            width: boxSize
+                            height: boxSize
+                            z: 20
+                            // Below-right of the cursor; flipped to the other side near an
+                            // edge; never outside the viewport.
+                            x: rawViewport.x + Math.max(0, Math.min(rawViewport.width - width,
+                                   cursorX + gap + width <= rawViewport.width ? cursorX + gap : cursorX - gap - width))
+                            y: rawViewport.y + Math.max(0, Math.min(rawViewport.height - height,
+                                   cursorY + gap + height <= rawViewport.height ? cursorY + gap : cursorY - gap - height))
+                            onVisibleChanged: if (visible) requestSample()
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: Theme.radiusLg
+                                color: Theme.card
+                                border.width: 1
+                                border.color: Theme.border
+                            }
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: Theme.spacingMd
+                                spacing: Theme.spacingXs
+
+                                // The rendered pixels under the cursor, magnified.
+                                Item {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.preferredWidth: 110
+                                    Layout.preferredHeight: 110
+                                    ShaderEffectSource {
+                                        id: loupeSource
+                                        anchors.fill: parent
+                                        sourceItem: shaderFx
+                                        sourceRect: Qt.rect(wbLoupe.cursorX - wbLoupe.sampleSize / 2,
+                                                            wbLoupe.cursorY - wbLoupe.sampleSize / 2,
+                                                            wbLoupe.sampleSize, wbLoupe.sampleSize)
+                                        textureSize: Qt.size(wbLoupe.sampleSize, wbLoupe.sampleSize)
+                                        smooth: false
+                                        hideSource: false
+                                        live: wbLoupe.visible
+                                    }
+                                    Repeater {
+                                        model: 9
+                                        Rectangle {
+                                            x: (index + 1) * 11
+                                            width: 1
+                                            height: 110
+                                            color: Theme.background
+                                            opacity: 0.35
+                                        }
+                                    }
+                                    Repeater {
+                                        model: 9
+                                        Rectangle {
+                                            y: (index + 1) * 11
+                                            width: 110
+                                            height: 1
+                                            color: Theme.background
+                                            opacity: 0.35
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: Theme.border
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: Theme.spacingXs
+                                    spacing: Theme.spacingSm
+                                    Rectangle {
+                                        Layout.preferredWidth: 14
+                                        Layout.preferredHeight: 14
+                                        radius: Theme.radiusSm / 2
+                                        color: wbLoupe.sampleColor
+                                        border.width: 1
+                                        border.color: Theme.border
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: wbLoupe.sampleHex
+                                        font.family: "monospace"
+                                        font.pixelSize: Theme.fontSmall.pixelSize
+                                        color: Theme.foreground
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    readonly property var p: wbLoupe.pick
+                                    text: !p.valid ? "" : p.kelvinMode
+                                          ? "Temperature  " + Math.round(p.fromKelvin) + " \u2192 " + Math.round(p.temperatureKelvin) + " K"
+                                          : "Temperature  " + wbLoupe.signed(p.fromTemperature) + " \u2192 " + wbLoupe.signed(p.temperature)
+                                    font: Theme.fontSmall
+                                    color: p.clamped ? Theme.destructive : Theme.foreground
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    readonly property var p: wbLoupe.pick
+                                    text: !p.valid ? "" : "Tint  " + wbLoupe.signed(p.fromTint) + " \u2192 " + wbLoupe.signed(p.tint)
+                                    font: Theme.fontSmall
+                                    color: p.clamped ? Theme.destructive : Theme.foreground
+                                    elide: Text.ElideRight
+                                }
+                                Item { Layout.fillHeight: true }
+                            }
                         }
 
                         // Before/After floating indicator

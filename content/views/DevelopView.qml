@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtQuick.Controls.Basic as B
 import Main
 import "../components"
 
@@ -280,7 +281,53 @@ Control {
                         Layout.fillWidth: true
                         spacing: 16
 
-                        Text { text: "White Balance"; font: Theme.fontSmall; color: Theme.mutedFg; Layout.bottomMargin: -8 }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.bottomMargin: -8
+                            spacing: Theme.spacingSm
+
+                            Text {
+                                text: "White Balance"
+                                font: Theme.fontMedium
+                                color: Theme.foreground
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+                            // White-balance picker: click a neutral point in the photo.
+                            // Basic style explicitly (like the other icon buttons): the
+                            // platform style ignores icon.color.
+                            B.Button {
+                                id: wbPickerButton
+                                readonly property bool picking: root.viewport ? root.viewport.pickingWhiteBalance : false
+                                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                                // The icon's right edge lines up with the slider values below.
+                                Layout.rightMargin: -4
+                                implicitWidth: 24
+                                implicitHeight: 24
+                                padding: 0
+                                flat: true
+                                checkable: false
+                                hoverEnabled: true
+                                enabled: !!root.viewport && !!AppState.currentImage
+                                display: B.AbstractButton.IconOnly
+                                icon.source: "qrc:/Main/assets/icons/pipette.svg"
+                                icon.width: 16
+                                icon.height: 16
+                                icon.color: picking ? Theme.accent : (hovered ? Theme.foreground : Theme.mutedFg)
+                                background: Rectangle {
+                                    radius: Theme.radiusSm
+                                    color: wbPickerButton.picking ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.15)
+                                                                  : (wbPickerButton.hovered ? Theme.secondary : "transparent")
+                                    border.width: wbPickerButton.picking ? 1 : 0
+                                    border.color: Theme.accent
+                                }
+                                B.ToolTip.visible: hovered
+                                B.ToolTip.delay: 400
+                                B.ToolTip.text: picking ? "Click a neutral grey or white in the photo (Esc to cancel)"
+                                                      : "Pick the white balance from the photo"
+                                onClicked: if (root.viewport) root.viewport.pickingWhiteBalance = !picking
+                            }
+                        }
                         ControlGroup {
                             readonly property bool kelvinMode: root.viewport ? !root.viewport.isBitmapSource : false
                             title: kelvinMode ? "Temperature (K)" : "Temperature"

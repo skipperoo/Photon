@@ -1,8 +1,14 @@
 #include "RawViewport.h"
 
 #include "../engine/ToneMath.h"
+#include "../engine/WhiteBalance.h"
 
+#include <QBuffer>
+#include <QCursor>
+#include <QFile>
 #include <QImage>
+#include <QImageReader>
+#include <QPainter>
 #include <QRgba64>
 #include <QSGTexture>
 #include <QtMath>
@@ -1079,6 +1085,173 @@ void RawViewport::setFocusDetect(float val) {
   m_engine.setFocusDetect(val);
   emit focusDetectChanged();
   update();
+}
+
+namespace {
+// The pipette cursor: the Lucide pipette, white over a dark outline so it
+// reads on any photo, hot spot at its tip.
+QCursor pipetteCursor() {
+  static const QCursor cursor = [] {
+    QFile file(QStringLiteral(":/Main/assets/icons/pipette.svg"));
+    if (!file.open(QIODevice::ReadOnly)) return QCursor(Qt::CrossCursor);
+    const QByteArray svg = file.readAll();
+    constexpr int kSize = 32;
+    const auto render = [&svg](const char* color, const char* width) {
+      QByteArray tinted = svg;
+      tinted.replace("currentColor", color);
+      tinted.replace("stroke-width=\"2\"",
+                     QByteArray("stroke-width=\"") + width + "\"");
+      QBuffer buffer(&tinted);
+      buffer.open(QIODevice::ReadOnly);
+      QImageReader reader(&buffer, "svg");
+      reader.setScaledSize(QSize(kSize, kSize));
+      return reader.read();
+    };
+    const QImage outline = render("#09090b", "4");
+    const QImage fill = render("#fafafa", "2");
+    if (outline.isNull() || fill.isNull()) return QCursor(Qt::CrossCursor);
+    QPixmap pixmap(kSize, kSize);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.drawImage(0, 0, outline);
+    painter.drawImage(0, 0, fill);
+    painter.end();
+    // The tip is at (2, 22) of the 24-unit icon.
+    return QCursor(pixmap, 2 * kSize / 24, 22 * kSize / 24);
+  }();
+  return cursor;
+}
+}  // namespace
+
+void RawViewport::setPickingWhiteBalance(bool on) {
+  if (m_pickingWhiteBalance == on) return;
+  m_pickingWhiteBalance = on;
+  emit pickingWhiteBalanceChanged();
+}
+
+void RawViewport::setPipetteCursor(QQuickItem* item, bool on) {
+  if (!item) return;
+  if (on)
+    item->setCursor(pipetteCursor());
+  else
+    item->unsetCursor();
+}
+
+QVariant RawViewport::whiteBalanceAt(qreal x, qreal y, qreal size) {
+  QVariantMap out{{"valid", false}};
+  const QRectF image = calculateTargetRect();
+  if (image.width() <= 0 || image.height() <= 0 || !image.contains(x, y))
+    return out;
+  // The square under the cursor, in normalized image coordinates.
+  const qreal half = std::max<qreal>(size, 1.0) * 0.5;
+  const QRectF area((x - half - image.x()) / image.width(),
+                    (y - half - image.y()) / image.height(),
+                    2 * half / image.width(), 2 * half / image.height());
+  float linear[3];
+  if (!m_engine.sampleSourceLinear(area, linear)) {
+    out["busy"] = true;  // inside the photo, but its source is not ready
+    return out;
+  }
+  const bool kelvinMode = !m_engine.isBitmapSource();
+  const photon::whitebalance::NeutralResult r =
+      photon::whitebalance::solveNeutral(linear, kelvinMode,
+                                         m_engine.asShotKelvin());
+  if (!r.valid) return out;
+  out["valid"] = true;
+  out["kelvinMode"] = kelvinMode;
+  out["clamped"] = r.clamped;
+  out["tint"] = double(r.tint);
+  out["fromTint"] = double(m_engine.tint());
+  if (kelvinMode) {
+    out["temperatureKelvin"] = double(r.kelvin);
+    out["fromKelvin"] = double(m_engine.temperatureKelvin());
+  } else {
+    out["temperature"] = double(r.temperature);
+    out["fromTemperature"] = double(m_engine.temperature());
+  }
+  return out;
+}
+
+bool RawViewport::applyWhiteBalanceAt(qreal x, qreal y, qreal size) {
+  const QVariantMap pick = whiteBalanceAt(x, y, size).toMap();
+  if (!pick.value("valid").toBool()) return false;
+  if (pick.value("kelvinMode").toBool())
+    setTemperatureKelvin(pick.value("temperatureKelvin").toFloat());
+  else
+    setTemperature(pick.value("temperature").toFloat());
+  setTint(pick.value("tint").toFloat());
+  m_engine.commitEdit();  // history: "White Balance"
+  LogManager::instance()->log(
+      QStringLiteral("[ RawViewport.cpp ] - white balance picked: %1, tint %2")
+          .arg(pick.value("kelvinMode").toBool()
+                   ? QStringLiteral("%1 K").arg(
+                         pick.value("temperatureKelvin").toDouble())
+                   : QStringLiteral("temperature %1")
+                         .arg(pick.value("temperature").toDouble()))
+          .arg(pick.value("tint").toDouble()),
+      PHOTON_INFO);
+  return true;
+}
+
+namespace {
+// The per-channel median colour of an image (the loupe's "dominant" colour).
+QColor medianColor(const QImage& source) {
+  const QImage image = source.convertToFormat(QImage::Format_RGB32);
+  std::vector<int> r, g, b;
+  for (int y = 0; y < image.height(); ++y) {
+    const QRgb* line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+    for (int x = 0; x < image.width(); ++x) {
+      r.push_back(qRed(line[x]));
+      g.push_back(qGreen(line[x]));
+      b.push_back(qBlue(line[x]));
+    }
+  }
+  if (r.empty()) return QColor();
+  const auto median = [](std::vector<int>& v) {
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+  };
+  return QColor(median(r), median(g), median(b));
+}
+}  // namespace
+
+void RawViewport::sampleDisplayedColor(QQuickItem* item, qreal x, qreal y) {
+  if (!item || m_colorGrab) return;
+  // Always answers (an empty hex when nothing could be read), so the loupe
+  // never waits for a sample that is not coming.
+  const auto deliver = [this](const QColor& color) {
+    emit displayedColorSampled(
+        color, color.isValid() ? color.name(QColor::HexRgb).toUpper()
+                               : QString());
+  };
+  // Desktop: grab the loupe's magnified render (asynchronous).
+  m_colorGrab = item->grabToImage(QSize(10, 10));
+  if (m_colorGrab) {
+    connect(m_colorGrab.data(), &QQuickItemGrabResult::ready, this,
+            [this, deliver]() {
+              const QImage image = m_colorGrab->image();
+              m_colorGrab.reset();
+              deliver(medianColor(image));
+            });
+    return;
+  }
+  // The remote session's offscreen window cannot grab items (nor itself):
+  // read the same 10 x 10 viewport square from the latest frame it streamed
+  // (RemoteSession keeps it on the window), else from a window grab.
+  QQuickWindow* w = window();
+  QImage frame =
+      w ? w->property("photonLastFrame").value<QImage>() : QImage();
+  if (frame.isNull() && w) frame = w->grabWindow();
+  const qreal dpr = frame.devicePixelRatio() > 0 ? frame.devicePixelRatio() : 1.0;
+  const QPointF topLeft = mapToScene(QPointF(x - 5.0, y - 5.0));
+  const QRect area = QRectF(topLeft * dpr, QSizeF(10.0, 10.0) * dpr)
+                         .toAlignedRect()
+                         .intersected(frame.rect());
+  const QColor color =
+      area.isEmpty() ? QColor() : medianColor(frame.copy(area));
+  // Delivered from the event loop, like the asynchronous path.
+  QMetaObject::invokeMethod(this, [deliver, color]() { deliver(color); },
+                            Qt::QueuedConnection);
 }
 
 void RawViewport::setShowSharpenMask(bool val) {

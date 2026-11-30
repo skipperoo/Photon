@@ -238,5 +238,10 @@ void RemoteSession::render() {
                QImage::Format_RGBA8888_Premultiplied);
   if (rhi->isYUpInFramebuffer()) frame = frame.mirrored();
   frame.setDevicePixelRatio(m_dpr);
-  emit frameReady(frame.copy(), timer.elapsed());
+  const QImage copy = frame.copy();
+  // Items cannot be grabbed in this offscreen window (grabToImage and
+  // grabWindow need an exposed window): the latest frame is kept on it for
+  // readers such as the white-balance loupe (RawViewport::sampleDisplayedColor).
+  m_window->setProperty("photonLastFrame", copy);
+  emit frameReady(copy, timer.elapsed());
 }

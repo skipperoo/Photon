@@ -312,6 +312,7 @@ qt_add_qml_module(Photon
         assets/icons/hand.svg
         assets/icons/zoom-in.svg
         assets/icons/zoom-out.svg
+        assets/icons/pipette.svg
         assets/icons/undo.svg
         assets/icons/redo.svg
         assets/icons/flip-horizontal.svg

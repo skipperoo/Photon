@@ -397,6 +397,14 @@ class RawEngine : public QObject {
   float temperatureKelvin() const { return m_temperatureKelvin; }
   void setTemperatureKelvin(float kelvin);
   void setTemperatureKelvinFromState(float kelvin);
+  // An older edit's temperature (relative to the fixed 5500 K anchor):
+  // converted to the camera anchor once the photo's as-shot value is known.
+  void setLegacyTemperatureKelvinFromState(float kelvin);
+  // Converts a pending older temperature (and the tint) to the camera anchor
+  // when this photo's as-shot value is known.
+  void applyPendingLegacyWhiteBalance();
+  // The temperature follows the camera's as-shot value (defaults).
+  void setTemperatureKelvinAsShot();
   float asShotKelvin() const { return m_asShotKelvin; }
   QVector3D whiteBalanceGains() const { return m_whiteBalanceGains; }
   bool isBitmapSource() const { return m_isBitmap; }
@@ -754,6 +762,11 @@ class RawEngine : public QObject {
   bool isDefault() const;
 
   bool geometryBaked() const { return m_geometryBaked; }
+  // White-balance picker: the per-channel median, in linear working RGB
+  // before any white balance, of the displayed source inside `rect`
+  // (normalized image coordinates). False when no source is ready, the rect
+  // misses the image, or the engine is busy (it never waits for the lock).
+  bool sampleSourceLinear(const QRectF& rect, float linear[3]) const;
   bool hasNonDefaultGeometry() const;
   // Lens correction is on and the profile has something to correct.
   bool lensCorrectionActive() const;
@@ -993,6 +1006,11 @@ class RawEngine : public QObject {
   float m_temperatureKelvin = 5500.0f;
   float m_asShotKelvin = 5500.0f;
   bool m_temperatureKelvinLoaded = false;
+  // The camera's as-shot temperature (photon::raw::asShotKelvin), read by the
+  // load worker; m_asShotKelvin takes it when the decode completes.
+  float m_cameraAsShotKelvin = 5500.0f;
+  bool m_whiteBalanceResolved = false;  // m_asShotKelvin is this photo's
+  float m_pendingLegacyKelvin = 0.0f;   // > 0: convert once resolved
   QVector3D m_whiteBalanceGains = QVector3D(1.0f, 1.0f, 1.0f);
   float m_tint = 0.0f;
   float m_calibShadowsTint = 0.0f;

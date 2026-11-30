@@ -2,10 +2,14 @@
 
 #include <libraw/libraw.h>
 
+#include <QJsonObject>
+#include <QString>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+
+#include "WhiteBalance.h"
 
 // Develop-source RAW decoding shared by every path that renders a photo
 // (RawEngine, ExportManager, PreviewManager, AI denoise products, camera look),
@@ -70,6 +74,86 @@ inline float baseExposure(const uint16_t* rgb, int width, int height,
       e <= 0.04045f ? e / 12.92f : std::pow((e + 0.055f) / 1.055f, 2.4f);
   if (linear <= 1e-4f || linear >= 1.0f) return 0.0f;
   return std::log2(1.0f / linear) / 0.85f;
+}
+
+// The camera's as-shot white balance as a temperature: the white the camera
+// balanced to (camera RGB 1 / cam_mul) taken to XYZ through the camera
+// matrix (cam_xyz: XYZ -> camera RGB) and to its correlated colour
+// temperature. The fixed 5500 K when the file has no usable multipliers or
+// matrix. Valid after open_file().
+inline float asShotKelvin(const LibRaw& lr) {
+  const auto& c = lr.imgdata.color;
+  const double mul[3] = {c.cam_mul[0], c.cam_mul[1], c.cam_mul[2]};
+  if (!(mul[0] > 0.0 && mul[1] > 0.0 && mul[2] > 0.0))
+    return whitebalance::kNeutralKelvin;
+  double m[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) m[i][j] = c.cam_xyz[i][j];
+  const double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+                     m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                     m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  if (!std::isfinite(det) || std::abs(det) < 1e-12)
+    return whitebalance::kNeutralKelvin;
+  const double inv[3][3] = {
+      {(m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det,
+       (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det,
+       (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det},
+      {(m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det,
+       (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det,
+       (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det},
+      {(m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det,
+       (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det,
+       (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det}};
+  const double cam[3] = {1.0 / mul[0], 1.0 / mul[1], 1.0 / mul[2]};
+  double xyz[3] = {0.0, 0.0, 0.0};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) xyz[i] += inv[i][j] * cam[j];
+  const double sum = xyz[0] + xyz[1] + xyz[2];
+  if (!(sum > 0.0) || xyz[1] <= 0.0) return whitebalance::kNeutralKelvin;
+  float duv = 0.0f;
+  const float kelvin =
+      whitebalance::kelvinFromXy(float(xyz[0] / sum), float(xyz[1] / sum), &duv);
+  // Far off the blackbody curve: not a temperature (bad metadata).
+  if (duv > 0.05f) return whitebalance::kNeutralKelvin;
+  return std::round(kelvin / 10.0f) * 10.0f;
+}
+
+// Edit-state keys of the RAW temperature. "whiteBalanceKelvin" is absolute
+// (camera-anchored, written since 2026-11-30); "temperatureKelvin" is the
+// older value relative to the fixed 5500 K anchor; "temperature" the oldest
+// relative slider (each +-100 ~ +-3000 K around that anchor).
+inline constexpr const char* kWhiteBalanceKelvinKey = "whiteBalanceKelvin";
+inline constexpr const char* kLegacyKelvinKey = "temperatureKelvin";
+
+// RAW renders (export, library previews): the Kelvin white balance of the
+// state as the multipliers the develop pipeline applies. A camera-anchored
+// temperature is relative to the as-shot `anchorKelvin` (the default is the
+// camera's rendering); older edits keep exactly the multipliers they were
+// made with (relative to 5500 K). The relative temperature key is not used
+// for RAWs.
+inline void applyRawWhiteBalance(QJsonObject& state, float anchorKelvin) {
+  namespace wb = whitebalance;
+  const QString key = QString::fromLatin1(kWhiteBalanceKelvinKey);
+  const QString legacyKey = QString::fromLatin1(kLegacyKelvinKey);
+  float gains[3] = {1.0f, 1.0f, 1.0f};
+  if (state.contains(key)) {
+    wb::relativeGains(float(state.value(key).toDouble(anchorKelvin)),
+                      anchorKelvin, gains);
+  } else if (state.contains(legacyKey)) {
+    wb::relativeGains(float(state.value(legacyKey).toDouble(wb::kNeutralKelvin)),
+                      wb::kNeutralKelvin, gains);
+  } else {
+    const float relative =
+        float(state.value(QStringLiteral("temperature")).toDouble(0.0));
+    if (std::abs(relative) > 1e-4f)
+      wb::relativeGains(std::clamp(wb::kNeutralKelvin + relative * 30.0f,
+                                   wb::kMinKelvin, wb::kMaxKelvin),
+                        wb::kNeutralKelvin, gains);
+  }
+  state[QStringLiteral("wbGainR")] = gains[0];
+  state[QStringLiteral("wbGainG")] = gains[1];
+  state[QStringLiteral("wbGainB")] = gains[2];
+  state[QStringLiteral("temperature")] = 0.0;
 }
 
 }  // namespace photon::raw

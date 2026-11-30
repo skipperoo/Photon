@@ -110,6 +110,9 @@ class TestRawEngine : public QObject {
   void testAiDenoiseEngineIntegration();
   void testAiDenoiseLinearIntegration();
   void testWhiteBalanceKelvinRange50k();
+  void testWhiteBalancePickerSolver();
+  void testAsShotWhiteBalance();
+  void testWhiteBalancePickerNeutralizes();
   void testLightSlidersSmoothMonotoneAndRanged();
   void testToneBandsLocalNoHaloKeepDetail();
   void testToneMaskEncoding();
@@ -2832,6 +2835,198 @@ void TestRawEngine::testExportReportsFailures() {
   QCOMPARE(finished2.first().at(0).toInt(), 1);
   QCOMPARE(finished2.first().at(1).toInt(), 1);
   QVERIFY(finished2.first().at(2).toString().contains("missing.jpg"));
+}
+
+// The white-balance picker recovers the slider values that neutralize a
+// grey seen under a known light (RAW: Kelvin + tint; rendered files:
+// relative temperature + tint), within the sliders' rounding.
+void TestRawEngine::testWhiteBalancePickerSolver() {
+  namespace wb = photon::whitebalance;
+  for (const float kelvin : {2800.0f, 4300.0f, 5500.0f, 7600.0f, 14000.0f}) {
+    for (const float tint : {-35.0f, 0.0f, 22.0f}) {
+      float gains[3], tm[3];
+      wb::relativeGains(kelvin, wb::kNeutralKelvin, gains);
+      wb::tintMultipliers(tint, tm);
+      // The grey whose white balance at (kelvin, tint) comes out neutral.
+      const float linear[3] = {0.3f / (gains[0] * tm[0]),
+                               0.3f / (gains[1] * tm[1]),
+                               0.3f / (gains[2] * tm[2])};
+      const wb::NeutralResult r =
+          wb::solveNeutral(linear, true, wb::kNeutralKelvin);
+      QVERIFY(r.valid);
+      QVERIFY(!r.clamped);
+      QVERIFY2(std::abs(r.kelvin - kelvin) <= std::max(20.0f, kelvin * 0.005f),
+               qPrintable(QStringLiteral("K %1 -> %2").arg(kelvin).arg(r.kelvin)));
+      QVERIFY2(std::abs(r.tint - tint) <= 1.0f,
+               qPrintable(QStringLiteral("tint %1 -> %2").arg(tint).arg(r.tint)));
+    }
+  }
+  for (const float temperature : {-60.0f, -10.0f, 0.0f, 35.0f}) {
+    for (const float tint : {-20.0f, 15.0f}) {
+      float tmp[3], tm[3];
+      wb::temperatureMultipliers(temperature, tmp);
+      wb::tintMultipliers(tint, tm);
+      const float linear[3] = {0.2f / (tmp[0] * tm[0]), 0.2f / (tmp[1] * tm[1]),
+                               0.2f / (tmp[2] * tm[2])};
+      const wb::NeutralResult r =
+          wb::solveNeutral(linear, false, wb::kNeutralKelvin);
+      QVERIFY(r.valid);
+      QVERIFY2(std::abs(r.temperature - temperature) <= 1.0f,
+               qPrintable(QStringLiteral("T %1 -> %2").arg(temperature).arg(r.temperature)));
+      QVERIFY2(std::abs(r.tint - tint) <= 1.0f,
+               qPrintable(QStringLiteral("tint %1 -> %2").arg(tint).arg(r.tint)));
+    }
+  }
+  // Black (or a dead channel) is not a usable white point.
+  const float black[3] = {0.0f, 0.0f, 0.0f};
+  QVERIFY(!wb::solveNeutral(black, true, wb::kNeutralKelvin).valid);
+  // Beyond the sliders: clamped, still valid.
+  const float deepRed[3] = {0.9f, 0.05f, 0.01f};
+  const wb::NeutralResult far = wb::solveNeutral(deepRed, true, wb::kNeutralKelvin);
+  QVERIFY(far.valid);
+  QVERIFY(far.clamped);
+}
+
+// The camera's as-shot temperature anchors the Kelvin slider: CCT from xy,
+// as-shot multipliers through the camera matrix, and older edits (relative
+// to the fixed 5500 K anchor) converted so they render the same.
+void TestRawEngine::testAsShotWhiteBalance() {
+  namespace wb = photon::whitebalance;
+  // CCT round trip along the Planckian locus.
+  for (const float k : {2500.0f, 3200.0f, 4300.0f, 5500.0f, 6500.0f, 9000.0f, 15000.0f}) {
+    float x = 0, y = 0;
+    wb::planckianXy(k, x, y);
+    float duv = 1.0f;
+    const float back = wb::kelvinFromXy(x, y, &duv);
+    QVERIFY2(std::abs(back - k) <= k * 0.003f,
+             qPrintable(QStringLiteral("%1 -> %2").arg(k).arg(back)));
+    QVERIFY(duv < 1e-3f);
+  }
+
+  // As-shot multipliers of a 4000 K white seen by a "camera" whose matrix is
+  // XYZ -> linear sRGB.
+  LibRaw lr;
+  const float xyzToRgb[3][3] = {{3.2404542f, -1.5371385f, -0.4985314f},
+                                {-0.9692660f, 1.8760108f, 0.0415560f},
+                                {0.0556434f, -0.2040259f, 1.0572252f}};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) lr.imgdata.color.cam_xyz[i][j] = xyzToRgb[i][j];
+  float rgb[3];
+  wb::planckianLinearRgb(4000.0f, rgb);  // the white in camera RGB (G = 1)
+  for (int c = 0; c < 3; ++c) lr.imgdata.color.cam_mul[c] = 1.0f / rgb[c];
+  QCOMPARE(photon::raw::asShotKelvin(lr), 4000.0f);
+  // No multipliers: the fixed fallback.
+  lr.imgdata.color.cam_mul[0] = 0.0f;
+  QCOMPARE(photon::raw::asShotKelvin(lr), wb::kNeutralKelvin);
+
+  // Legacy edits (relative to 5500 K) convert to camera-anchored values
+  // that render the same: temperature and tint together match both colour
+  // ratios (within the sliders' rounding).
+  for (const float anchor : {3200.0f, 5290.0f, 7000.0f}) {
+    const wb::AnchoredWhiteBalance asShot =
+        wb::legacyToAnchored(wb::kNeutralKelvin, 0.0f, anchor);
+    QCOMPARE(asShot.kelvin, anchor);
+    QCOMPARE(asShot.tint, 0.0f);
+    for (const float legacy : {3500.0f, 4800.0f, 5880.0f, 9000.0f}) {
+      for (const float tint : {0.0f, 12.0f}) {
+        const wb::AnchoredWhiteBalance c = wb::legacyToAnchored(legacy, tint, anchor);
+        float before[3], after[3], tb[3], ta[3];
+        wb::relativeGains(legacy, wb::kNeutralKelvin, before);
+        wb::tintMultipliers(tint, tb);
+        wb::relativeGains(c.kelvin, anchor, after);
+        wb::tintMultipliers(c.tint, ta);
+        // Colour of the multipliers (R/G, B/G): what white balance changes.
+        const float rb = (before[0] * tb[0]) / (before[1] * tb[1]);
+        const float bb = (before[2] * tb[2]) / (before[1] * tb[1]);
+        const float ra = (after[0] * ta[0]) / (after[1] * ta[1]);
+        const float ba = (after[2] * ta[2]) / (after[1] * ta[1]);
+        const bool atLimit = c.kelvin <= wb::kMinKelvin || c.kelvin >= wb::kMaxKelvin;
+        if (atLimit) continue;  // beyond the slider: closest, not exact
+        QVERIFY2(std::abs(ra / rb - 1.0f) < 0.01f && std::abs(ba / bb - 1.0f) < 0.01f,
+                 qPrintable(QStringLiteral("anchor %1 legacy %2/%3 -> %4/%5")
+                                .arg(anchor).arg(legacy).arg(tint).arg(c.kelvin).arg(c.tint)));
+      }
+    }
+  }
+
+  // Export: camera-anchored temperatures relative to the as-shot value;
+  // older edits keep exactly the multipliers they were made with.
+  const float anchor = 5290.0f;
+  {
+    QJsonObject legacyState{{"temperatureKelvin", 6100.0}};
+    photon::raw::applyRawWhiteBalance(legacyState, anchor);
+    float g[3];
+    wb::relativeGains(6100.0f, wb::kNeutralKelvin, g);
+    QCOMPARE(float(legacyState.value("wbGainR").toDouble()), g[0]);
+    QCOMPARE(float(legacyState.value("wbGainB").toDouble()), g[2]);
+    QJsonObject current{{"whiteBalanceKelvin", 4700.0}, {"temperatureKelvin", 9999.0}};
+    photon::raw::applyRawWhiteBalance(current, anchor);
+    wb::relativeGains(4700.0f, anchor, g);
+    QCOMPARE(float(current.value("wbGainR").toDouble()), g[0]);
+    QCOMPARE(current.value("temperature").toDouble(), 0.0);
+  }
+
+  // The export's gains follow the same rule (as shot = no change).
+  QJsonObject asShot;
+  photon::raw::applyRawWhiteBalance(asShot, anchor);
+  QCOMPARE(asShot.value("wbGainR").toDouble(), 1.0);
+  QCOMPARE(asShot.value("wbGainB").toDouble(), 1.0);
+}
+
+// End to end on a rendered file: the engine samples the colour-cast patch
+// under the cursor, the solved settings go through the export pipeline, and
+// the patch comes out neutral.
+void TestRawEngine::testWhiteBalancePickerNeutralizes() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("cast.tif");
+  const int width = 40, height = 30;
+  // A warm, slightly magenta grey (linear 0.26, 0.21, 0.19), sRGB-encoded.
+  const auto encode = [](float lin) {
+    const float c = lin <= 0.0031308f ? lin * 12.92f
+                                      : 1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f;
+    return uint16_t(std::lround(c * 65535.0f));
+  };
+  std::vector<uint16_t> rgb(size_t(width) * height * 3);
+  for (size_t i = 0; i < size_t(width) * height; ++i) {
+    rgb[i * 3] = encode(0.26f);
+    rgb[i * 3 + 1] = encode(0.21f);
+    rgb[i * 3 + 2] = encode(0.19f);
+  }
+  QVERIFY(BitmapTestUtils::writeTiff16File(path, width, height, rgb));
+
+  RawEngine engine;
+  QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+  engine.setSource(path);
+  QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(!engine.getProcessedImage().isNull(), 30000);
+
+  // The sample is the working-space (Rec.2020) source: still warm.
+  float linear[3] = {0, 0, 0};
+  QVERIFY(engine.sampleSourceLinear(QRectF(0.4, 0.4, 0.2, 0.2), linear));
+  QVERIFY(linear[0] > linear[1] && linear[1] > linear[2]);
+  QVERIFY(!engine.sampleSourceLinear(QRectF(1.2, 1.2, 0.1, 0.1), linear));
+  QVERIFY(engine.sampleSourceLinear(QRectF(0.4, 0.4, 0.2, 0.2), linear));
+  const photon::whitebalance::NeutralResult r =
+      photon::whitebalance::solveNeutral(linear, false,
+                                         photon::whitebalance::kNeutralKelvin);
+  QVERIFY(r.valid);
+  QVERIFY(!r.clamped);
+
+  // Develop the photo as the export does, with the picked values.
+  photon::DevelopSource source;
+  QVERIFY(photon::loadDevelopSource(path, source));
+  source.settings["temperature"] = double(r.temperature);
+  source.settings["tint"] = double(r.tint);
+  const QImage out = photon::ImageDeveloper::develop(
+      source.pixels.data(), source.width, source.height, source.settings);
+  QVERIFY(!out.isNull());
+  const QColor c = out.pixelColor(width / 2, height / 2);
+  const int spread = std::max({c.red(), c.green(), c.blue()}) -
+                     std::min({c.red(), c.green(), c.blue()});
+  QVERIFY2(spread <= 3, qPrintable(QStringLiteral("rgb %1 %2 %3 (T %4, tint %5)")
+                                       .arg(c.red()).arg(c.green()).arg(c.blue())
+                                       .arg(r.temperature).arg(r.tint)));
 }
 
 // The RAW temperature slider reaches 50000 K: gains stay finite and keep

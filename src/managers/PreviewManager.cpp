@@ -238,6 +238,10 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
           if (mem && mem->type == LIBRAW_IMAGE_BITMAP) {
             // AI denoise: use the cached product only (never run the model
             // for a library preview).
+            // Kelvin white balance, as the export applies it (library
+            // previews showed RAWs at the as-shot white balance).
+            photon::raw::applyRawWhiteBalance(
+                lastState, photon::raw::asShotKelvin(processor));
             if (mem->colors == 3 && mem->bits == 16) {
               lastState["baseExposure"] = photon::raw::baseExposure(
                   reinterpret_cast<const ushort*>(mem->data), mem->width,

@@ -582,3 +582,26 @@ Short entries for features that predate this document; details live in `TASKS.md
 - Removed: `cacheSizeGB` setting (unused), committed `photon.out`, `compile_commands.json`, `docs/lerp-function`.
 - Key constants: re-bake debounce 250 ms; ROI margin 4 %; global login failures 20 / 10 min; pending logins 2.
 - Files: `src/managers/EditStack.h`, `AppStateManager.{h,cpp}`, `ExportManager.{h,cpp}`, `FileScanner.cpp`, `PreviewManager.cpp`, `RemoteServer.{h,cpp}`, `RemoteHttp.h`, `RemoteCertificates.cpp`, `src/engine/FileNames.h`, `RawEngine.{h,cpp}`, `ImageDeveloper.{h,cpp}`, `Denoiser.{h,cpp}`, `AiDenoiser.{h,cpp}`, `LensFun.cpp`, `HdrMerge.cpp`, `Panorama.cpp`, `src/components/RawViewport.{h,cpp,frag}`, `content/views/AppContent.qml`, `SettingView.qml`, `content/components/ExportPanel.qml`, `README.md`, `.github/workflows/asan.yml`, `tests/` (`tst_RemoteHttp`, sidecar, export, texture and lens-bake tests).
+
+---
+
+## White balance picker (2026-11-30)
+
+- Purpose: set Temperature and Tint by clicking a neutral grey or white in the photo.
+- UI: a Lucide pipette button right-aligned on the White Balance title (Light panel; title now 14 px medium). Pipette mode: the pipette cursor over the viewport (white over a dark outline, hot spot at the tip; set on the interaction layer, the topmost item under the pointer), no dragging or double-click zoom (wheel zoom stays), Esc cancels; other panels, another photo or view, and compare modes end it, and starting it turns compare modes off. A 200 x 200 loupe below-right of the cursor (flipped near an edge, always inside the viewport) shows the rendered 10 x 10 viewport pixels under the cursor magnified with a grid, their dominant (per-channel median) colour as a swatch + hex, and what a click would set ("Temperature 5330 -> 4850 K", "Tint 0 -> +12"; red when a slider would hit its end). A click applies both as one "White Balance" history step and leaves the mode.
+- Algorithm: the per-channel median of the displayed source (baked buffer or develop source, linear working RGB before any white balance) under the same 10 x 10 square (`RawEngine::sampleSourceLinear`, never waits for the engine lock), then `photon::whitebalance::solveNeutral`: the pipeline's own white balance model (temperature multipliers for rendered files, Kelvin gains relative to the as-shot temperature for RAWs, tint multipliers) solved for a neutral result. For each temperature the best tint has a closed form in log space (`s = -(log R/G + log B/G)/2`, `n = 4 tanh(s/2)`); the temperature is scanned (log-spaced for Kelvin) and refined, then rounded like the sliders. No pipeline change: the picker only sets the sliders, so preview, export and histogram agree.
+- Loupe colour: `grabToImage` of the loupe's `ShaderEffectSource` on the desktop; the remote session's offscreen window cannot grab items, so `RemoteSession` keeps its latest streamed frame on the window and the square is read from it.
+- Qt notes: `whiteBalanceAt` returns a `QVariant` (QML's AOT compiler crashed reading the fields of a `QVariantMap` return type, Qt 6.11); the button uses `QtQuick.Controls.Basic` explicitly (`qtquickcontrols2.conf` is not loaded, and the platform style ignores `icon.color`).
+- Files: `src/engine/WhiteBalance.h`, `RawEngine.{h,cpp}`, `src/components/RawViewport.{h,cpp}`, `src/managers/RemoteSession.cpp`, `content/views/DevelopView.qml`, `AppContent.qml`, `assets/icons/pipette.svg`, `CMakeLists.txt`, `tests/auto/tst_RawEngine.cpp`.
+
+---
+
+## Camera as-shot temperature (2026-11-30)
+
+- Purpose: the RAW Temperature slider opens at the temperature the camera chose (it showed a fixed 5500 K for every photo).
+- Algorithm: `photon::raw::asShotKelvin`: the as-shot white in camera RGB (`1 / cam_mul`) to XYZ through the inverse of `cam_xyz` (XYZ -> camera), xy, then the correlated colour temperature (`kelvinFromXy`: closest point of the Planckian locus in CIE 1960 uv, log scan + refine, rounded to 10 K); 5500 K when the multipliers or the matrix are unusable or the white is more than 0.05 Duv off the locus. The Kelvin gains are relative to this anchor (`relativeGains(K, asShot)`), so the default rendering stays the camera's.
+- Edit state: camera-anchored temperatures are saved as `whiteBalanceKelvin`. Older edits (`temperatureKelvin`, relative to 5500 K; or the oldest relative `temperature`) render with exactly their original multipliers in the export and library previews (`photon::raw::applyRawWhiteBalance`), and Develop shows them converted to the camera anchor with the tint (`legacyToAnchored`: temperature and tint matched on both colour ratios, exact unless a slider reaches its end); the next edit saves the new key. Library previews now apply RAW temperature edits (they showed the as-shot white balance).
+- Pipeline placement: unchanged stages; the white balance multipliers' anchor changed (preview `wbGain`, export and library previews through `applyRawWhiteBalance`).
+- Key constants: fallback / rendered-file anchor 5500 K; Duv limit 0.05.
+- Files: `src/engine/WhiteBalance.h`, `RawDecode.h`, `RawEngine.{h,cpp}`, `src/managers/ExportManager.cpp`, `PreviewManager.cpp`, `src/engine/EditVideo.cpp`, `content/components/SettingsSelectionDialog.qml`, `tests/auto/tst_RawEngine.cpp`.
+

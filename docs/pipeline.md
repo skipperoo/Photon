@@ -28,8 +28,8 @@ Rule (see `AGENTS.md`): any pipeline change must be applied to all three, with t
 
 | # | Stage | Notes |
 |---|---|---|
-| 0 | GPU NLM denoise | Classic-mode stand-in only while no BM3D result is shown (`liveDenoiseAmount`); off when denoise is disabled or AI denoise is active |
-| 0.5 | Local-contrast masks + Sharpness / Structure / Dehaze / Centrè | |
+| 0 | Lens correction (crop mode only) | the shader corrects the unbaked image of crop mode; everywhere else the correction is baked into the source (see Develop source). No GPU denoise stage: the source is already denoised (AI blend or Classic result) |
+| 0.5 | Local-contrast masks + Sharpness / Structure / Dehaze / Centrè | the sharpen edge mask + focus gate are skipped when Sharpness is 0 (unless Alt shows the mask), like the export |
 | 1 | White balance | temp/tint multipliers; RAW adds the Kelvin gains (`wbGain`) |
 | 2 | Exposure | `ToneMath` exposure: tapered gain + headroom roll-off to white (continuous at 0 EV) |
 | 2.5 | Photon001 tone ranges | Highlights/Shadows/Whites/Blacks/Clarity from the delta texture (display-referred zones, lift roll-off and white anchor already applied in the delta pass; no shoulder) |
@@ -51,6 +51,8 @@ Early exits: `isPreview` (embedded/preview JPG) and `showOriginal` (before/after
 ### Develop source (preview, export, previews)
 
 Before any edit stage, the develop source is LibRaw's 16-bit sRGB mem image (or the decoded bitmap). With **AI denoise** (Settings engine "ai", Bayer RAW) the source is the two-slider blend of plain, AI product and AI + colour-pass product (`Y = lerp(Yp, Yai, NR)`, `C = lerp(lerp(Cp, Cai, NR), Ccol, Color)`), where the products are the cached RawNIND result (Bayer model on the raw mosaic for Bayer sensors; linear model on the linear Rec.2020 develop source for X-Trans, Foveon, linear DNGs) and its chroma BM3D + guided-filter pass in exactly LibRaw's output space/orientation (`photon::ai`, see `features.md`). The engine blends it into `m_processedImage` in place (texture, histogram and geometry bake all see it); `ExportManager` / `PreviewManager` blend it into their mem image (`applyToDevelopSource`). Scene white is measured on the plain source in every path.
+
+**Bake (preview):** when the photo has geometry or lens correction is active, a worker bakes `geometry(lens(source))` into the RGBA64 geometry buffer (`RawEngine::reloadWithGeometry`): lens correction with `photon::lensfun::applyProfile` (the export's function), then orientation / flip / straighten / crop. The decoded image is reused while current (re-decoded only when dropped: crop mode, half/full-size switch). Lens slider changes re-bake 250 ms after they settle; a re-bake keeps the current image on screen (no loading state). Classic preview denoise runs on the baked buffer (the export denoises before lens and geometry). `imageRect` always describes the whole image; a partial (zoomed) denoise texture covers a padded (+4 %) sub-rectangle of it.
 
 ### CPU export order (`ImageDeveloper.cpp`)
 
@@ -92,7 +94,7 @@ Before any edit stage, the develop source is LibRaw's 16-bit sRGB mem image (or 
 | Before/after modes + split (40.3) | final shader (`compareMode`/`splitPos` + remapped `canvasUV`) + QML overlay | DONE (`4e07a63`) |
 | Parametric tone curve (40.4) | tone-curve LUT stage, display-encoded, exclusive with point curves | DONE (`e60731e`) |
 | Process version + history (40.5) | edit-stack JSON (`processVersion`, `__step`/`__delta`/`__index` metadata) | DONE (`2fbdc2c`) |
-| Lensfun (40.6) | real-time GPU (`lensShader` uniforms, baked-image space) + CPU export before geometry | DONE (`9f1df25`) |
+| Lensfun (40.6) | preview: baked into the source on a worker (`applyProfile`, before geometry; GPU uniforms only in crop mode, since 2026-11-30) + CPU export before geometry | DONE (`9f1df25`) |
 | HDR merge (40.7) | tool before the develop pipeline: merged linear DNG enters the library as a normal RAW file | DONE (`d538d7f`) |
 | Camera look (40.8) | display-domain tone LUT (luminance pre-curve, per-photo amount); AgX uses its own curve fitted on AgX's output (40.22) | DONE (`8531c59`) |
 | RAW Kelvin WB (post-release) | white-balance gains in the final shader + Photon001 log pass, CPU export and histogram (per photo, 2000–50000 K since 2026-11-15) | DONE (`7bc48f4`) |
@@ -147,4 +149,5 @@ Before any edit stage, the develop source is LibRaw's 16-bit sRGB mem image (or 
 | 2026-11-18 | Remote QoL: upload from the device, Library photos per row, Crop Apply/Cancel buttons; no pipeline change | tablet workflow | branch `feature/remote-qol` |
 | 2026-11-19 | Camera look for AgX: a second fitted curve (AgX rendering → camera luminance) composed into the tone LUT when the profile is AgX (preview, export, histogram); remote mode streams H.264 | Camera Look works with AgX; fast remote | branch `feature/remote-h264` |
 | 2026-11-19 | Histogram computed when a photo opens (requested once the processed image exists, built on first paint; it waited for the first edit); responsive layout and remote toolbox (no pipeline change) | correct histogram on open; phones and tablets | branch `feature/responsive` |
+| 2026-11-30 | Audit fixes: GPU NLM stand-in removed (it returned the centre pixel and dropped the lens vignetting/TCA); preview lens correction baked on the CPU like the export (exact at any zoom; shader only in crop mode); `imageRect` = whole image with partial denoise textures placed by their real region; sharpen mask skipped at Sharpness 0; viewport textures via a half-float LUT; histogram tone mask and AI blend off the UI thread | correct lens correction when zoomed, faster preview | branch `fix/audit` |
 | 2026-11-21 | Camera look gate: a fit no worse than the current rendering is accepted (was ≥ 30 % better); photos without a usable look cached; stage order unchanged | Camera Look works on photos whose exposure already matches the camera | branch `fix/camera-look-gate` |

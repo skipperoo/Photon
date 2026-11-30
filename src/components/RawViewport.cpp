@@ -386,27 +386,15 @@ RawViewport::RawViewport(QQuickItem* parent) : QQuickItem(parent) {
     connect(&m_engine, sig, this, &RawViewport::toneBandScaleChanged);
   }
 
-  // Every change of denoise state can switch the live NLM stand-in on/off.
-  connect(&m_engine, &RawEngine::denoisingFinished, this,
-          &RawViewport::liveDenoiseAmountChanged);
-  connect(&m_engine, &RawEngine::isDenoisingChanged, this,
-          &RawViewport::liveDenoiseAmountChanged);
-  connect(&m_engine, &RawEngine::denoiseAmountChanged, this,
-          &RawViewport::liveDenoiseAmountChanged);
-  connect(&m_engine, &RawEngine::denoiseEnabledChanged, this,
-          &RawViewport::liveDenoiseAmountChanged);
   connect(&m_engine, &RawEngine::denoiseModeChanged, this, [this]() {
     emit denoiseModeChanged();
-    emit liveDenoiseAmountChanged();
     m_textureDirty = true;
     update();
   });
   connect(&m_engine, &RawEngine::denoiseColorChanged, this,
           &RawViewport::denoiseColorChanged);
-  connect(&m_engine, &RawEngine::aiDenoiseStateChanged, this, [this]() {
-    emit aiDenoiseStateChanged();
-    emit liveDenoiseAmountChanged();
-  });
+  connect(&m_engine, &RawEngine::aiDenoiseStateChanged, this,
+          &RawViewport::aiDenoiseStateChanged);
   // AI denoise blends into the develop source in place: re-upload it.
   connect(&m_engine, &RawEngine::sourcePixelsChanged, this, [this]() {
     m_textureDirty = true;
@@ -1404,13 +1392,6 @@ float RawViewport::toneBandScale() const {
       photon::tone::highlightsCenter(m_engine.sceneWhite(), m_engine.exposure()));
 }
 
-float RawViewport::liveDenoiseAmount() const {
-  if (!m_engine.denoiseEnabled() || m_engine.hasDenoisedResult() ||
-      m_engine.aiDenoiseActive())
-    return 0.0f;
-  return m_engine.denoiseAmount();
-}
-
 void RawViewport::setDenoiseColor(float val) {
   if (qFuzzyCompare(m_engine.denoiseColor(), val)) return;
   if (m_engine.hasDenoisedResult()) m_textureDirty = true;
@@ -1459,8 +1440,23 @@ QRectF RawViewport::calculateTargetRect() {
 QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
   QSGSimpleTextureNode* node = static_cast<QSGSimpleTextureNode*>(oldNode);
 
+  // 16-bit sources come back as half-float textures (an 8-bit texture would
+  // posterize gradients as soon as a tone curve expands contrast), built in
+  // one pass. Never wait for the engine: while a decode or geometry bake
+  // holds it, keep the current texture (zoom and pan still apply) and try
+  // again next frame.
+  bool engineBusy = false;
+  QImage imgToRender;
+  QRectF imageRoi(0, 0, 1, 1);  // the part of the image imgToRender covers
   if (m_textureDirty) {
-    QImage imgToRender = m_engine.getProcessedImage();
+    imgToRender = m_engine.getProcessedImage(QImage::Format_RGBA16FPx4,
+                                             &engineBusy, &imageRoi);
+    if (engineBusy)
+      QMetaObject::invokeMethod(this, [this]() { update(); },
+                                Qt::QueuedConnection);
+  }
+
+  if (m_textureDirty && !engineBusy) {
 
     // Check if we have full-resolution processed data (RAW is ready)
     bool hasFullResData = !imgToRender.isNull();
@@ -1472,10 +1468,8 @@ QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
 
       // Keep logical dimensions stable while showing partial denoise ROI.
       // ROI textures are temporary and should not drive targetRect/pan math.
-      const QRectF denoisedRoi = m_engine.denoisedRoi();
       const bool hasPartialDenoiseRoi =
-          m_engine.hasDenoisedResult() && denoisedRoi.isValid() &&
-          (denoisedRoi.width() < 0.999 || denoisedRoi.height() < 0.999);
+          imageRoi.width() < 0.999 || imageRoi.height() < 0.999;
 
       // Update logical image dimensions only for full-frame buffers.
       if (!hasPartialDenoiseRoi &&
@@ -1525,18 +1519,22 @@ QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
         node->setOwnsTexture(true);
       }
 
-      // Upload 16-bit sources as half-float textures: an 8-bit texture would
-      // posterize gradients as soon as a tone curve expands contrast.
-      if (imgToRender.format() == QImage::Format_RGBA64 ||
-          imgToRender.format() == QImage::Format_RGBX64) {
-        imgToRender = imgToRender.convertToFormat(QImage::Format_RGBA16FPx4);
-      }
+      // The preview image (8-bit) is uploaded as it is.
       QSGTexture* newTexture = window()->createTextureFromImage(imgToRender);
+      // The node is placed from the region this texture covers, never from
+      // the engine's live state (which may already be newer).
+      m_textureRoi = hasFullResData ? imageRoi : QRectF(0, 0, 1, 1);
 
       // Because ownsTexture is true, this SAFELY and automatically
       // deletes the old texture. No manual deletion needed!
       node->setTexture(newTexture);
 
+    } else if (node && !m_engine.isLoading()) {
+      // The shown photo is being re-baked or re-decoded (a lens or geometry
+      // change, crossing the fit zoom): keep its texture; the engine signals
+      // when the new one is ready.
+      m_textureDirty = false;
+      m_imageDirty = false;
     } else {
       // No image data available yet (loading in progress, no preview ready)
       // Clear the node to show nothing/background until data is ready
@@ -1558,13 +1556,14 @@ QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
   if (!node) return nullptr;
 
   // --- CALCULATE RECT ---
-  QRectF rect = calculateTargetRect();
-  if (m_engine.hasDenoisedResult()) {
-    QRectF roi = m_engine.denoisedRoi();
-    rect = QRectF(rect.x() + roi.x() * rect.width(),
-                  rect.y() + roi.y() * rect.height(),
-                  roi.width() * rect.width(), roi.height() * rect.height());
-  }
+  // imageRect is where the whole image sits (the shaders place the lens
+  // centre, vignette, grain and blur passes from it); the node covers only
+  // the part its texture holds (a partial denoise result: a sub-rectangle).
+  const QRectF rect = calculateTargetRect();
+  const QRectF nodeRect(rect.x() + m_textureRoi.x() * rect.width(),
+                        rect.y() + m_textureRoi.y() * rect.height(),
+                        m_textureRoi.width() * rect.width(),
+                        m_textureRoi.height() * rect.height());
 
   if (m_engine.geometryBaked()) {
     LogManager::instance()->log(
@@ -1588,7 +1587,7 @@ QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
         this, [this]() { emit imageRectChanged(); }, Qt::QueuedConnection);
   }
 
-  node->setRect(rect);
+  node->setRect(nodeRect);
 
   return node;
 }

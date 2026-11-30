@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include "EditStack.h"
 #include "LogManager.h"
 #include "../engine/ImageDecoder.h"
 
@@ -54,13 +55,9 @@ QVariantList FileScanner::scanForRawFiles(const QString& folderPath) const {
             QJsonDocument::fromJson(ratingFile.readAll()).object();
         rating = obj.value("rating").toInt(0);
       } else {
-        const QString sidecarPath = QDir::toNativeSeparators(
-            fileInfo.absolutePath() + "/.PhotonData/edits/" +
-            fileInfo.fileName() + ".json");
-        QFile sidecarFile(sidecarPath);
-        if (sidecarFile.open(QIODevice::ReadOnly)) {
+        {
           const QJsonArray arr =
-              QJsonDocument::fromJson(sidecarFile.readAll()).array();
+              photon::editstack::load(fileInfo.absoluteFilePath()).entries;
           if (!arr.isEmpty()) {
             const QJsonObject lastState = arr.last().toObject();
             if (lastState.contains("rating")) {

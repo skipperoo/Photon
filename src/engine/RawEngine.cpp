@@ -13,11 +13,14 @@
 #include <QJsonObject>
 #include <QMutexLocker>
 #include <QRgba64>
+#include <QRgbaFloat>
 #include <QTransform>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <vector>
 #if defined(__AVX2__) || defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86_FP)
@@ -27,6 +30,7 @@
 #include "../components/ToneLutProvider.h"
 #include "../components/ToneMaskProvider.h"
 #include "../managers/AppStateManager.h"
+#include "../managers/EditStack.h"
 #include "../managers/LogManager.h"
 #include "../managers/PreviewManager.h"
 #include "CrashReporter.h"
@@ -537,6 +541,14 @@ RawEngine::RawEngine(QObject* parent)
     }
   });
 
+  // Lens settings re-bake the develop source once they settle (a slider
+  // drag emits many changes).
+  m_lensBakeTimer.setSingleShot(true);
+  m_lensBakeTimer.setInterval(250);
+  connect(&m_lensBakeTimer, &QTimer::timeout, this, [this]() {
+    if (lensBakeKey() != m_bakedLensKey) refreshBake();
+  });
+
   // Edge-aware tone mask for the GPU preview (local tone mapping).
   m_toneMaskTimer.setSingleShot(true);
   m_toneMaskTimer.setInterval(80);
@@ -583,10 +595,24 @@ RawEngine::RawEngine(QObject* parent)
       reloadWithGeometry();
       return;
     }
-    {
-      QMutexLocker locker(&m_processorMutex);
-      applyAiBlendLocked();
+    // The blend touches every pixel: in a worker, never next to a running
+    // histogram job (it reads the pixels without the lock). Try again
+    // shortly when either is busy.
+    if (m_aiBlendWatcher.isRunning() || m_histogramUpdatePending) {
+      m_aiBlendTimer.start();
+      return;
     }
+    m_aiBlendRunning = true;
+    const int loadId = m_currentLoadId;
+    m_aiBlendWatcher.setFuture(QtConcurrent::run([this, loadId]() {
+      QMutexLocker locker(&m_processorMutex);
+      if (loadId != m_currentLoadId) return;  // another photo by now
+      applyAiBlendLocked();
+    }));
+  });
+  connect(&m_aiBlendWatcher, &QFutureWatcher<void>::finished, this, [this]() {
+    m_aiBlendRunning = false;
+    if (!m_isLoaded) return;
     emit sourcePixelsChanged();
     requestHistogramUpdate();
   });
@@ -660,9 +686,9 @@ RawEngine::RawEngine(QObject* parent)
 
               resolveAsShotWhiteBalance();
 
-              // If sidecar had geometry, bake it now
-              if (hasNonDefaultGeometry() && !m_inCropMode) {
-                reloadWithGeometry();
+              // If the sidecar has geometry or lens correction, bake it now
+              if (needsBake() && !m_inCropMode) {
+                reloadWithGeometry(true);  // the photo is not shown yet
                 return;
               }
 
@@ -682,8 +708,10 @@ RawEngine::RawEngine(QObject* parent)
             auto res = m_geometryLoadWatcher.result();
             if (res.id != m_currentLoadId) return;
 
-            m_isLoading = false;
-            emit isLoadingChanged();
+            if (m_isLoading) {
+              m_isLoading = false;
+              emit isLoadingChanged();
+            }
             if (res.success) {
               m_isLoaded = true;
               m_hasDenoisedResult = false;
@@ -753,6 +781,8 @@ RawEngine::~RawEngine() {
 
   m_aiWatcher.disconnect();
   m_aiBlendTimer.stop();
+  m_aiBlendWatcher.disconnect();
+  m_aiBlendWatcher.waitForFinished();
   m_toneMaskWatcher.disconnect();
   m_toneMaskTimer.stop();
   m_toneMaskWatcher.waitForFinished();
@@ -796,9 +826,14 @@ void RawEngine::setHalfSize(bool half) {
     updateProcessingParams();
   }
   emit halfSizeChanged();
-  if (m_isLoaded) {
-    emit imageLoaded();
+  if (!m_isLoaded) return;
+  if (m_geometryBaked && !m_inCropMode) {
+    // The baked buffer was made at the other resolution: bake again from a
+    // decode at this one (the current bake stays shown meanwhile).
+    reloadWithGeometry();
+    return;
   }
+  emit imageLoaded();
 }
 
 void RawEngine::setSource(const QString& source) {
@@ -1572,7 +1607,7 @@ void RawEngine::applyAiBlendLocked() {
   m_histFineBlurCache.reset();
   m_histCoarseBlurCache.reset();
   m_histBlurSource = nullptr;
-  m_histToneMaskSource = nullptr;
+  ++m_histSourceGeneration;  // the pixels change: drop the tone mask
   m_histBlurStep = 0;
 
   if (m_aiPlain.size() != pixels * 3) {
@@ -1658,8 +1693,20 @@ void RawEngine::updateToneMask() {
   }));
 }
 
-void RawEngine::startAsyncDenoise(bool final, float zoom, const QRectF& roi) {
+void RawEngine::startAsyncDenoise(bool final, float zoom,
+                                  const QRectF& visibleRoi) {
   if (!m_isLoaded || !m_denoiseEnabled || m_denoiseAmount <= 0.0f) return;
+  // A margin around the visible part: lens correction and the blur and
+  // sharpen taps sample a little outside it (without one the edges of the
+  // view read empty pixels).
+  constexpr qreal kRoiMargin = 0.04;
+  const QRectF roi =
+      visibleRoi.isValid() &&
+              (visibleRoi.width() < 0.99 || visibleRoi.height() < 0.99)
+          ? visibleRoi
+                .adjusted(-kRoiMargin, -kRoiMargin, kRoiMargin, kRoiMargin)
+                .intersected(QRectF(0, 0, 1, 1))
+          : visibleRoi;
   // AI denoise replaces the live BM3D for this photo.
   if (aiDenoiseActive()) return;
 
@@ -2640,7 +2687,9 @@ void RawEngine::ensureHistogramBlurCache(const ushort* src, int width,
 void RawEngine::requestHistogramUpdate() {
   if (!m_isLoaded) return;
 
-  if (m_histogramUpdatePending) {
+  // Busy (a histogram job, or an AI blend changing the pixels): run once it
+  // is done.
+  if (m_histogramUpdatePending || m_aiBlendRunning) {
     m_histogramNeedsUpdate = true;
     return;
   }
@@ -2727,23 +2776,26 @@ void RawEngine::requestHistogramUpdate() {
   const float toneBandScale = photon::tone::bandSafetyScale(
       high / 100.0f, shad / 100.0f, whites / 100.0f, blacks / 100.0f,
       hlCenter);
-  // Edge-aware tone mask of the histogram source (same as the export).
+  // Edge-aware tone mask of the histogram source (same as the export). It
+  // reads every pixel, so a new one is computed in the worker below (not
+  // here, on the UI thread) and kept for the next requests.
   std::shared_ptr<const photon::tone::ToneMask> histToneMask;
-  if (high != 0.0f || shad != 0.0f || whites != 0.0f || blacks != 0.0f ||
-      clarity != 0.0f) {  // (Clarity works against the tone mask too)
-    const float wbMul[3] = {
-        (1.0f + temp * 0.2f) * (1.0f + tint * 0.25f) * wbGainR,
-        (1.0f + temp * 0.05f) * (1.0f - tint * 0.25f) * wbGainG,
-        (1.0f - temp * 0.2f) * (1.0f + tint * 0.25f) * wbGainB};
-    if (!m_histToneMask || m_histToneMaskSource != static_cast<const void*>(src) ||
-        m_histToneMaskWb[0] != wbMul[0] || m_histToneMaskWb[1] != wbMul[1] ||
-        m_histToneMaskWb[2] != wbMul[2]) {
-      m_histToneMask = std::make_shared<photon::tone::ToneMask>(
-          photon::tone::computeToneMask(src, imageWidth, imageHeight, 3, wbMul));
-      m_histToneMaskSource = static_cast<const void*>(src);
-      std::copy(wbMul, wbMul + 3, m_histToneMaskWb);
-    }
-    histToneMask = m_histToneMask;
+  const bool needToneMask = high != 0.0f || shad != 0.0f || whites != 0.0f ||
+                            blacks != 0.0f ||
+                            clarity != 0.0f;  // (Clarity uses it too)
+  const std::array<float, 3> maskWb = {
+      (1.0f + temp * 0.2f) * (1.0f + tint * 0.25f) * wbGainR,
+      (1.0f + temp * 0.05f) * (1.0f - tint * 0.25f) * wbGainG,
+      (1.0f - temp * 0.2f) * (1.0f + tint * 0.25f) * wbGainB};
+  const quint64 maskGeneration = m_histSourceGeneration;
+  bool computeToneMask = false;
+  if (needToneMask) {
+    if (m_histToneMask && m_histToneMaskGeneration == maskGeneration &&
+        m_histToneMaskSource == static_cast<const void*>(src) &&
+        m_histToneMaskWb == maskWb)
+      histToneMask = m_histToneMask;
+    else
+      computeToneMask = true;
   }
   const int profileIndex = develop::profileToIndex(m_profile);
   std::vector<float> bw_mix = {m_bwMixRed,    m_bwMixOrange, m_bwMixYellow,
@@ -2759,10 +2811,18 @@ void RawEngine::requestHistogramUpdate() {
                                          cgSS, cgSL, cgMH, cgMS, cgML, cgHH,
                                          cgHS, cgHL, cgBal, cgBlen, statsDetail,
                                          toneBandScale, hlCenter,
-                                         histToneMask, profileIndex,
+                                         histToneMask, computeToneMask, maskWb,
+                                         maskGeneration, profileIndex,
                                          bw_mix, calibParams, toneCurveActive,
                                          toneLutL, toneLutR, toneLutG,
                                          toneLutB]() {
+    std::shared_ptr<const photon::tone::ToneMask> toneMask = histToneMask;
+    if (computeToneMask) {
+      toneMask = std::make_shared<photon::tone::ToneMask>(
+          photon::tone::computeToneMask(src, imageWidth, imageHeight, 3,
+                                        maskWb.data()));
+    }
+
     std::vector<uint32_t> r_bins(256, 0);
     std::vector<uint32_t> g_bins(256, 0);
     std::vector<uint32_t> b_bins(256, 0);
@@ -2823,8 +2883,8 @@ void RawEngine::requestHistogramUpdate() {
                                   blurredCoarse.g * g_wb * exp_mult,
                                   blurredCoarse.b * b_wb * exp_mult};
       photon::tone::ToneMaskSample maskSample;
-      if (histToneMask) {
-        maskSample = histToneMask->sample(
+      if (toneMask) {
+        maskSample = toneMask->sample(
             (float(i % imageWidth) + 0.5f) / float(imageWidth),
             (float(i / imageWidth) + 0.5f) / float(imageHeight));
       }
@@ -3024,7 +3084,16 @@ void RawEngine::requestHistogramUpdate() {
 
     QMetaObject::invokeMethod(
         this,
-        [this, r_bins, g_bins, b_bins, l_bins, max_val]() {
+        [this, r_bins, g_bins, b_bins, l_bins, max_val, computeToneMask,
+         toneMask, maskWb, maskGeneration, src]() {
+          // Keep a newly computed mask while the source is still the one it
+          // was made from.
+          if (computeToneMask && maskGeneration == m_histSourceGeneration) {
+            m_histToneMask = toneMask;
+            m_histToneMaskGeneration = maskGeneration;
+            m_histToneMaskSource = static_cast<const void*>(src);
+            m_histToneMaskWb = maskWb;
+          }
           float inv_max = 1.0f / max_val;
 
           QVariantList newRed, newGreen, newBlue, newLuma;
@@ -3067,7 +3136,7 @@ void RawEngine::clearProcessedImage() {
   m_histFineBlurCache.reset();
   m_histCoarseBlurCache.reset();
   m_histBlurSource = nullptr;
-  m_histToneMaskSource = nullptr;
+  ++m_histSourceGeneration;  // the pixels change: drop the tone mask
   m_histBlurStep = 0;
   if (m_processedImage) {
     LibRaw::dcraw_clear_mem(m_processedImage);
@@ -3152,6 +3221,10 @@ void RawEngine::computeSceneStats(const ushort* rgb, int width, int height,
 
 void RawEngine::loadRawFileAsync(const QString& path) {
   CrashReporter::setBreadcrumb(QString("load %1").arg(path));
+  // Not loaded from now on, before the worker takes m_processorMutex for the
+  // whole decode: the render thread then shows the embedded preview instead
+  // of waiting on the lock (getProcessedImage checks this first).
+  m_isLoaded = false;
   m_isLoading = true;
   emit isLoadingChanged();
 
@@ -3425,46 +3498,109 @@ QImage RawEngine::extractThumbnail(const QString& path) {
   return rotateImage(img, orient);
 }
 
-QImage RawEngine::getProcessedImage() {
+namespace {
+// 16-bit RGB (channels 3, opaque) or RGBA (channels 4) to an RGBA16FPx4
+// image: v / 65535 as half floats, bit-identical to QRgbaFloat16::fromRgba64.
+QImage rgb16ToHalfFloat(const ushort* src, int w, int h, int channels) {
+  static const std::array<quint16, 65536> lut = [] {
+    std::array<quint16, 65536> table{};
+    for (int v = 0; v < 65536; ++v) {
+      const qfloat16 f(float(v) / 65535.0f);
+      std::memcpy(&table[size_t(v)], &f, sizeof(quint16));
+    }
+    return table;
+  }();
+  const quint16 opaque = lut[65535];
+  QImage image(w, h, QImage::Format_RGBA16FPx4);
+  if (image.isNull()) return image;
+  std::vector<int> rows(h);
+  std::iota(rows.begin(), rows.end(), 0);
+  QtConcurrent::blockingMap(rows, [&](int y) {
+    auto* out = reinterpret_cast<quint16*>(image.scanLine(y));
+    const ushort* in = src + size_t(y) * size_t(w) * size_t(channels);
+    for (int x = 0; x < w; ++x, in += channels, out += 4) {
+      out[0] = lut[in[0]];
+      out[1] = lut[in[1]];
+      out[2] = lut[in[2]];
+      out[3] = channels == 4 ? lut[in[3]] : opaque;
+    }
+  });
+  return image;
+}
+}  // namespace
+
+QImage RawEngine::getProcessedImage(QImage::Format format, bool* busy,
+                                    QRectF* roi) {
   CrashReporter::setBreadcrumb(QStringLiteral("getProcessedImage"));
-  QMutexLocker locker(&m_processorMutex);
+  if (roi) *roi = QRectF(0, 0, 1, 1);
+  // Checked before the lock: a decode or geometry bake holds it for long.
+  if (!m_isLoaded) return QImage();
+  std::unique_lock<QMutex> locker(m_processorMutex, std::defer_lock);
+  if (busy) {
+    *busy = !locker.try_lock();
+    if (*busy) return QImage();
+  } else {
+    locker.lock();
+  }
 
   if (!m_isLoaded) return QImage();
+
+  // A deep copy of a 16-bit buffer (`channels` 3: interleaved RGB, 4: RGBA64)
+  // in the asked format. The viewport's half-float texture is built through
+  // a lookup table, row-parallel: ~50 ms at 42 MP, where a per-pixel
+  // QRgbaFloat16 conversion took ~1.5 s and copy + convertToFormat ~0.5 s.
+  const auto convert = [format](const ushort* src, int w, int h,
+                                int channels) {
+    if (format == QImage::Format_RGBA16FPx4)
+      return rgb16ToHalfFloat(src, w, h, channels);
+    if (channels == 4) {
+      const QImage view(reinterpret_cast<const uchar*>(src), w, h,
+                        QImage::Format_RGBA64);
+      return format == QImage::Format_Invalid || format == view.format()
+                 ? view.copy()
+                 : view.convertToFormat(format);
+    }
+    QImage image(w, h, QImage::Format_RGBX64);
+    auto* dst = reinterpret_cast<QRgba64*>(image.bits());
+    const size_t count = size_t(w) * size_t(h);
+    for (size_t i = 0; i < count; ++i)
+      dst[i] = QRgba64::fromRgba64(src[i * 3], src[i * 3 + 1], src[i * 3 + 2],
+                                   65535);
+    return format == QImage::Format_Invalid || format == QImage::Format_RGBX64
+               ? image
+               : image.convertToFormat(format);
+  };
+  const auto output = [&convert](const void* data, int w, int h) {
+    return convert(static_cast<const ushort*>(data), w, h, 4);
+  };
+  const auto outputRgb = [&convert](const ushort* src, int w, int h) {
+    return convert(src, w, h, 3);
+  };
 
   // If geometry is baked, use the transformed buffer
   if (m_geometryBaked && !m_geometryBuffer.empty()) {
     if (!m_isPanning && m_denoiseEnabled && m_hasDenoisedResult &&
         m_denoiseAmount > 0.0f && !m_denoisedBuffer.empty()) {
-      return QImage(m_denoisedBuffer.data(), m_denoisedWidth, m_denoisedHeight,
-                    QImage::Format_RGBA64)
-          .copy();
+      if (roi) *roi = m_denoisedRoi;
+      return output(m_denoisedBuffer.data(), m_denoisedWidth,
+                    m_denoisedHeight);
     }
     if (m_geometryWidth <= 0 || m_geometryHeight <= 0) return QImage();
-    return QImage(m_geometryBuffer.data(), m_geometryWidth, m_geometryHeight,
-                  QImage::Format_RGBA64)
-        .copy();
+    return output(m_geometryBuffer.data(), m_geometryWidth, m_geometryHeight);
   }
 
   // If panning, always show the noisy developed image (or a proxy)
   if (!m_isPanning && m_denoiseEnabled && m_hasDenoisedResult &&
       m_denoiseAmount > 0.0f && !m_denoisedBuffer.empty()) {
-    return QImage(m_denoisedBuffer.data(), m_denoisedWidth, m_denoisedHeight,
-                  QImage::Format_RGBA64)
-        .copy();
+    if (roi) *roi = m_denoisedRoi;
+    return output(m_denoisedBuffer.data(), m_denoisedWidth, m_denoisedHeight);
   }
 
   if (m_isBitmap) {
     if (m_customPixels.empty() || m_customWidth <= 0 || m_customHeight <= 0) {
       return QImage();
     }
-    QImage image(m_customWidth, m_customHeight, QImage::Format_RGBX64);
-    const ushort* src = m_customPixels.data();
-    QRgba64* dst = reinterpret_cast<QRgba64*>(image.bits());
-    for (int i = 0; i < m_customWidth * m_customHeight; ++i) {
-      dst[i] = QRgba64::fromRgba64(src[i * 3], src[i * 3 + 1], src[i * 3 + 2],
-                                   65535);
-    }
-    return image;
+    return outputRgb(m_customPixels.data(), m_customWidth, m_customHeight);
   }
 
   if (!m_processedImage) {
@@ -3485,19 +3621,11 @@ QImage RawEngine::getProcessedImage() {
   if (width <= 0 || height <= 0) return QImage();
 
   if (m_processedImage->colors == 3) {
-    QImage image(width, height, QImage::Format_RGBX64);
-    const ushort* src = reinterpret_cast<const ushort*>(m_processedImage->data);
-    QRgba64* dst = reinterpret_cast<QRgba64*>(image.bits());
-    for (int i = 0; i < width * height; ++i) {
-      dst[i] = QRgba64::fromRgba64(src[i * 3], src[i * 3 + 1], src[i * 3 + 2],
-                                   65535);
-    }
-    return image;
+    return outputRgb(reinterpret_cast<const ushort*>(m_processedImage->data),
+                     width, height);
   }
 
-  return QImage(reinterpret_cast<const uchar*>(m_processedImage->data), width,
-                height, QImage::Format_RGBA64)
-      .copy();
+  return output(m_processedImage->data, width, height);
 }
 
 QImage RawEngine::previewImage() const {
@@ -4020,29 +4148,22 @@ QVariantMap RawEngine::currentSettings() const {
 void RawEngine::loadEdits() {
   if (m_source.isEmpty()) return;
 
-  QFileInfo fileInfo(m_source);
-  QString editsPath =
-      QDir::toNativeSeparators(fileInfo.absolutePath() + "/.PhotonData/edits/" +
-                               fileInfo.fileName() + ".json");
-
   m_editStack.clear();
 
-  if (!QFile::exists(editsPath)) {
-    resetToDefaults(this);
-    m_editIndex = -1;
-    commitEdit();  // This will create the initial state and set index to 0
+  const photon::editstack::Loaded sidecar = photon::editstack::load(m_source);
+  if (sidecar.status == photon::editstack::LoadStatus::Unreadable) {
+    AppStateManager::reportError(
+        QStringLiteral("The edits of %1 could not be read; changes to this "
+                       "photo may not be saved.")
+            .arg(QFileInfo(m_source).fileName()));
     return;
   }
-
-  QFile file(editsPath);
-  if (!file.open(QIODevice::ReadOnly)) return;
-
-  QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-  QJsonArray arr = doc.array();
+  // Missing, damaged (moved aside by load()) or empty: start from defaults.
+  const QJsonArray& arr = sidecar.entries;
   if (arr.isEmpty()) {
     resetToDefaults(this);
     m_editIndex = -1;
-    commitEdit();
+    commitEdit();  // This will create the initial state and set index to 0
     return;
   }
 
@@ -4364,8 +4485,13 @@ void RawEngine::updateLensShader() {
   const bool hasDistortion = p.valid && !p.distortionModel.isEmpty();
   const bool hasTca = p.valid && p.hasTca;
   const bool hasVignetting = p.valid && p.hasVignetting;
-  const bool active = m_lensProfileEnabled &&
+  // Outside crop mode the correction is baked into the develop source
+  // (exact at any zoom); the shader corrects live only the unbaked image of
+  // crop mode.
+  const bool active = m_inCropMode && m_lensProfileEnabled &&
                       (hasDistortion || hasTca || hasVignetting);
+  if (!m_inCropMode && m_isLoaded && lensBakeKey() != m_bakedLensKey)
+    m_lensBakeTimer.start();
 
   int origW = 0;
   int origH = 0;
@@ -4532,24 +4658,8 @@ void RawEngine::applyHistoryIndex(int index) {
   requestHistogramUpdate();
   persistEditStack();
 
-  if (!m_inCropMode && hasNonDefaultGeometry()) {
-    reloadWithGeometry();
-  } else if (!m_inCropMode && m_geometryBaked) {
-    // Back to the unbaked image: any denoise result is now in the wrong space.
-    m_abortDenoise = true;
-    m_geometryGeneration++;
-    m_hasDenoisedResult = false;
-    m_geometryBaked = false;
-    m_geometryBuffer.clear();
-    m_geometryWidth = 0;
-    m_geometryHeight = 0;
-    m_lensBakeInfo = GeometryBakeInfo();
-    m_lensBakedWidth = 0;
-    m_lensBakedHeight = 0;
-    updateLensShader();
-    emit geometryBakedChanged();
-    emit imageLoaded();
-  }
+  m_lensBakeTimer.stop();
+  refreshBake();
 
   m_previewRefreshTimer.start();
 }
@@ -4580,33 +4690,23 @@ void RawEngine::clearHistory() {
 
 void RawEngine::persistEditStack() {
   if (m_source.isEmpty()) return;
-  QFileInfo fileInfo(m_source);
-  QString editsDir =
-      QDir::toNativeSeparators(fileInfo.absolutePath() + "/.PhotonData/edits");
-  QDir().mkpath(editsDir);
-  QString editsPath =
-      QDir::toNativeSeparators(editsDir + "/" + fileInfo.fileName() + ".json");
 
   // Preserve a legacy rating stored in the sidecar (older builds wrote it
   // into the last entry). Ratings now live in .PhotonData/ratings, but this
   // keeps existing ratings alive when the edit stack is rewritten.
   int legacyRating = -1;
   {
-    QFile existing(editsPath);
-    if (existing.open(QIODevice::ReadOnly)) {
-      const QJsonArray old =
-          QJsonDocument::fromJson(existing.readAll()).array();
-      if (!old.isEmpty()) {
-        const QJsonObject last = old.last().toObject();
-        if (last.contains(QStringLiteral("rating"))) {
-          legacyRating = last.value(QStringLiteral("rating")).toInt(-1);
-        } else {
-          const int index = last.value(QStringLiteral("__index")).toInt(-1);
-          if (index >= 0 && index < old.size() - 1) {
-            const QJsonObject state = old[index].toObject();
-            if (state.contains(QStringLiteral("rating")))
-              legacyRating = state.value(QStringLiteral("rating")).toInt(-1);
-          }
+    const QJsonArray old = photon::editstack::load(m_source).entries;
+    if (!old.isEmpty()) {
+      const QJsonObject last = old.last().toObject();
+      if (last.contains(QStringLiteral("rating"))) {
+        legacyRating = last.value(QStringLiteral("rating")).toInt(-1);
+      } else {
+        const int index = last.value(QStringLiteral("__index")).toInt(-1);
+        if (index >= 0 && index < old.size() - 1) {
+          const QJsonObject state = old[index].toObject();
+          if (state.contains(QStringLiteral("rating")))
+            legacyRating = state.value(QStringLiteral("rating")).toInt(-1);
         }
       }
     }
@@ -4623,10 +4723,7 @@ void RawEngine::persistEditStack() {
   if (legacyRating >= 0) marker["rating"] = legacyRating;
   arr.append(marker);
 
-  QFile file(editsPath);
-  if (file.open(QIODevice::WriteOnly)) {
-    file.write(QJsonDocument(arr).toJson());
-  }
+  photon::editstack::save(m_source, arr);
 }
 
 void RawEngine::commitEdit() {
@@ -4994,7 +5091,7 @@ QImage RawEngine::applyGeometryTransforms(const QImage& input, int orientSteps,
   return output;
 }
 
-void RawEngine::reloadWithGeometry() {
+void RawEngine::reloadWithGeometry(bool showLoading) {
   if (m_source.isEmpty() || !m_isLoaded) return;
 
   CrashReporter::setBreadcrumb(QString("geometry bake %1").arg(m_source));
@@ -5006,8 +5103,10 @@ void RawEngine::reloadWithGeometry() {
   m_abortDenoise = true;
   m_geometryGeneration++;
   m_inCropMode = false;
-  m_isLoading = true;
-  emit isLoadingChanged();
+  if (showLoading) {
+    m_isLoading = true;
+    emit isLoadingChanged();
+  }
 
   QString path = m_source;
   int loadId = ++m_currentLoadId;
@@ -5016,10 +5115,19 @@ void RawEngine::reloadWithGeometry() {
   bool flipV = m_flipVertical;
   double straighten = m_straightenAngle;
   QRectF crop = m_cropRect;
-  bool hasGeom = hasNonDefaultGeometry();
+  // Lens correction is baked first (export order: lens, then geometry).
+  const bool lensActive = lensCorrectionActive();
+  const bool hasGeom = hasNonDefaultGeometry() || lensActive;
+  const photon::lensfun::Profile lensProfile = m_lensProfileResolved;
+  const float lensDist = m_lensProfileDistortion;
+  const float lensCa = m_lensProfileCA;
+  const float lensVig = m_lensProfileVignetting;
+  m_bakedLensKey = lensBakeKey();
   QFuture<LoadResult> future = QtConcurrent::run([this, path, loadId,
                                                   orientSteps, flipH, flipV,
-                                                  straighten, crop, hasGeom]() {
+                                                  straighten, crop, hasGeom,
+                                                  lensActive, lensProfile,
+                                                  lensDist, lensCa, lensVig]() {
     QMutexLocker locker(&m_processorMutex);
     if (loadId != m_currentLoadId) return LoadResult{false, loadId};
 
@@ -5043,9 +5151,17 @@ void RawEngine::reloadWithGeometry() {
                                      65535);
       }
     } else {
-      // Re-decode from RAW file
-      bool ok = loadRawFileSync(path, loadId);
-      if (!ok || loadId != m_currentLoadId) return LoadResult{false, loadId};
+      // The decoded image is reused while it is current (a lens or geometry
+      // change does not change the decode); re-decode only when it was
+      // dropped (crop mode, processing changes).
+      if (!m_processedImage) {
+        bool ok = loadRawFileSync(path, loadId);
+        if (!ok || loadId != m_currentLoadId) return LoadResult{false, loadId};
+      } else {
+        // The reused image gets the current AI blend (a no-op when it is
+        // already applied; the AI timer re-bakes to apply a new one).
+        applyAiBlendLocked();
+      }
 
       if (!hasGeom) {
         m_geometryBuffer.clear();
@@ -5067,16 +5183,20 @@ void RawEngine::reloadWithGeometry() {
       int h = m_processedImage->height;
       int colors = m_processedImage->colors;
 
-      // Convert LibRaw buffer to QImage
+      // Convert LibRaw buffer to QImage (row-parallel: 42 MP is ~340 MB)
       if (colors == 3) {
         srcImg = QImage(w, h, QImage::Format_RGBX64);
         const ushort* src =
             reinterpret_cast<const ushort*>(m_processedImage->data);
-        QRgba64* dst = reinterpret_cast<QRgba64*>(srcImg.bits());
-        for (int i = 0; i < w * h; ++i) {
-          dst[i] = QRgba64::fromRgba64(src[i * 3], src[i * 3 + 1],
-                                       src[i * 3 + 2], 65535);
-        }
+        std::vector<int> rows(h);
+        std::iota(rows.begin(), rows.end(), 0);
+        QtConcurrent::blockingMap(rows, [&](int y) {
+          QRgba64* dst = reinterpret_cast<QRgba64*>(srcImg.scanLine(y));
+          const ushort* in = src + size_t(y) * size_t(w) * 3;
+          for (int x = 0; x < w; ++x)
+            dst[x] = QRgba64::fromRgba64(in[x * 3], in[x * 3 + 1],
+                                         in[x * 3 + 2], 65535);
+        });
       } else {
         srcImg = QImage(reinterpret_cast<const uchar*>(m_processedImage->data),
                         w, h, QImage::Format_RGBA64)
@@ -5084,8 +5204,18 @@ void RawEngine::reloadWithGeometry() {
       }
     }
 
-    // Apply geometry transforms. Lens corrections are applied on the GPU in
-    // real time (export applies them in ImageDeveloper).
+    // Lens correction on the CPU, as the export does (16-bit, vignetting in
+    // linear light), before the geometry: exact at any zoom, where the
+    // shader's screen-space correction had no pixels beyond the view.
+    if (lensActive) {
+      srcImg = photon::lensfun::applyProfile(srcImg, lensProfile, lensDist,
+                                             lensCa, lensVig);
+      if (srcImg.format() != QImage::Format_RGBX64 &&
+          srcImg.format() != QImage::Format_RGBA64)
+        srcImg = srcImg.convertToFormat(QImage::Format_RGBX64);
+      if (loadId != m_currentLoadId) return LoadResult{false, loadId};
+    }
+
     GeometryBakeInfo bakeInfo;
     QImage transformed = applyGeometryTransforms(srcImg, orientSteps, flipH,
                                                  flipV, straighten, crop,
@@ -5094,8 +5224,12 @@ void RawEngine::reloadWithGeometry() {
     m_lensBakedWidth = transformed.width();
     m_lensBakedHeight = transformed.height();
 
-    // Convert back to RGBA64 buffer for getProcessedImage
-    transformed = transformed.convertToFormat(QImage::Format_RGBA64);
+    // Convert back to RGBA64 buffer for getProcessedImage. RGBX64 has the
+    // same layout with an opaque alpha: relabel it instead of a full pass.
+    if (transformed.format() == QImage::Format_RGBX64)
+      transformed.reinterpretAsFormat(QImage::Format_RGBA64);
+    else
+      transformed = transformed.convertToFormat(QImage::Format_RGBA64);
     int tw = transformed.width();
     int th = transformed.height();
     size_t bufSize = static_cast<size_t>(tw) * th * 8;
@@ -5130,9 +5264,11 @@ void RawEngine::enterCropMode() {
     m_lensBakeInfo = GeometryBakeInfo();
     m_lensBakedWidth = 0;
     m_lensBakedHeight = 0;
-    updateLensShader();
+    m_bakedLensKey.clear();
     emit geometryBakedChanged();
   }
+  m_lensBakeTimer.stop();
+  updateLensShader();  // crop mode: the shader corrects the unbaked image
 
   // Clear denoised result (will be re-run on original)
   m_hasDenoisedResult = false;
@@ -5157,12 +5293,63 @@ void RawEngine::exitCropMode() {
   m_inCropMode = false;
   m_geometryGeneration++;
 
-  if (hasNonDefaultGeometry()) {
+  if (needsBake()) {
     reloadWithGeometry();
   } else {
     m_geometryBaked = false;
     m_geometryBuffer.clear();
+    m_bakedLensKey.clear();
+    updateLensShader();
     emit geometryBakedChanged();
     emit imageLoaded();
   }
+}
+
+QString RawEngine::lensBakeKey() const {
+  if (!lensCorrectionActive()) return QString();
+  return QStringLiteral("%1|%2|%3|%4")
+      .arg(m_lensProfileResolved.lensName)
+      .arg(double(m_lensProfileDistortion))
+      .arg(double(m_lensProfileCA))
+      .arg(double(m_lensProfileVignetting));
+}
+
+bool RawEngine::lensCorrectionActive() const {
+  const photon::lensfun::Profile& p = m_lensProfileResolved;
+  if (!m_lensProfileEnabled || !p.valid) return false;
+  // The amounts applyProfile acts on (it skips a correction at <= 0.5).
+  return (!p.distortionModel.isEmpty() && m_lensProfileDistortion > 0.5f) ||
+         (p.hasTca && m_lensProfileCA > 0.5f) ||
+         (p.hasVignetting && m_lensProfileVignetting > 0.5f);
+}
+
+void RawEngine::refreshBake() {
+  if (!m_isLoaded || m_inCropMode) return;
+  if (needsBake())
+    reloadWithGeometry();
+  else if (m_geometryBaked)
+    unbakeGeometry();
+}
+
+void RawEngine::unbakeGeometry() {
+  // Back to the unbaked image: any denoise result is now in the wrong space.
+  m_abortDenoise = true;
+  m_geometryGeneration++;
+  m_hasDenoisedResult = false;
+  m_geometryBaked = false;
+  {
+    QMutexLocker locker(&m_processorMutex);
+    m_geometryBuffer.clear();
+    m_geometryWidth = 0;
+    m_geometryHeight = 0;
+  }
+  m_lensBakeInfo = GeometryBakeInfo();
+  m_lensBakedWidth = 0;
+  m_lensBakedHeight = 0;
+  m_bakedLensKey.clear();
+  updateLensShader();
+  emit geometryBakedChanged();
+  emit sourcePixelsChanged();
+  emit imageLoaded();
+  if (m_denoiseEnabled && m_denoiseAmount > 0.0f) startAsyncDenoise();
 }

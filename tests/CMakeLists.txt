@@ -258,7 +258,41 @@ target_include_directories(tst_PresetManager PRIVATE
     ${CMAKE_BINARY_DIR}
 )
 
+# Remote mode's request parsing (header-only, no sockets: always built).
+add_executable(tst_RemoteHttp
+    auto/tst_RemoteHttp.cpp
+    ../src/managers/RemoteHttp.h
+    ../src/engine/ImageDecoder.cpp
+    ../src/engine/ImageDecoder.h
+    ../src/managers/CrashReporter.cpp
+    ../src/managers/CrashReporter.h
+    ../src/managers/LogManager.cpp
+    ../src/managers/LogManager.h
+)
+
+target_link_libraries(tst_RemoteHttp
+    PRIVATE Qt6::Test Qt6::Gui
+    PRIVATE ${TIFF_LIBRARIES}
+    PRIVATE JPEG::JPEG
+    PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+)
+
+if(WIN32)
+    target_link_libraries(tst_RemoteHttp PRIVATE Dbghelp)
+endif()
+
+target_include_directories(tst_RemoteHttp PRIVATE
+    ../src
+    ../src/engine
+    ../src/managers
+    ${CMAKE_BINARY_DIR}
+    ${TIFF_INCLUDE_DIR}
+    ${JPEG_INCLUDE_DIRS}
+    ${LCMS2_INCLUDE_DIRS}
+)
+
 add_test(NAME tst_RawEngine COMMAND tst_RawEngine)
 add_test(NAME tst_PresetManager COMMAND tst_PresetManager)
 add_test(NAME tst_AppStateManager COMMAND tst_AppStateManager)
 add_test(NAME tst_ImageDecoder COMMAND tst_ImageDecoder)
+add_test(NAME tst_RemoteHttp COMMAND tst_RemoteHttp)

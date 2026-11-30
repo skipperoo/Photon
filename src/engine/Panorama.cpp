@@ -1,3 +1,4 @@
+#include "FileNames.h"
 #include "Panorama.h"
 #include "../managers/LogManager.h"
 #include "ImageDecoder.h"
@@ -436,10 +437,11 @@ QVariantMap Panorama::stitchPhotos(const QStringList& inputFiles,
   LogManager::instance()->log("[ Panorama.cpp ] - Phase 7: Saving to DNG",
                               PHOTON_DEBUG);
 
-  QString filename =
-      QDir::toNativeSeparators(QString("%1/%2.pano.dng")
-                                   .arg(QFileInfo(inputFiles[0]).absolutePath(),
-                                        QFileInfo(inputFiles[0]).baseName()));
+  // A free name: an earlier result from the same first frame is kept.
+  const QFileInfo firstFrame(inputFiles[0]);
+  QString filename = QDir::toNativeSeparators(photon::files::freePath(
+      firstFrame.absolutePath(), firstFrame.completeBaseName(),
+      QStringLiteral("pano.dng")));
 
   LogManager::instance()->log(
       QString("[ Panorama.cpp ] - Saving panorama to %1").arg(filename), PHOTON_INFO);

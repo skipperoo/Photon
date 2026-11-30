@@ -1704,7 +1704,8 @@ Status obtainProduct(const QString&, Product&, bool, std::atomic<bool>*,
 
 bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
                           int height, QJsonObject& settings,
-                          bool computeIfMissing) {
+                          bool computeIfMissing, const ProgressFn& progress,
+                          std::atomic<bool>* abort) {
   const double lumaPct = settings.value("denoiseAmount").toDouble();
   const double colorPct =
       settings.contains("denoiseColor")
@@ -1724,7 +1725,7 @@ bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
   Product product;
   QString message;
   const Status st =
-      obtainProduct(path, product, computeIfMissing, nullptr, {}, &message);
+      obtainProduct(path, product, computeIfMissing, abort, progress, &message);
   if (st != Status::Ok || !product.isValid()) {
     if (st == Status::Unsupported || st == Status::NoModel ||
         computeIfMissing) {

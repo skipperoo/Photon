@@ -11,6 +11,7 @@
 #include <QVector3D>
 #include <QtConcurrent>
 #include <QtQuick/QQuickWindow>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -727,7 +728,14 @@ class RawEngine : public QObject {
   // Returns a fully owned, display-ready copy of the current processed image.
   // The copy is made while holding the processor mutex so the underlying
   // buffers can never be freed or resized underneath the caller.
-  QImage getProcessedImage();
+  // The displayed source as a deep copy, converted to `format` in the same
+  // pass (Format_Invalid: its native 16-bit format). With `busy`, never waits:
+  // *busy is set and a null image returned while a decode or geometry bake
+  // holds the engine (the render thread keeps its texture and retries).
+  // `roi` gets the part of the image the result covers (normalized; a
+  // partial denoise result covers less than the whole).
+  QImage getProcessedImage(QImage::Format format = QImage::Format_Invalid,
+                           bool* busy = nullptr, QRectF* roi = nullptr);
 
   QVariantMap currentSettings() const;
 
@@ -747,9 +755,18 @@ class RawEngine : public QObject {
 
   bool geometryBaked() const { return m_geometryBaked; }
   bool hasNonDefaultGeometry() const;
+  // Lens correction is on and the profile has something to correct.
+  bool lensCorrectionActive() const;
+  // The develop source needs baking: geometry, or lens correction (applied
+  // on the CPU like the export, so it is exact at any zoom; the shader only
+  // corrects live in crop mode, where the unbaked image is shown).
+  bool needsBake() const { return hasNonDefaultGeometry() || lensCorrectionActive(); }
 
-  // Geometry pipeline: bake orient/flip/straighten/crop into pixel buffer
-  void reloadWithGeometry();
+  // Geometry pipeline: bake lens correction, then orient/flip/straighten/crop
+  // into the pixel buffer. showLoading: report it as loading (the embedded
+  // preview covers the view) - only for a photo not shown yet; a re-bake
+  // keeps the current image on screen until the new one is ready.
+  void reloadWithGeometry(bool showLoading = false);
   void enterCropMode();
   void exitCropMode();
   static QImage applyGeometryTransforms(const QImage& input, int orientSteps,
@@ -1073,6 +1090,14 @@ class RawEngine : public QObject {
   GeometryBakeInfo m_lensBakeInfo;
   int m_lensBakedWidth = 0;
   int m_lensBakedHeight = 0;
+  // Lens settings of the last bake started ("" = no lens correction baked),
+  // and the debounce that re-bakes after a lens setting changes.
+  QString m_bakedLensKey;
+  QTimer m_lensBakeTimer;
+  QString lensBakeKey() const;
+  // Bakes or unbakes to match needsBake() (outside crop mode).
+  void refreshBake();
+  void unbakeGeometry();
   int m_processVersion = kCurrentProcessVersion;
   QString m_pendingStepLabel;
   QString m_toneCurveMode = QStringLiteral("manual");
@@ -1207,9 +1232,14 @@ class RawEngine : public QObject {
   QSize m_toneMaskSize{3, 1};
 
   // Histogram: cached edge-aware tone mask of its source (ToneMask.h).
+  // The histogram's tone mask and what it was made from: the source
+  // generation (bumped whenever the histogram source's pixels change) and
+  // the white-balance multipliers.
   std::shared_ptr<const photon::tone::ToneMask> m_histToneMask;
+  quint64 m_histSourceGeneration = 0;
+  quint64 m_histToneMaskGeneration = ~quint64(0);
   const void* m_histToneMaskSource = nullptr;
-  float m_histToneMaskWb[3] = {0.0f, 0.0f, 0.0f};
+  std::array<float, 3> m_histToneMaskWb = {0.0f, 0.0f, 0.0f};
 
   std::atomic<float> m_aiTargetAmount{0.0f};
   std::atomic<float> m_aiAppliedAmount{0.0f};
@@ -1222,6 +1252,9 @@ class RawEngine : public QObject {
   std::atomic<bool> m_abortAi{false};
   QFutureWatcher<AiJobResult> m_aiWatcher;
   QTimer m_aiBlendTimer;
+  // The debounced AI blend runs here, off the UI thread.
+  QFutureWatcher<void> m_aiBlendWatcher;
+  bool m_aiBlendRunning = false;
   photon::cameralook::CameraLook m_cameraLook;
   QString m_cameraLookSource;
   bool m_cameraLookFitting = false;

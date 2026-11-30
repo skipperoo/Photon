@@ -89,6 +89,7 @@ Cert newCertificate(EVP_PKEY* key, const QString& commonName, long days) {
   Cert cert(X509_new());
   X509_set_version(cert.get(), 2);
   const QByteArray serial = randomBytes(16);
+  if (serial.size() != 16) return Cert();
   BIGNUM* bn = BN_bin2bn(
       reinterpret_cast<const unsigned char*>(serial.constData()), 16, nullptr);
   BN_clear_bit(bn, 127);  // positive
@@ -116,12 +117,18 @@ QByteArray readFile(const QString& path) {
 bool writeFile(const QString& path, const QByteArray& data, bool secret) {
   QSaveFile f(path);
   if (!f.open(QIODevice::WriteOnly)) return false;
-  f.write(data);
-  if (!f.commit()) return false;
-  if (secret)
-    QFile::setPermissions(path,
-                          QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-  return true;
+  // Owner-only before any byte is written: the key is never readable by
+  // other users, not even between the write and a later chmod.
+  if (secret &&
+      !f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+    f.cancelWriting();
+    return false;
+  }
+  if (f.write(data) != data.size()) {
+    f.cancelWriting();
+    return false;
+  }
+  return f.commit();
 }
 
 // The names a certificate covers (its subjectAltName entries).
@@ -171,7 +178,10 @@ QStringList localNames() {
 
 QByteArray randomBytes(int count) {
   QByteArray out(count, Qt::Uninitialized);
-  RAND_bytes(reinterpret_cast<unsigned char*>(out.data()), count);
+  if (RAND_bytes(reinterpret_cast<unsigned char*>(out.data()), count) != 1) {
+    log("the system random number generator failed", photon::PHOTON_ERROR);
+    return QByteArray();
+  }
   return out;
 }
 
@@ -210,6 +220,7 @@ ServerCertificate ensureCertificates(const QString& dir) {
     const QString host = QHostInfo::localHostName();
     ca =
         newCertificate(caKey.get(), "Photon Remote CA (" + host + ")", kCaDays);
+    if (!ca) return failed("could not create the authority");
     X509_set_issuer_name(ca.get(), X509_get_subject_name(ca.get()));
     addExtension(ca.get(), ca.get(), NID_basic_constraints,
                  "critical,CA:TRUE,pathlen:0");
@@ -240,6 +251,7 @@ ServerCertificate ensureCertificates(const QString& dir) {
     Cert server = newCertificate(
         serverKey.get(), "Photon Remote (" + QHostInfo::localHostName() + ")",
         kServerDays);
+    if (!server) return failed("could not create the certificate");
     X509_set_issuer_name(server.get(), X509_get_subject_name(ca.get()));
     QStringList alt;
     for (const QString& n : names)

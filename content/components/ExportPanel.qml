@@ -155,13 +155,52 @@ FolderDialog {
             }
         }
         Item { Layout.fillHeight: true }
-        // Progress Area
+        // Progress Area: the photo being exported (name, step, its own bar),
+        // then the whole export.
         ColumnLayout {
             Layout.fillWidth: true
             visible: ExportManager.isExporting
-            spacing: 10
+            spacing: 6
 
             RowLayout {
+                Layout.fillWidth: true
+                visible: ExportManager.currentName !== ""
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: ExportManager.currentName
+                    color: Theme.foreground
+                    font: Theme.fontSmall
+                    elide: Text.ElideMiddle
+                }
+                Text {
+                    text: ExportManager.currentStage + "  " + Math.round(ExportManager.itemProgress * 100) + "%"
+                    color: Theme.mutedFg
+                    font: Theme.fontSmall
+                }
+            }
+
+            ProgressBar {
+                visible: ExportManager.currentName !== ""
+                value: ExportManager.itemProgress
+                Layout.fillWidth: true
+                background: Rectangle {
+                    implicitHeight: 3
+                    color: Theme.secondary
+                    radius: 1.5
+                }
+                contentItem: Item {
+                    Rectangle {
+                        width: parent.width * ExportManager.itemProgress
+                        height: parent.height
+                        color: Theme.mutedFg
+                        radius: 1.5
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.topMargin: 4
                 Text {
                     text: "Exporting..."
                     color: Theme.foreground

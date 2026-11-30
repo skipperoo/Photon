@@ -164,8 +164,11 @@ void setDevicePreference(const QString& preference, bool userChanged);
 // by the photo's Amount and marks the settings so ImageDeveloper skips the
 // Classic denoise. Falls back to Classic (unchanged settings) when the photo
 // is not supported or no product can be obtained. Returns true if applied.
+// `progress` and `abort` reach the model run when it has to compute.
 bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
                           int height, QJsonObject& settings,
-                          bool computeIfMissing);
+                          bool computeIfMissing,
+                          const ProgressFn& progress = {},
+                          std::atomic<bool>* abort = nullptr);
 
 }  // namespace photon::ai

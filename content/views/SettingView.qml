@@ -296,6 +296,15 @@ Control {
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
                             }
+                            Text {
+                                text: "For your local network only. Never expose this port to the internet "
+                                      + "(no port forwarding, no public address). To reach Photon from "
+                                      + "outside your home, connect your device through a VPN."
+                                font: Theme.fontSmall
+                                color: Theme.destructive
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                            }
                         }
 
                         ColumnLayout {

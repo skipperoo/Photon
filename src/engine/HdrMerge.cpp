@@ -1,3 +1,4 @@
+#include "FileNames.h"
 #include "HdrMerge.h"
 #include "HdrMergeMath.h"
 #include "ImageDecoder.h"
@@ -469,10 +470,11 @@ QVariantMap HdrMerge::mergeSync(const QStringList& inputFiles,
     return result;
   }
 
-  QString filename =
-      QDir::toNativeSeparators(QString("%1/%2.hdr.dng")
-                                   .arg(QFileInfo(inputFiles[0]).absolutePath(),
-                                        QFileInfo(inputFiles[0]).baseName()));
+  // A free name: an earlier result from the same first frame is kept.
+  const QFileInfo firstFrame(inputFiles[0]);
+  QString filename = QDir::toNativeSeparators(photon::files::freePath(
+      firstFrame.absolutePath(), firstFrame.completeBaseName(),
+      QStringLiteral("hdr.dng")));
   // Write to a temporary name first so auto-scans never see a half-written
   // file (which would poison thumbnail/preview caches), then rename.
   const QString tempName = filename + QStringLiteral(".part");
@@ -480,7 +482,6 @@ QVariantMap HdrMerge::mergeSync(const QStringList& inputFiles,
       writeDng(tempName, radiance, frames[refIndex].colorMatrix,
                frames[refIndex].asShotNeutral, baselineExposure);
   if (error.isEmpty()) {
-    if (QFile::exists(filename)) QFile::remove(filename);
     if (!QFile::rename(tempName, filename)) {
       error = QString("Could not finalize %1").arg(filename);
       QFile::remove(tempName);

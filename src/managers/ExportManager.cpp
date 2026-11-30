@@ -18,6 +18,7 @@
 
 #include "../engine/CameraLook.h"
 #include "../engine/EditVideo.h"
+#include "../engine/FileNames.h"
 #include "../engine/VideoEncoder.h"
 #include "EditVideoSource.h"
 #include "../engine/ImageDeveloper.h"
@@ -33,10 +34,43 @@ ExportManager::ExportManager(QObject* parent) : QObject(parent) {
   connect(&m_watcher, &QFutureWatcher<void>::finished, this, [this]() {
     m_isExporting = false;
     m_itemProgress = 0.0f;
+    {
+      QMutexLocker lock(&m_currentMutex);
+      m_currentName.clear();
+      m_currentStage.clear();
+    }
     emit isExportingChanged();
     emit progressChanged();
-    emit exportFinished(m_doneCount, m_totalCount - m_doneCount);
+    const int failed = m_failedCount;
+    emit exportFinished(m_doneCount - failed, failed, m_firstError);
   });
+}
+
+QString ExportManager::currentName() const {
+  QMutexLocker lock(&m_currentMutex);
+  return m_currentName;
+}
+
+QString ExportManager::currentStage() const {
+  QMutexLocker lock(&m_currentMutex);
+  return m_currentStage;
+}
+
+void ExportManager::setCurrent(const QString& name, const QString& stage,
+                               float progress) {
+  {
+    QMutexLocker lock(&m_currentMutex);
+    m_currentName = name;
+    m_currentStage = stage;
+  }
+  m_itemProgress = std::clamp(progress, 0.0f, 0.999f);
+  emit progressChanged();
+}
+
+void ExportManager::fail(const QString& error) {
+  if (m_failedCount++ == 0) m_firstError = error;
+  LogManager::instance()->log("[ ExportManager.cpp ] - " + error,
+                              PHOTON_ERROR);
 }
 
 namespace {
@@ -51,6 +85,8 @@ QString localFolder(const QString& folder) {
 void ExportManager::begin(int count) {
   m_isExporting = true;
   m_doneCount = 0;
+  m_failedCount = 0;
+  m_firstError.clear();
   m_totalCount = count;
   m_itemProgress = 0.0f;
   m_abortExport = false;
@@ -58,7 +94,10 @@ void ExportManager::begin(int count) {
   emit progressChanged();
 }
 
-ExportManager::~ExportManager() { cancelExport(); }
+ExportManager::~ExportManager() {
+  m_abortExport = true;
+  m_watcher.waitForFinished();
+}
 
 void ExportManager::startExport(const QStringList& paths,
                                 const QString& outputFolder,
@@ -67,9 +106,14 @@ void ExportManager::startExport(const QStringList& paths,
   if (m_isExporting) return;
   begin(int(paths.size()));
   const QString folder = localFolder(outputFolder);
+  // Read once here: a setting change during the export must not switch
+  // engines halfway through, and the worker must not read UI-thread state.
+  const QString denoiseEngine = ::AppStateManager::instance()->denoiseEngine();
   m_watcher.setFuture(QtConcurrent::run([this, paths, folder, format, quality,
-                                         bitDepth, colorSpace]() {
-    processExport(paths, folder, format, quality, bitDepth, colorSpace);
+                                         bitDepth, colorSpace,
+                                         denoiseEngine]() {
+    processExport(paths, folder, format, quality, bitDepth, colorSpace,
+                  denoiseEngine);
   }));
 }
 
@@ -81,10 +125,18 @@ void ExportManager::startVideoExport(const QString& path,
   const QString folder = localFolder(outputFolder);
   m_watcher.setFuture(QtConcurrent::run([this, path, folder, options]() {
     CrashReporter::setBreadcrumb(QString("video export %1").arg(path));
-    QDir().mkpath(folder);
-    const QString outPath = folder + "/" + QFileInfo(path).baseName() + ".mp4";
-    // A failed or cancelled video counts as not exported.
-    if (exportVideo(path, outPath, options)) m_doneCount++;
+    const QString name = QFileInfo(path).fileName();
+    setCurrent(name, QStringLiteral("Rendering video"), 0.0f);
+    if (!QDir().mkpath(folder)) {
+      fail(QStringLiteral("Cannot create the folder %1").arg(folder));
+    } else {
+      const QString outPath = files::freePath(
+          folder, QFileInfo(path).completeBaseName(), QStringLiteral("mp4"));
+      if (!exportVideo(path, outPath, options) && !m_abortExport)
+        fail(QStringLiteral("The video of %1 could not be written").arg(name));
+    }
+    // A cancelled video counts as neither done nor failed.
+    if (!m_abortExport) m_doneCount++;
     m_itemProgress = 0.0f;
     emit progressChanged();
   }));
@@ -95,10 +147,10 @@ bool ExportManager::videoExportAvailable() const {
 }
 
 void ExportManager::cancelExport() {
+  // No wait: the worker stops at its next check and the watcher's finished
+  // handler resets the state (waiting here froze the UI until the current
+  // photo was done).
   m_abortExport = true;
-  if (m_watcher.isRunning()) {
-    m_watcher.waitForFinished();
-  }
 }
 
 bool loadDevelopSource(const QString& path, DevelopSource& out) {
@@ -106,17 +158,8 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
   const QFileInfo fileInfo(path);
 
   // 1. Sidecar edits.
-  const QString editsPath = QDir::toNativeSeparators(
-      fileInfo.absolutePath() + "/.PhotonData/edits/" + fileInfo.fileName() +
-      ".json");
-  QJsonObject state;
-  if (QFile::exists(editsPath)) {
-    QFile file(editsPath);
-    if (file.open(QIODevice::ReadOnly)) {
-      const QJsonArray arr = QJsonDocument::fromJson(file.readAll()).array();
-      if (!arr.isEmpty()) state = photon::editstack::currentState(arr);
-    }
-  }
+  QJsonObject state =
+      photon::editstack::currentState(photon::editstack::load(path).entries);
 
   // 1b. Camera look: the fitted tone curve, so renders match the preview when
   //     the photo's look amount is set.
@@ -185,48 +228,92 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
 void ExportManager::processExport(const QStringList& paths,
                                   const QString& outputFolder,
                                   const QString& format, int quality,
-                                  int bitDepth, const QString& colorSpace) {
-  const bool tiff = format.toLower().startsWith("tif");
-  QDir().mkpath(outputFolder);
+                                  int bitDepth, const QString& colorSpace,
+                                  const QString& denoiseEngine) {
+  const QString suffix = format.toLower();
+  const bool tiff = suffix.startsWith("tif");
+  if (!QDir().mkpath(outputFolder)) {
+    fail(QStringLiteral("Cannot create the folder %1").arg(outputFolder));
+    m_failedCount = int(paths.size());
+    m_doneCount = int(paths.size());
+    emit progressChanged();
+    return;
+  }
 
   for (const QString& path : paths) {
     if (m_abortExport) break;
 
     CrashReporter::setBreadcrumb(QString("export %1").arg(path));
     const QFileInfo fileInfo(path);
-    const QString outPath =
-        outputFolder + "/" + fileInfo.baseName() + "." + format.toLower();
+    const QString name = fileInfo.fileName();
 
-    QImage result;
+    // Per-photo progress: decode, AI denoise (when it runs), develop, save.
+    setCurrent(name, QStringLiteral("Decoding"), 0.0f);
     DevelopSource source;
-    if (loadDevelopSource(path, source)) {
-      source.settings["denoiseSecondPass"] = true;
-      source.settings["outputBits"] = tiff && bitDepth == 16 ? 16 : 8;
-      source.settings["outputColorSpace"] = colorSpace;
-      if (source.raw) {
-        // AI denoise: blend the cached/computed RawNIND product into the
-        // develop source (falls back to Classic when the photo is not
-        // supported).
-        source.settings["denoiseMode"] =
-            ::AppStateManager::instance()->denoiseEngine();
-        photon::ai::applyToDevelopSource(path, source.pixels.data(),
-                                         source.width, source.height,
-                                         source.settings, true);
+    if (!loadDevelopSource(path, source)) {
+      fail(QStringLiteral("%1 could not be read").arg(name));
+      m_doneCount++;
+      emit progressChanged();
+      continue;
+    }
+    source.settings["denoiseSecondPass"] = true;
+    source.settings["outputBits"] = tiff && bitDepth == 16 ? 16 : 8;
+    source.settings["outputColorSpace"] = colorSpace;
+
+    float developStart = 0.15f;
+    if (source.raw) {
+      // AI denoise: blend the cached/computed RawNIND product into the
+      // develop source (falls back to Classic when the photo is not
+      // supported).
+      source.settings["denoiseMode"] = denoiseEngine;
+      const bool aiWanted =
+          denoiseEngine == QLatin1String("ai") &&
+          source.settings.value("denoiseEnabled").toBool();
+      if (aiWanted) {
+        setCurrent(name, QStringLiteral("AI denoise"), developStart);
+        photon::ai::applyToDevelopSource(
+            path, source.pixels.data(), source.width, source.height,
+            source.settings, true,
+            [this, name](float f) {
+              setCurrent(name, QStringLiteral("AI denoise"),
+                         0.15f + 0.45f * f);
+            },
+            &m_abortExport);
+        if (m_abortExport) break;
+        developStart = 0.6f;
       }
-      result = ImageDeveloper::develop(source.pixels.data(), source.width,
-                                       source.height, source.settings, m_rhi,
-                                       m_window);
     }
 
-    if (!result.isNull()) {
+    setCurrent(name, QStringLiteral("Developing"), developStart);
+    const float developSpan = 0.95f - developStart;
+    const QImage result = ImageDeveloper::develop(
+        source.pixels.data(), source.width, source.height, source.settings,
+        m_rhi, m_window, [this, name, developStart, developSpan](float f) {
+          setCurrent(name, QStringLiteral("Developing"),
+                     developStart + developSpan * f);
+        });
+    if (m_abortExport) break;
+
+    if (result.isNull()) {
+      fail(QStringLiteral("%1 could not be developed").arg(name));
+    } else {
+      setCurrent(name, QStringLiteral("Saving"), 0.95f);
+      // Never replace an earlier export, another photo's export (RAW+JPEG
+      // pairs share a base name) or the source itself.
+      const QString outPath = files::freePath(
+          outputFolder, fileInfo.completeBaseName(), suffix, path);
       QImageWriter writer(outPath, format.toUtf8());
-      if (format.toLower() == "jpg" || format.toLower() == "jpeg") {
-        writer.setQuality(quality);
+      if (suffix == "jpg" || suffix == "jpeg") writer.setQuality(quality);
+      if (!writer.write(result)) {
+        const QString error = writer.errorString();
+        QFile::remove(outPath);  // no half-written file
+        fail(QStringLiteral("%1 could not be saved to %2: %3")
+                 .arg(name, outPath, error));
       }
-      writer.write(result);
     }
 
     m_doneCount++;
+    m_itemProgress = 0.0f;
     emit progressChanged();
   }
 }

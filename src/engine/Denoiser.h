@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -36,6 +37,9 @@ struct DenoiseParams {
   // Linear gain of the photo's RAW base exposure (photon::tone::exposureGain(
   // baseExposure); 1 for rendered files). See Denoiser's denoise domain.
   float exposureGain = 1.0f;
+  // Optional: called with the fraction done (0..1) from worker threads, at
+  // most ~200 times per BM3D pass.
+  std::function<void(float)> progress;
 };
 
 // Denoise domain: every pass works on 0..255 floats of the source brightened
@@ -45,6 +49,13 @@ struct DenoiseParams {
 // full-range develop source is up to ~5 EV darker, where the same sigma
 // flattened detail into 8x8 blocks. Inputs and outputs stay 16-bit
 // working-space sources (sRGB curve, no gain).
+// Where a BM3D pass sits in the whole denoise, for DenoiseParams::progress.
+struct DenoisePassProgress {
+  const std::function<void(float)>* report = nullptr;
+  int first = 0;   // index of this call's first pass
+  int passes = 1;  // passes in the whole denoise
+};
+
 class Denoiser {
  public:
   /**
@@ -142,7 +153,8 @@ class Denoiser {
       std::atomic<bool>* abort, bool step2, int stride,
       const std::vector<GpuSearcher::SearchResult>& gpuMatches,
       int searchWindow, int maxGroupSize,
-      const std::vector<float>* lumaOverride = nullptr);
+      const std::vector<float>* lumaOverride = nullptr,
+      DenoisePassProgress progress = {});
 
   static std::vector<std::vector<float>> run_bm3d_step_joint(
       const std::vector<std::vector<float>>& noisy,
@@ -151,7 +163,8 @@ class Denoiser {
       std::atomic<bool>* abort, int stride,
       const std::vector<GpuSearcher::SearchResult>& gpuMatches,
       int searchWindow, int maxGroupSize,
-      const std::vector<float>* lumaOverride = nullptr);
+      const std::vector<float>* lumaOverride = nullptr,
+      DenoisePassProgress progress = {});
 
   static int block_matching_joint(
       const std::vector<std::vector<float>>& channels, int w, int h, int rx,

@@ -109,10 +109,19 @@ QImage Denoiser::denoiseCpu(
       Bm3dParams::forSigma(sigmaForAmount(lumaNoise, intensity));
   DctTables tables;
 
+  // Progress: every BM3D pass (luma, then chroma when on; each one or two
+  // steps) is an equal share.
+  const bool chromaBm3d = dparams.chromaBm3d > 0.1f;
+  const int stepsPerCall = step2 ? 2 : 1;
+  DenoisePassProgress progress;
+  progress.report = dparams.progress ? &dparams.progress : nullptr;
+  progress.passes = stepsPerCall * (chromaBm3d ? 2 : 1);
+
   std::vector<std::vector<float>> y_input = {y_ch};
   auto y_denoised = bm3d_process_joint(y_input, width, height, params, tables,
                                         abort, step2, stride, gpuMatches,
-                                        dparams.searchWindow, dparams.groupSize);
+                                        dparams.searchWindow, dparams.groupSize,
+                                        nullptr, progress);
   if (abort && abort->load()) return input;
 
   const std::vector<float>& y_clean = y_denoised[0];
@@ -121,7 +130,7 @@ QImage Denoiser::denoiseCpu(
   std::vector<float> cb_bm3d = cb_ch;
   std::vector<float> cr_bm3d = cr_ch;
   float chromaNoise = 0.0f;
-  if (dparams.chromaBm3d > 0.1f) {
+  if (chromaBm3d) {
     chromaNoise = 0.5f * (estimateNoiseSigma(cb_ch, width, height) +
                           estimateNoiseSigma(cr_ch, width, height));
     const Bm3dParams chromaParams =
@@ -131,7 +140,8 @@ QImage Denoiser::denoiseCpu(
     auto cbcr_denoised = bm3d_process_joint(
         cbcr_input, width, height, chromaParams, tables,
         abort, step2, stride, gpuMatches,
-        dparams.searchWindow, dparams.groupSize, &y_clean);
+        dparams.searchWindow, dparams.groupSize, &y_clean,
+        DenoisePassProgress{progress.report, stepsPerCall, progress.passes});
     if (abort && abort->load()) return input;
 
     cb_bm3d = std::move(cbcr_denoised[0]);
@@ -420,20 +430,22 @@ std::vector<std::vector<float>> Denoiser::bm3d_process_joint(
     std::atomic<bool>* abort, bool step2, int stride,
     const std::vector<GpuSearcher::SearchResult>& gpuMatches,
     int searchWindow, int maxGroupSize,
-    const std::vector<float>* lumaOverride) {
+    const std::vector<float>* lumaOverride, DenoisePassProgress progress) {
   // Step 1: Basic Estimate
   auto basic_estimate =
       run_bm3d_step_joint(noisy_channels, noisy_channels, width, height, params,
                           true, tables, abort, stride, gpuMatches,
-                          searchWindow, maxGroupSize, lumaOverride);
+                          searchWindow, maxGroupSize, lumaOverride, progress);
   if (abort && abort->load()) return noisy_channels;
 
   if (!step2) return basic_estimate;
 
   // Step 2: Final Estimate (Wiener)
+  ++progress.first;
   return run_bm3d_step_joint(noisy_channels, basic_estimate, width, height,
                              params, false, tables, abort, stride, gpuMatches,
-                             searchWindow, maxGroupSize, lumaOverride);
+                             searchWindow, maxGroupSize, lumaOverride,
+                             progress);
 }
 
 std::vector<std::vector<float>> Denoiser::run_bm3d_step_joint(
@@ -443,7 +455,7 @@ std::vector<std::vector<float>> Denoiser::run_bm3d_step_joint(
     std::atomic<bool>* abort, int stride,
     const std::vector<GpuSearcher::SearchResult>& gpuMatches,
     int searchWindow, int maxGroupSize,
-    const std::vector<float>* lumaOverride) {
+    const std::vector<float>* lumaOverride, DenoisePassProgress progress) {
   int count = width * height;
   int num_channels = static_cast<int>(noisy.size());
   std::vector<std::shared_ptr<AtomicAccumulator>> numerators(num_channels);
@@ -491,8 +503,23 @@ std::vector<std::vector<float>> Denoiser::run_bm3d_step_joint(
     }
   }
 
+  std::atomic<int> patchesDone{0};
+  const int patchCount = int(ref_patches.size());
+  const int reportEvery = std::max(1, patchCount / 200);
+  auto reportPatch = [&]() {
+    if (!progress.report) return;
+    const int done = patchesDone.fetch_add(1) + 1;
+    if (done % reportEvery == 0 || done == patchCount)
+      (*progress.report)((float(progress.first) + float(done) / patchCount) /
+                         float(progress.passes));
+  };
+
   QtConcurrent::blockingMap(ref_patches, [&](const std::pair<int, int>& patch) {
     if (abort && abort->load()) return;
+    struct Reported {
+      decltype(reportPatch)& fn;
+      ~Reported() { fn(); }
+    } reported{reportPatch};
 
     int rx = patch.first;
     int ry = patch.second;

@@ -90,3 +90,7 @@ Testing
 .opencode/
 opencode.json
 .PhotonData/
+
+# Local build/run artifacts
+compile_commands.json
+*.out

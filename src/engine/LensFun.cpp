@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numeric>
+#include <vector>
 
 #include "LogManager.h"
 
@@ -444,6 +445,28 @@ inline QRgba64 sampleRgbx64(const QRgba64* bits, int w, int h, float x,
   return out;
 }
 
+// One channel of the bilinear sample (the same arithmetic as sampleRgbx64,
+// for TCA, where each channel samples its own position).
+inline ushort sampleChannel16(const QRgba64* bits, int w, int h, float x,
+                              float y, int channel) {
+  x = std::clamp(x, 0.0f, float(w - 1));
+  y = std::clamp(y, 0.0f, float(h - 1));
+  const int x0 = int(x);
+  const int y0 = int(y);
+  const int x1 = std::min(x0 + 1, w - 1);
+  const int y1 = std::min(y0 + 1, h - 1);
+  const float fx = x - float(x0);
+  const float fy = y - float(y0);
+  auto at = [&](int px, int py) {
+    const QRgba64 p = bits[py * w + px];
+    return channel == 0 ? p.red() : channel == 1 ? p.green() : p.blue();
+  };
+  const ushort a = at(x0, y0), b = at(x1, y0), c = at(x0, y1), d = at(x1, y1);
+  const float top = a + (b - a) * fx;
+  const float bottom = c + (d - c) * fx;
+  return ushort(std::clamp(top + (bottom - top) * fy, 0.0f, 65535.0f));
+}
+
 inline void sampleRgb888(const uchar* bits, int w, int h, int bytesPerLine,
                          float x, float y, int component, float& out) {
   x = std::clamp(x, 0.0f, float(w - 1));
@@ -498,6 +521,61 @@ float linearToSrgb(float c) {
                          : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
 }
 
+// The distortion / TCA model resolved once per image (distortionRatio and
+// tcaRatio compare the model name, too slow for every pixel).
+enum class DistModel { None, Poly3, Poly5, PtLens };
+
+DistModel distModelOf(const Profile& p) {
+  if (p.distortionModel == QLatin1String("poly3")) return DistModel::Poly3;
+  if (p.distortionModel == QLatin1String("poly5")) return DistModel::Poly5;
+  if (p.distortionModel == QLatin1String("ptlens")) return DistModel::PtLens;
+  return DistModel::None;
+}
+
+inline float distortionRatioFast(DistModel m, const float k[3], float r) {
+  switch (m) {
+    case DistModel::Poly3:
+      return 1.0f + k[0] * r * r;
+    case DistModel::Poly5: {
+      const float r2 = r * r;
+      return 1.0f + k[0] * r2 + k[1] * r2 * r2;
+    }
+    case DistModel::PtLens:
+      return k[0] * r * r * r + k[1] * r * r + k[2] * r + 1.0f;
+    case DistModel::None:
+      break;
+  }
+  return 1.0f;
+}
+
+inline float tcaRatioFast(const float terms[3], bool poly3, float r) {
+  return poly3 ? terms[0] + terms[1] * r + terms[2] * r * r : terms[0];
+}
+
+// srgbToLinear(v / 65535) for every 16-bit value (same results, no pow).
+const std::vector<float>& srgbToLinear16() {
+  static const std::vector<float> table = [] {
+    std::vector<float> t(65536);
+    for (int v = 0; v < 65536; ++v) t[size_t(v)] = srgbToLinear(float(v) / 65535.0f);
+    return t;
+  }();
+  return table;
+}
+
+// linearToSrgb through a 65537-entry table, linearly interpolated: within
+// ~0.005 of a 16-bit step of the exact curve (no pow per channel).
+inline float linearToSrgbFast(float lin) {
+  static const std::vector<float> table = [] {
+    std::vector<float> t(65537);
+    for (int i = 0; i <= 65536; ++i) t[size_t(i)] = linearToSrgb(float(i) / 65536.0f);
+    return t;
+  }();
+  const float x = std::clamp(lin, 0.0f, 1.0f) * 65536.0f;
+  const int i = std::min(int(x), 65535);
+  const float f = x - float(i);
+  return table[size_t(i)] + (table[size_t(i) + 1] - table[size_t(i)]) * f;
+}
+
 }  // namespace
 
 QImage applyProfile(const QImage& src, const Profile& profile,
@@ -543,6 +621,10 @@ QImage applyProfile(const QImage& src, const Profile& profile,
     }
   }
 
+  const DistModel distModel = distModelOf(profile);
+  const bool tcaPoly3 = profile.tcaModel == QLatin1String("poly3");
+  const float* toLinear16 = srgbToLinear16().data();
+
   QImage output(source.size(), source.format());
   const bool is16 = source.format() == QImage::Format_RGBX64;
   const QRgba64* srcBits16 =
@@ -557,22 +639,23 @@ QImage applyProfile(const QImage& src, const Profile& profile,
     for (int x = 0; x < w; ++x) {
       const float dx = (float(x) + 0.5f) - cx;
       const float dy = (float(y) + 0.5f) - cy;
-      const float radius = std::hypot(dx, dy) / halfShort;
+      const float radius = std::sqrt(dx * dx + dy * dy) / halfShort;
       float scale = 1.0f;
       if (doDistortion) {
         const float ratio =
-            1.0f + (distortionRatio(profile, radius) - 1.0f) * distAmount;
+            1.0f +
+            (distortionRatioFast(distModel, profile.distortionK, radius) -
+             1.0f) *
+                distAmount;
         scale = ratio / zoom;
       }
       float scaleR = scale;
       float scaleB = scale;
       if (doTca) {
         scaleR *= 1.0f +
-                  (tcaRatio(profile.tcaR, profile.tcaModel, radius) - 1.0f) *
-                      caDiv;
+                  (tcaRatioFast(profile.tcaR, tcaPoly3, radius) - 1.0f) * caDiv;
         scaleB *= 1.0f +
-                  (tcaRatio(profile.tcaB, profile.tcaModel, radius) - 1.0f) *
-                      caDiv;
+                  (tcaRatioFast(profile.tcaB, tcaPoly3, radius) - 1.0f) * caDiv;
       }
 
       float vigGain = 1.0f;
@@ -591,22 +674,39 @@ QImage applyProfile(const QImage& src, const Profile& profile,
       }
 
       if (is16) {
-        const QRgba64 r =
-            sampleRgbx64(srcBits16, w, h, cx + dx * scaleR, cy + dy * scaleR);
-        const QRgba64 g =
-            sampleRgbx64(srcBits16, w, h, cx + dx * scale, cy + dy * scale);
-        const QRgba64 b =
-            sampleRgbx64(srcBits16, w, h, cx + dx * scaleB, cy + dy * scaleB);
+        // Without distortion or TCA every pixel maps onto itself (the
+        // bilinear sample at a pixel centre is that pixel); without TCA the
+        // three channels share one sample.
+        ushort red, green, blue;
+        if (!doDistortion && !doTca) {
+          const QRgba64 p = srcBits16[size_t(y) * size_t(w) + size_t(x)];
+          red = p.red();
+          green = p.green();
+          blue = p.blue();
+        } else if (!doTca) {
+          const QRgba64 p =
+              sampleRgbx64(srcBits16, w, h, cx + dx * scale, cy + dy * scale);
+          red = p.red();
+          green = p.green();
+          blue = p.blue();
+        } else {
+          red = sampleChannel16(srcBits16, w, h, cx + dx * scaleR,
+                                cy + dy * scaleR, 0);
+          green = sampleChannel16(srcBits16, w, h, cx + dx * scale,
+                                  cy + dy * scale, 1);
+          blue = sampleChannel16(srcBits16, w, h, cx + dx * scaleB,
+                                 cy + dy * scaleB, 2);
+        }
         // The vignetting gain is a light ratio: apply it in linear light (as
         // the preview shader does), not to the display-encoded values.
         auto applyVig = [&](ushort v) {
           if (vigGain == 1.0f) return v;
-          const float lin = srgbToLinear(float(v) / 65535.0f) * vigGain;
-          return ushort(
-              std::clamp(linearToSrgb(lin) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+          const float lin = toLinear16[v] * vigGain;
+          return ushort(std::clamp(linearToSrgbFast(lin) * 65535.0f + 0.5f,
+                                   0.0f, 65535.0f));
         };
         reinterpret_cast<QRgba64*>(dstRow)[x] = QRgba64::fromRgba64(
-            applyVig(r.red()), applyVig(g.green()), applyVig(b.blue()), 65535);
+            applyVig(red), applyVig(green), applyVig(blue), 65535);
       } else {
         float r = 0.0f, g = 0.0f, b = 0.0f;
         sampleRgb888(srcBits8, w, h, srcStride8, cx + dx * scaleR,

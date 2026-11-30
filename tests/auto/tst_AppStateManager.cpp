@@ -2,6 +2,7 @@
 #include <QTemporaryDir>
 
 #include "managers/AppStateManager.h"
+#include "managers/EditStack.h"
 
 class TestAppStateManager : public QObject {
   Q_OBJECT
@@ -19,6 +20,8 @@ class TestAppStateManager : public QObject {
   void testGpuDetection();
   void testSettingsPersistence();
   void testClearCacheKeepsUserData();
+  void testDamagedSidecarIsMovedAside();
+  void testSidecarRoundTrip();
 
  private:
   AppStateManager* m_manager;
@@ -152,7 +155,6 @@ void TestAppStateManager::testSettingsPersistence() {
   QString testPath = tempDir.path();
   m_manager->setCurrentFolder(testPath);
   m_manager->setPreferredGpu("Vulkan");
-  m_manager->setCacheSizeGB(20);
   m_manager->setIsDarkMode(false);
   m_manager->setAccentColor("#ff00ff");
 
@@ -162,7 +164,6 @@ void TestAppStateManager::testSettingsPersistence() {
   // Values should persist
   QCOMPARE(m_manager->lastOpenedFolder(), testPath);
   QCOMPARE(m_manager->preferredGpu(), QString("Vulkan"));
-  QCOMPARE(m_manager->cacheSizeGB(), 20);
   QCOMPARE(m_manager->isDarkMode(), false);
   QCOMPARE(m_manager->accentColor(), QString("#ff00ff"));
 }
@@ -194,6 +195,69 @@ void TestAppStateManager::testClearCacheKeepsUserData() {
   QVERIFY(!QDir(root + "denoise").exists());
   QVERIFY(QFile::exists(root + "edits/a.ARW.json"));
   QVERIFY(QFile::exists(root + "ratings/a.ARW"));
+}
+
+// A sidecar that is not a JSON list (a crash mid-write in older builds) is
+// kept as <name>.json.<time>.bad, reported, and never written over.
+void TestAppStateManager::testDamagedSidecarIsMovedAside() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString photo = dir.filePath("damaged.jpg");
+  QVERIFY(QFile(photo).open(QIODevice::WriteOnly));
+  const QString sidecar = photon::editstack::sidecarPath(photo);
+  QVERIFY(QDir().mkpath(QFileInfo(sidecar).absolutePath()));
+  const QByteArray garbage = "[{\"exposure\": 1.5}, {\"__ind";  // truncated
+  {
+    QFile f(sidecar);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(garbage);
+  }
+
+  QSignalSpy errors(m_manager, &AppStateManager::errorReported);
+  m_manager->clearSelection();
+  m_manager->toggleSelection(photo);
+  m_manager->rotateSelectedRight(QString());
+
+  // The damaged file is kept aside, byte for byte.
+  const QStringList bad = QDir(QFileInfo(sidecar).absolutePath())
+                              .entryList({"damaged.jpg.json.*.bad"}, QDir::Files);
+  QCOMPARE(bad.size(), 1);
+  QFile kept(QFileInfo(sidecar).absolutePath() + "/" + bad.first());
+  QVERIFY(kept.open(QIODevice::ReadOnly));
+  QCOMPARE(kept.readAll(), garbage);
+
+  // The rotation went into a fresh, valid sidecar.
+  const photon::editstack::Loaded now = photon::editstack::load(photo);
+  QCOMPARE(int(now.status), int(photon::editstack::LoadStatus::Ok));
+  QCOMPARE(photon::editstack::currentState(now.entries)
+               .value("orientationSteps")
+               .toInt(),
+           1);
+
+  QTRY_COMPARE(errors.count(), 1);
+  QVERIFY(errors.first().first().toString().contains("damaged.jpg"));
+  m_manager->clearSelection();
+}
+
+void TestAppStateManager::testSidecarRoundTrip() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString photo = dir.filePath("photo.CR2");
+  QCOMPARE(int(photon::editstack::load(photo).status),
+           int(photon::editstack::LoadStatus::Missing));
+  QJsonObject state{{"exposure", 0.7}};
+  QJsonObject marker{{"__index", 0}};
+  QVERIFY(photon::editstack::save(photo, QJsonArray{state, marker}));
+  const photon::editstack::Loaded back = photon::editstack::load(photo);
+  QCOMPARE(int(back.status), int(photon::editstack::LoadStatus::Ok));
+  QCOMPARE(photon::editstack::currentState(back.entries).value("exposure")
+               .toDouble(),
+           0.7);
+  // No temporary files left next to it.
+  QCOMPARE(QDir(QFileInfo(photon::editstack::sidecarPath(photo)).absolutePath())
+               .entryList(QDir::Files | QDir::Hidden)
+               .size(),
+           1);
 }
 
 QTEST_MAIN(TestAppStateManager)

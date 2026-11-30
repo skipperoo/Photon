@@ -78,6 +78,7 @@ class TestRawEngine : public QObject {
   void testHistoryStepsAndProcessVersion();
   void testLensFunParserAndCorrection();
   void testLensProfileEditState();
+  void testLensCorrectionIsBaked();
   void testHdrMergeRadiometric();
   void testCameraLookToneFit();
   void testCameraLookAgxFit();
@@ -127,6 +128,9 @@ class TestRawEngine : public QObject {
   void testDenoiseNoiseAdaptive();
   void testEditStackCurrentState();
   void testExportUsesHistorySelectedState();
+  void testExportNeverOverwrites();
+  void testTextureImageMatchesQtConversion();
+  void testExportReportsFailures();
 };
 
 namespace {
@@ -1002,6 +1006,81 @@ void TestRawEngine::testLensProfileEditState() {
   engine.autoDetectLensProfile();
   QCOMPARE(engine.lensProfileLens(), QString());
   QCOMPARE(engine.lensProfileName(), QString());
+}
+
+// Lens correction is baked into the develop source on the CPU (exact at any
+// zoom, like the export); the shader corrects live only in crop mode.
+void TestRawEngine::testLensCorrectionIsBaked() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("lens.tif");
+  const int width = 96, height = 64;
+  std::vector<uint16_t> rgb(size_t(width) * height * 3, 20000);  // flat grey
+  QVERIFY(BitmapTestUtils::writeTiff16File(path, width, height, rgb));
+
+  // A known profile (the test binary has no bundled database).
+  photon::lensfun::Database::instance().loadFromBuiltinXml({R"(
+    <lensdatabase version="1">
+      <lens><maker>Sony</maker><model>Sony FE 16-35mm f/4 ZA OSS</model>
+        <mount>Sony E</mount><cropfactor>1</cropfactor>
+        <calibration>
+          <vignetting model="pa" focal="16" aperture="4" distance="10"
+                      k1="-0.8" k2="0.15" k3="-0.05"/>
+        </calibration>
+      </lens>
+    </lensdatabase>)"});
+
+  RawEngine engine;
+  QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+  engine.setSource(path);
+  QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 30000);
+  QVERIFY(!engine.geometryBaked());
+
+  engine.setLensProfileMaker(QStringLiteral("Sony"));
+  engine.setLensProfileLens(QStringLiteral("Sony FE 16-35mm f/4 ZA OSS"));
+  QVERIFY(!engine.lensProfileName().isEmpty());
+  engine.setLensProfileDistortion(0.0f);
+  engine.setLensProfileCA(0.0f);
+  engine.setLensProfileVignetting(100.0f);
+  engine.setLensProfileEnabled(true);
+  QVERIFY(engine.lensCorrectionActive());
+
+  // The debounced bake lands: corners brightened by the vignetting fix.
+  QTRY_VERIFY_WITH_TIMEOUT(engine.geometryBaked(), 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(!engine.getProcessedImage().isNull(), 30000);
+  const QImage baked = engine.getProcessedImage();
+  QCOMPARE(baked.size(), QSize(width, height));
+  const auto green = [&baked](int x, int y) {
+    return reinterpret_cast<const QRgba64*>(baked.constScanLine(y))[x].green();
+  };
+  QVERIFY2(green(1, 1) > green(width / 2, height / 2),
+           qPrintable(QStringLiteral("corner %1 centre %2")
+                          .arg(green(1, 1))
+                          .arg(green(width / 2, height / 2))));
+  QVERIFY(!engine.lensShader().value("active").toBool());
+
+  // A lens change re-bakes once, without reporting "loading" (that put the
+  // fitted embedded preview over a zoomed view), and does not loop.
+  QSignalSpy loadingSpy(&engine, &RawEngine::isLoadingChanged);
+  QSignalSpy rebakeSpy(&engine, &RawEngine::imageLoaded);
+  engine.setLensProfileVignetting(60.0f);
+  QTRY_VERIFY_WITH_TIMEOUT(rebakeSpy.count() >= 1, 30000);
+  QTest::qWait(1500);
+  QCOMPARE(rebakeSpy.count(), 1);
+  QCOMPARE(loadingSpy.count(), 0);
+  QVERIFY(!engine.isLoading());
+
+  // Crop mode shows the unbaked image: the shader corrects it live.
+  engine.enterCropMode();
+  QVERIFY(!engine.geometryBaked());
+  QVERIFY(engine.lensShader().value("active").toBool());
+  engine.exitCropMode();
+  QTRY_VERIFY_WITH_TIMEOUT(engine.geometryBaked(), 30000);
+  QVERIFY(!engine.lensShader().value("active").toBool());
+
+  // Lens correction off and no geometry: back to the plain source.
+  engine.setLensProfileEnabled(false);
+  QTRY_VERIFY_WITH_TIMEOUT(!engine.geometryBaked(), 30000);
 }
 
 void TestRawEngine::testLensFunRealDatabase() {
@@ -2629,6 +2708,130 @@ void TestRawEngine::testExportUsesHistorySelectedState() {
   QVERIFY(!exported.isNull());
   const int g = qGray(exported.pixel(width / 2, height / 2));
   QVERIFY2(g < 70, qPrintable(QStringLiteral("grey %1: -2 EV not applied").arg(g)));
+}
+
+// The viewport's half-float texture (lookup-table conversion) holds exactly
+// what Qt's own conversion of the 16-bit image gives, for the RGB source and
+// the 4-channel baked (geometry) buffer.
+void TestRawEngine::testTextureImageMatchesQtConversion() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("texture.tif");
+  const int width = 37, height = 23;  // odd sizes: no row-alignment luck
+  std::vector<uint16_t> rgb(size_t(width) * height * 3);
+  for (size_t i = 0; i < rgb.size(); ++i)
+    rgb[i] = uint16_t((i * 2654435761u) >> 16);
+  rgb[0] = 0;
+  rgb[1] = 65535;
+  QVERIFY(BitmapTestUtils::writeTiff16File(path, width, height, rgb));
+
+  RawEngine engine;
+  QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+  engine.setSource(path);
+  QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 30000);
+
+  auto check = [&engine](const char* what) {
+    const QImage native = engine.getProcessedImage();
+    QVERIFY2(!native.isNull(), what);
+    const QImage expected = native.convertToFormat(QImage::Format_RGBA16FPx4);
+    bool busy = true;
+    QRectF roi;
+    const QImage fast =
+        engine.getProcessedImage(QImage::Format_RGBA16FPx4, &busy, &roi);
+    QVERIFY2(!busy, what);
+    QCOMPARE(fast.format(), QImage::Format_RGBA16FPx4);
+    QCOMPARE(fast.size(), expected.size());
+    QCOMPARE(roi, QRectF(0, 0, 1, 1));
+    for (int y = 0; y < fast.height(); ++y)
+      QVERIFY2(std::memcmp(fast.constScanLine(y), expected.constScanLine(y),
+                           size_t(fast.width()) * 8) == 0,
+               qPrintable(QStringLiteral("%1 row %2").arg(what).arg(y)));
+  };
+  check("rgb source");
+
+  // A rotation bakes the geometry into a 4-channel buffer.
+  engine.enterCropMode();
+  engine.setOrientationSteps(1);
+  engine.exitCropMode();
+  QTRY_VERIFY_WITH_TIMEOUT(engine.geometryBaked(), 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(!engine.getProcessedImage().isNull(), 30000);
+  check("baked geometry");
+}
+
+// Exports pick a free name: a second export, a RAW+JPEG style pair sharing
+// a base name, and an export into the photo's own folder never replace a
+// file (least of all the original).
+void TestRawEngine::testExportNeverOverwrites() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const int width = 8, height = 4;
+  std::vector<uint8_t> pixels(size_t(width) * height * 3, 100);
+  const QString a = dir.filePath("pair.jpg");
+  const QString b = dir.filePath("pair.tif");
+  QVERIFY(BitmapTestUtils::writeJpegFile(a, width, height, pixels));
+  std::vector<uint16_t> pixels16(size_t(width) * height * 3, 30000);
+  QVERIFY(BitmapTestUtils::writeTiff16File(b, width, height, pixels16));
+  QFile original(a);
+  QVERIFY(original.open(QIODevice::ReadOnly));
+  const QByteArray originalBytes = original.readAll();
+  original.close();
+
+  const QString out = dir.filePath("out");
+  auto exportNow = [](const QStringList& paths, const QString& folder) {
+    photon::ExportManager manager;
+    QSignalSpy finished(&manager, &photon::ExportManager::exportFinished);
+    manager.startExport(paths, folder, "JPG", 90);
+    if (!QTest::qWaitFor([&]() { return finished.count() > 0; }, 60000))
+      return QVariantList();
+    return finished.first();
+  };
+
+  // The pair, then the same photo again.
+  QCOMPARE(exportNow({a, b}, out).value(0).toInt(), 2);
+  QCOMPARE(exportNow({a}, out).value(0).toInt(), 1);
+  QVERIFY(QFile::exists(out + "/pair.jpg"));
+  QVERIFY(QFile::exists(out + "/pair (2).jpg"));
+  QVERIFY(QFile::exists(out + "/pair (3).jpg"));
+
+  // Into the photo's own folder: the original stays as it was.
+  QCOMPARE(exportNow({a}, dir.path()).value(0).toInt(), 1);
+  QVERIFY(QFile::exists(dir.filePath("pair (2).jpg")));
+  QVERIFY(original.open(QIODevice::ReadOnly));
+  QCOMPARE(original.readAll(), originalBytes);
+}
+
+// A photo that cannot be written counts as failed, with the reason.
+void TestRawEngine::testExportReportsFailures() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const int width = 8, height = 4;
+  std::vector<uint8_t> pixels(size_t(width) * height * 3, 100);
+  const QString photo = dir.filePath("p.jpg");
+  QVERIFY(BitmapTestUtils::writeJpegFile(photo, width, height, pixels));
+  // A file where the output folder should be: the folder cannot be made.
+  const QString blocked = dir.filePath("blocked");
+  {
+    QFile f(blocked);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+  }
+
+  photon::ExportManager manager;
+  QSignalSpy finished(&manager, &photon::ExportManager::exportFinished);
+  manager.startExport({photo, dir.filePath("missing.jpg")}, blocked, "JPG", 90);
+  QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0, 60000);
+  QCOMPARE(finished.first().at(0).toInt(), 0);  // exported
+  QCOMPARE(finished.first().at(1).toInt(), 2);  // failed
+  QVERIFY(!finished.first().at(2).toString().isEmpty());
+
+  // A missing source next to a good one: one exported, one failed.
+  photon::ExportManager second;
+  QSignalSpy finished2(&second, &photon::ExportManager::exportFinished);
+  second.startExport({photo, dir.filePath("missing.jpg")}, dir.filePath("ok"),
+                     "JPG", 90);
+  QTRY_VERIFY_WITH_TIMEOUT(finished2.count() > 0, 60000);
+  QCOMPARE(finished2.first().at(0).toInt(), 1);
+  QCOMPARE(finished2.first().at(1).toInt(), 1);
+  QVERIFY(finished2.first().at(2).toString().contains("missing.jpg"));
 }
 
 // The RAW temperature slider reaches 50000 K: gains stay finite and keep

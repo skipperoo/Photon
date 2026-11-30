@@ -4,6 +4,23 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+### Changed
+
+- **Exports never overwrite.** Exporting a photo again, a RAW+JPEG pair with the same name, or exporting into the photo's own folder now saves as `name (2).jpg` instead of replacing a file. HDR merges and panoramas keep earlier results the same way.
+- **Export shows each photo's progress:** the photo's name, its step (Decoding, AI denoise, Developing, Saving) and its own bar, above the overall bar. A message at the end says how many were exported, or how many failed and why.
+- **Remote mode is for your local network only.** It now listens on IPv4 only; Settings and the README say to reach it from outside through a VPN and never to expose the port.
+- **Lens correction is exact at any zoom** and matches the export: it is applied to the photo itself instead of the screen.
+
+### Fixed
+
+- **A crash while saving could wipe a photo's edits.** Edits are now saved atomically. A damaged edits file is kept as `.bad`, and Photon tells you instead of silently starting over.
+- **Failed exports were reported as done** (full disk, a folder you cannot write to).
+- **Zoomed in with lens correction, the image warped and the edges streaked.**
+- **Remote downloads stopped after 15 seconds**, so large videos and "download several" zips failed.
+- **Cancelling an export froze the window** until the current photo was done.
+- **Wrong remote passwords from many addresses were not limited**, and each attempt briefly froze the window.
+- Faster preview: switching photos, panning, the AI denoise slider and white balance drags no longer stall the window on large photos.
+
 ## [v0.6.3] - 2026-11-21
 
 ### Highlights

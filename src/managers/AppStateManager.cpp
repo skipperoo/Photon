@@ -24,37 +24,6 @@
 
 using namespace photon;
 
-namespace {
-QString editsPathForImage(const QString& imagePath, bool ensureDirectory) {
-  if (imagePath.isEmpty()) return QString();
-
-  QFileInfo fileInfo(imagePath);
-  QString editsDir = QDir::toNativeSeparators(fileInfo.absolutePath() +
-                                              "/.PhotonData/edits");
-  if (ensureDirectory) QDir().mkpath(editsDir);
-  return QDir::toNativeSeparators(editsDir + "/" + fileInfo.fileName() +
-                                  ".json");
-}
-
-QJsonArray readEditStates(const QString& editsPath) {
-  QJsonArray arr;
-  if (!QFile::exists(editsPath)) return arr;
-
-  QFile file(editsPath);
-  if (!file.open(QIODevice::ReadOnly)) return arr;
-
-  QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-  if (doc.isArray()) arr = doc.array();
-  return arr;
-}
-
-bool writeEditStates(const QString& editsPath, const QJsonArray& arr) {
-  QFile file(editsPath);
-  if (!file.open(QIODevice::WriteOnly)) return false;
-  file.write(QJsonDocument(arr).toJson());
-  return true;
-}
-}  // namespace
 
 AppStateManager* AppStateManager::s_instance = nullptr;
 
@@ -67,6 +36,14 @@ AppStateManager::AppStateManager(const QString& appName, QObject* parent)
 }
 
 AppStateManager::~AppStateManager() { s_instance = nullptr; }
+
+void AppStateManager::reportError(const QString& message) {
+  AppStateManager* self = s_instance;
+  if (!self) return;
+  QMetaObject::invokeMethod(
+      self, [self, message]() { emit self->errorReported(message); },
+      Qt::QueuedConnection);
+}
 
 AppStateManager* AppStateManager::instance(const QString& appName) {
   if (!s_instance) {
@@ -115,7 +92,6 @@ void AppStateManager::loadSettings() {
   QMutexLocker locker(&m_mutex);
   m_lastOpenedFolder = m_settings.value(KEY_LAST_FOLDER, QString()).toString();
   m_preferredGpu = m_settings.value(KEY_PREFERRED_GPU, "Auto").toString();
-  m_cacheSizeGB = m_settings.value(KEY_CACHE_SIZE, 10).toInt();
   m_scanIntervalSeconds = m_settings.value(KEY_SCAN_INTERVAL, 10).toInt();
   m_libraryColumns =
       qBound(0, m_settings.value(KEY_LIBRARY_COLUMNS, 0).toInt(), kMaxLibraryColumns);
@@ -139,7 +115,6 @@ void AppStateManager::loadSettings() {
   emit preferredGpuChanged();
   emit isDarkModeChanged();
   emit accentColorChanged();
-  emit cacheSizeGBChanged();
   emit scanIntervalSecondsChanged();
   emit libraryColumnsChanged();
 }
@@ -148,7 +123,6 @@ void AppStateManager::saveSettings() {
   QMutexLocker locker(&m_mutex);
   m_settings.setValue(KEY_LAST_FOLDER, m_lastOpenedFolder);
   m_settings.setValue(KEY_PREFERRED_GPU, m_preferredGpu);
-  m_settings.setValue(KEY_CACHE_SIZE, m_cacheSizeGB);
   m_settings.setValue(KEY_SCAN_INTERVAL, m_scanIntervalSeconds);
   m_settings.setValue(KEY_LIBRARY_COLUMNS, m_libraryColumns);
   m_settings.setValue(KEY_DARK_MODE, m_isDarkMode);
@@ -387,148 +361,71 @@ void AppStateManager::setRatingForSelected(int rating) {
 }
 
 QVariantMap AppStateManager::loadSettingsForImage(const QString& path) const {
-  QString editsPath = editsPathForImage(path, false);
-  if (editsPath.isEmpty()) return {};
+  const editstack::Loaded sidecar = editstack::load(path);
+  if (sidecar.entries.isEmpty()) return {};
+  return editstack::currentSettings(sidecar.entries).toVariantMap();
+}
 
-  QJsonArray arr = readEditStates(editsPath);
-  if (arr.isEmpty()) return {};
-
-  return photon::editstack::currentSettings(arr).toVariantMap();
+void AppStateManager::updateSelected(
+    const QString& excludePath,
+    const std::function<bool(QJsonObject&)>& change) {
+  bool changedAny = false;
+  for (const QString& path : m_selectedImages) {
+    if (path.isEmpty() || path == excludePath) continue;
+    editstack::Loaded sidecar = editstack::load(path);
+    if (sidecar.status == editstack::LoadStatus::Unreadable) continue;
+    QJsonObject state = editstack::currentState(sidecar.entries);
+    if (!change(state)) continue;
+    editstack::replaceCurrentState(sidecar.entries, state);
+    if (editstack::save(path, sidecar.entries)) changedAny = true;
+  }
+  if (changedAny) emit editsUpdated();
 }
 
 void AppStateManager::applySettingsForSelected(const QVariantMap& settings,
                                                const QString& excludePath) {
-  if (m_selectedImages.isEmpty() || settings.isEmpty()) return;
-
-  bool changedAny = false;
-  for (const QString& path : m_selectedImages) {
-    if (path.isEmpty() || path == excludePath) continue;
-
-    QString editsPath = editsPathForImage(path, true);
-    if (editsPath.isEmpty()) continue;
-
-    QJsonArray arr = readEditStates(editsPath);
-    QJsonObject lastState = photon::editstack::currentState(arr);
-
+  if (settings.isEmpty()) return;
+  updateSelected(excludePath, [&settings](QJsonObject& state) {
     bool changed = false;
     for (auto it = settings.constBegin(); it != settings.constEnd(); ++it) {
-      QJsonValue value = QJsonValue::fromVariant(it.value());
-      if (!lastState.contains(it.key()) || lastState[it.key()] != value) {
-        lastState[it.key()] = value;
+      const QJsonValue value = QJsonValue::fromVariant(it.value());
+      if (!state.contains(it.key()) || state[it.key()] != value) {
+        state[it.key()] = value;
         changed = true;
       }
     }
-
-    if (!changed) continue;
-
-    photon::editstack::replaceCurrentState(arr, lastState);
-
-    if (writeEditStates(editsPath, arr)) {
-      changedAny = true;
-    }
-  }
-
-  if (changedAny) emit editsUpdated();
+    return changed;
+  });
 }
 
 void AppStateManager::rotateSelectedRight(const QString& excludePath) {
-  if (m_selectedImages.isEmpty()) return;
-
-  bool changedAny = false;
-  for (const QString& path : m_selectedImages) {
-    if (path.isEmpty() || path == excludePath) continue;
-
-    QString editsPath = editsPathForImage(path, true);
-    if (editsPath.isEmpty()) continue;
-
-    QJsonArray arr = readEditStates(editsPath);
-    QJsonObject lastState = photon::editstack::currentState(arr);
-    int steps = lastState.value("orientationSteps").toInt(0);
-    lastState["orientationSteps"] = ((steps % 4) + 1) % 4;
-
-    photon::editstack::replaceCurrentState(arr, lastState);
-
-    if (writeEditStates(editsPath, arr)) {
-      changedAny = true;
-    }
-  }
-
-  if (changedAny) emit editsUpdated();
+  updateSelected(excludePath, [](QJsonObject& state) {
+    const int steps = state.value("orientationSteps").toInt(0);
+    state["orientationSteps"] = ((steps % 4) + 1) % 4;
+    return true;
+  });
 }
 
 void AppStateManager::rotateSelectedLeft(const QString& excludePath) {
-  if (m_selectedImages.isEmpty()) return;
-
-  bool changedAny = false;
-  for (const QString& path : m_selectedImages) {
-    if (path.isEmpty() || path == excludePath) continue;
-
-    QString editsPath = editsPathForImage(path, true);
-    if (editsPath.isEmpty()) continue;
-
-    QJsonArray arr = readEditStates(editsPath);
-    QJsonObject lastState = photon::editstack::currentState(arr);
-    int steps = lastState.value("orientationSteps").toInt(0);
-    lastState["orientationSteps"] = ((steps % 4) + 3) % 4;
-
-    photon::editstack::replaceCurrentState(arr, lastState);
-
-    if (writeEditStates(editsPath, arr)) {
-      changedAny = true;
-    }
-  }
-
-  if (changedAny) emit editsUpdated();
+  updateSelected(excludePath, [](QJsonObject& state) {
+    const int steps = state.value("orientationSteps").toInt(0);
+    state["orientationSteps"] = ((steps % 4) + 3) % 4;
+    return true;
+  });
 }
 
 void AppStateManager::flipSelectedHorizontal(const QString& excludePath) {
-  if (m_selectedImages.isEmpty()) return;
-
-  bool changedAny = false;
-  for (const QString& path : m_selectedImages) {
-    if (path.isEmpty() || path == excludePath) continue;
-
-    QString editsPath = editsPathForImage(path, true);
-    if (editsPath.isEmpty()) continue;
-
-    QJsonArray arr = readEditStates(editsPath);
-    QJsonObject lastState = photon::editstack::currentState(arr);
-    bool flip = lastState.value("flipHorizontal").toBool(false);
-    lastState["flipHorizontal"] = !flip;
-
-    photon::editstack::replaceCurrentState(arr, lastState);
-
-    if (writeEditStates(editsPath, arr)) {
-      changedAny = true;
-    }
-  }
-
-  if (changedAny) emit editsUpdated();
+  updateSelected(excludePath, [](QJsonObject& state) {
+    state["flipHorizontal"] = !state.value("flipHorizontal").toBool(false);
+    return true;
+  });
 }
 
 void AppStateManager::flipSelectedVertical(const QString& excludePath) {
-  if (m_selectedImages.isEmpty()) return;
-
-  bool changedAny = false;
-  for (const QString& path : m_selectedImages) {
-    if (path.isEmpty() || path == excludePath) continue;
-
-    QString editsPath = editsPathForImage(path, true);
-    if (editsPath.isEmpty()) continue;
-
-    QJsonArray arr = readEditStates(editsPath);
-    QJsonObject lastState = photon::editstack::currentState(arr);
-    bool flip = lastState.value("flipVertical").toBool(false);
-    lastState["flipVertical"] = !flip;
-
-    photon::editstack::replaceCurrentState(arr, lastState);
-
-    if (writeEditStates(editsPath, arr)) {
-      changedAny = true;
-    }
-  }
-
-  if (changedAny) emit editsUpdated();
+  updateSelected(excludePath, [](QJsonObject& state) {
+    state["flipVertical"] = !state.value("flipVertical").toBool(false);
+    return true;
+  });
 }
 
 void AppStateManager::setPreferredGpu(const QString& gpu) {
@@ -631,14 +528,6 @@ void AppStateManager::setLogLevel(const QString& level) {
   emit logLevelChanged();
   m_settings.setValue("diagnostics/logLevel", level);
   m_settings.sync();
-}
-
-void AppStateManager::setCacheSizeGB(int size) {
-  if (m_cacheSizeGB != size) {
-    m_cacheSizeGB = size;
-    emit cacheSizeGBChanged();
-    saveSettings();
-  }
 }
 
 void AppStateManager::setLibraryColumns(int columns) {

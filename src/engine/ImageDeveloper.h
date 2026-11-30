@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 class QRhi;
@@ -17,9 +18,11 @@ struct HSV {
 
 class ImageDeveloper {
  public:
+  // `progress` (optional) gets the fraction done, 0..1, from any thread.
   static QImage develop(const ushort* src, int width, int height,
                         const QJsonObject& settings, QRhi* rhi = nullptr,
-                        QQuickWindow* window = nullptr);
+                        QQuickWindow* window = nullptr,
+                        const std::function<void(float)>& progress = {});
 
  private:
   static float smoothstep(float edge0, float edge1, float x) {

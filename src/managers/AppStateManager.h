@@ -1,6 +1,9 @@
 #pragma once
 
+#include <functional>
+
 #include <QDir>
+#include <QJsonObject>
 #include <QJSEngine>
 #include <QMutex>
 #include <QObject>
@@ -54,8 +57,6 @@ class AppStateManager : public QObject {
   Q_PROPERTY(bool aiDenoiseAvailable READ aiDenoiseAvailable CONSTANT)
   Q_PROPERTY(
       QString logLevel READ logLevel WRITE setLogLevel NOTIFY logLevelChanged)
-  Q_PROPERTY(int cacheSizeGB READ cacheSizeGB WRITE setCacheSizeGB NOTIFY
-                 cacheSizeGBChanged)
   Q_PROPERTY(int scanIntervalSeconds READ scanIntervalSeconds WRITE
                  setScanIntervalSeconds NOTIFY scanIntervalSecondsChanged)
   // Library photos per row (0 = as many 440 px cells as fit).
@@ -73,6 +74,9 @@ class AppStateManager : public QObject {
 
   // Singleton accessor
   static AppStateManager* instance(const QString& appName = "Photon");
+  // Shows `message` as an error toast; safe from any thread, and a no-op
+  // before the app state exists (tests, command-line tools).
+  static void reportError(const QString& message);
 
   // QML singleton factory
   static QObject* createQmlInstance(QQmlEngine* engine,
@@ -97,7 +101,6 @@ class AppStateManager : public QObject {
   bool aiDenoiseAvailable() const;
   QString logLocation() const;
   QString logLevel() const;
-  int cacheSizeGB() const { return m_cacheSizeGB; }
   int scanIntervalSeconds() const { return m_scanIntervalSeconds; }
   int libraryColumns() const { return m_libraryColumns; }
   QString version() const;
@@ -140,12 +143,12 @@ class AppStateManager : public QObject {
   void setAiDenoiseDevice(const QString& device);
   void setLogLocation(const QString& location);
   void setLogLevel(const QString& level);
-  void setCacheSizeGB(int size);
   void setScanIntervalSeconds(int seconds);
   void setLibraryColumns(int columns);
 
  signals:
   void cacheCleared(const QVariantMap& result);  // {success, message}
+  void errorReported(const QString& message);
   void currentViewChanged();
   void currentFolderChanged();
   void currentImageChanged();
@@ -163,12 +166,15 @@ class AppStateManager : public QObject {
   void aiDenoiseDeviceChanged();
   void logLocationChanged();
   void logLevelChanged();
-  void cacheSizeGBChanged();
   void scanIntervalSecondsChanged();
   void libraryColumnsChanged();
 
  private:
   void detectGpus();
+  // Applies `change` to the current edit state of every selected photo but
+  // `excludePath` (the one open in the editor, which saves its own).
+  void updateSelected(const QString& excludePath,
+                      const std::function<bool(QJsonObject&)>& change);
 
   static AppStateManager* s_instance;
 
@@ -184,7 +190,6 @@ class AppStateManager : public QObject {
   bool m_previewDenoiseFull = false;
   QString m_denoiseEngine = QStringLiteral("ai");
   QString m_aiDenoiseDevice = QStringLiteral("Auto");
-  int m_cacheSizeGB = 10;
   int m_scanIntervalSeconds = 10;
   int m_libraryColumns = 0;
 
@@ -193,7 +198,6 @@ class AppStateManager : public QObject {
 
   static constexpr const char* KEY_LAST_FOLDER = "workspace/lastOpenedFolder";
   static constexpr const char* KEY_PREFERRED_GPU = "performance/preferredGpu";
-  static constexpr const char* KEY_CACHE_SIZE = "performance/cacheSizeGB";
   static constexpr const char* KEY_DARK_MODE = "ui/darkMode";
   static constexpr const char* KEY_ACCENT_COLOR = "ui/accentColor";
   static constexpr const char* KEY_DENOISE_ENGINE = "denoise/engine";

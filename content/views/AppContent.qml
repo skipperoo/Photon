@@ -93,6 +93,22 @@ Rectangle {
       function onCacheCleared(result) {
         toaster.show(result.message, result.success ? "info" : "error")
       }
+      function onErrorReported(message) {
+        toaster.show(message, "error", 8000)
+      }
+    }
+    Connections {
+      target: ExportManager
+      function onExportFinished(successCount, failedCount, firstError) {
+        var total = ExportManager.totalCount
+        var noun = function(n) { return n === 1 ? "photo" : "photos" }
+        if (failedCount > 0)
+          toaster.show(failedCount + " of " + total + " " + noun(total) + " could not be exported. " + firstError, "error", 10000)
+        else if (successCount < total)
+          toaster.show("Export cancelled: " + successCount + " of " + total + " " + noun(total) + " exported", "info")
+        else
+          toaster.show("Exported " + successCount + " " + noun(successCount), "info")
+      }
     }
 
     HdrDialog {
@@ -1004,7 +1020,6 @@ Rectangle {
                             property vector4d imageRect: Qt.vector4d(rawViewport.imageRect.x, rawViewport.imageRect.y, rawViewport.imageRect.width, rawViewport.imageRect.height)
                             property size viewportSize: Qt.size(rawViewport.width, rawViewport.height)
                             property color backgroundColor: Theme.background
-                            property real denoiseAmount: rawViewport.liveDenoiseAmount
                             property real clarity: rawViewport.clarity
                             property real dehaze: rawViewport.dehaze
                             property real structure: rawViewport.structure

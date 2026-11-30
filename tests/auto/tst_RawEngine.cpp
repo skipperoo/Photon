@@ -2880,11 +2880,13 @@ void TestRawEngine::testWhiteBalancePickerSolver() {
   // Black (or a dead channel) is not a usable white point.
   const float black[3] = {0.0f, 0.0f, 0.0f};
   QVERIFY(!wb::solveNeutral(black, true, wb::kNeutralKelvin).valid);
-  // Beyond the sliders: clamped, still valid.
+  // Beyond the sliders: clamped, still valid. (Not named "far": windows.h
+  // defines it, and "near", as empty macros.)
   const float deepRed[3] = {0.9f, 0.05f, 0.01f};
-  const wb::NeutralResult far = wb::solveNeutral(deepRed, true, wb::kNeutralKelvin);
-  QVERIFY(far.valid);
-  QVERIFY(far.clamped);
+  const wb::NeutralResult outOfRange =
+      wb::solveNeutral(deepRed, true, wb::kNeutralKelvin);
+  QVERIFY(outOfRange.valid);
+  QVERIFY(outOfRange.clamped);
 }
 
 // The camera's as-shot temperature anchors the Kelvin slider: CCT from xy,

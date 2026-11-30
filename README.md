@@ -69,6 +69,13 @@ make -j$(nproc)
 ./Photon
 ```
 
+## Remote mode
+
+Settings › Remote Access lets you use Photon from a browser on another device (an iPad, a phone) on the same network.
+
+> [!WARNING]
+> Remote mode is for your local network only. Never expose its port to the internet: no port forwarding, no public address. To use Photon away from home, connect your device to your network through a VPN (WireGuard, Tailscale, your router's VPN) and open the local address. Photon listens on IPv4 only.
+
 ## Credits
 
 - [RapidRaw](https://github.com/CyberTimon/RapidRAW) - Inspired the UI and the workflow of the application

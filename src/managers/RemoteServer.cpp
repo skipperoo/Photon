@@ -41,10 +41,12 @@
 #include "AppStateManager.h"
 #include "LogManager.h"
 #include "RemoteCertificates.h"
+#include "RemoteHttp.h"
 #include "RemoteSession.h"
 #ifdef PHOTON_HAS_REMOTE_VIDEO
 #include "../engine/StreamEncoder.h"
 #endif
+#include "../engine/FileNames.h"
 #include "../engine/ImageDecoder.h"
 
 namespace {
@@ -59,6 +61,11 @@ constexpr int kLoginTimeoutMs = 10000;
 constexpr int kGraceMs = 60000;
 constexpr int kTokenDays = 7;
 constexpr int kMaxFailures = 5;
+// Wrong passwords from all addresses together before password logins pause
+// (saved session tokens keep working).
+constexpr int kMaxGlobalFailures = 20;
+// Password checks queued or running at once (each is a slow PBKDF2).
+constexpr int kMaxPendingLogins = 2;
 constexpr int kFailureWindowSecs = 600;
 constexpr int kJpegQuality = 82;
 // The sharp still sent once the screen settles (after H.264 frames).
@@ -69,15 +76,7 @@ constexpr int kThumbnailSize = 480;
 constexpr qint64 kFileChunk = 256 * 1024;
 constexpr qint64 kMaxBuffered = 1024 * 1024;
 
-// What the Exports view lists and serves (by extension).
-const QHash<QString, QByteArray>& exportTypes() {
-  static const QHash<QString, QByteArray> types = {
-      {"jpg", "image/jpeg"},     {"jpeg", "image/jpeg"}, {"png", "image/png"},
-      {"webp", "image/webp"},    {"tif", "image/tiff"},  {"tiff", "image/tiff"},
-      {"avif", "image/avif"},    {"heic", "image/heic"}, {"mp4", "video/mp4"},
-      {"mov", "video/quicktime"}};
-  return types;
-}
+using photon::remote::exportTypes;
 
 // Accepts plain TCP connections as QSslSocket, so each one can be served as
 // HTTPS or, when it does not start with a TLS handshake, redirected.
@@ -196,6 +195,7 @@ RemoteServer::RemoteServer(RemoteSession* session,
                            const QString& certificateDir, QObject* parent)
     : QObject(parent), m_session(session), m_certificateDir(certificateDir) {
   m_encoder.setMaxThreadCount(1);
+  m_hasher.setMaxThreadCount(1);
   m_graceTimer.setSingleShot(true);
   m_graceTimer.setInterval(kGraceMs);
   connect(&m_graceTimer, &QTimer::timeout, this, [this]() {
@@ -282,6 +282,7 @@ RemoteServer::~RemoteServer() {
   stop();
   m_encoder.waitForDone();
   m_thumbnailer.waitForDone();
+  m_hasher.waitForDone();
 }
 
 // --- Settings
@@ -334,7 +335,9 @@ void RemoteServer::setPort(int port) {
 
 bool RemoteServer::setPassword(const QString& password) {
   if (password.size() < kMinPasswordLength) return false;
-  m_passwordSalt = photon::remote::randomBytes(16);
+  const QByteArray salt = photon::remote::randomBytes(16);
+  if (salt.isEmpty()) return false;  // no secure randomness: keep the old one
+  m_passwordSalt = salt;
   m_passwordHash =
       photon::remote::hashPassword(password, m_passwordSalt, kPbkdf2Iterations);
   m_tokens.clear();
@@ -411,7 +414,9 @@ void RemoteServer::start() {
   connect(m_ws, &QWebSocketServer::newConnection, this,
           &RemoteServer::onWebSocket);
   auto* server = new TlsServer(this);
-  if (!server->listen(QHostAddress::Any, quint16(m_port))) {
+  // IPv4 only: remote mode is for the local network (reach it from outside
+  // through a VPN), and a public IPv6 address would expose it directly.
+  if (!server->listen(QHostAddress::AnyIPv4, quint16(m_port))) {
     m_error = QStringLiteral("Port %1 is not available: %2")
                   .arg(m_port)
                   .arg(server->errorString());
@@ -456,11 +461,13 @@ void RemoteServer::onNewConnection() {
     }
     connect(socket, &QAbstractSocket::disconnected, socket,
             &QObject::deleteLater);
-    // Requests that never complete are dropped (WebSockets and uploads,
-    // which have their own idle timeout, are exempt).
+    // Requests that never complete are dropped. Exempt: WebSockets, uploads
+    // (their own idle timeout) and downloads (streamed as the socket drains;
+    // a big file over Wi-Fi takes longer than the timeout).
     QTimer::singleShot(kRequestTimeoutMs, socket, [socket]() {
       if (!socket->property("photonWebSocket").toBool() &&
-          !socket->property("photonUpload").toBool())
+          !socket->property("photonUpload").toBool() &&
+          !socket->property("photonStreaming").toBool())
         socket->abort();
     });
     // The first byte tells HTTPS (a TLS handshake record) from plain HTTP.
@@ -494,7 +501,7 @@ void RemoteServer::onNewConnection() {
       }
       socket->readAll();
       QByteArray host = req.headers.value("host");
-      if (host.isEmpty())
+      if (!photon::remote::validHost(host))
         host = QByteArray("localhost:") + QByteArray::number(m_port);
       const QByteArray location = "https://" + host + "/";
       socket->write("HTTP/1.1 301 Moved Permanently\r\nLocation: " + location +
@@ -676,63 +683,123 @@ void RemoteServer::onMessage(const QString& message) {
   }
 }
 
+void RemoteServer::pruneLoginState() {
+  const QDateTime now = QDateTime::currentDateTimeUtc();
+  const QDateTime since = now.addSecs(-kFailureWindowSecs);
+  const auto old = [&since](const QDateTime& t) { return t <= since; };
+  for (auto it = m_failures.begin(); it != m_failures.end();) {
+    it.value().removeIf(old);
+    it = it.value().isEmpty() ? m_failures.erase(it) : std::next(it);
+  }
+  m_globalFailures.removeIf(old);
+  for (auto it = m_tokens.begin(); it != m_tokens.end();)
+    it = it.value() <= now ? m_tokens.erase(it) : std::next(it);
+}
+
 bool RemoteServer::throttled(const QString& address) const {
-  const QDateTime since =
-      QDateTime::currentDateTimeUtc().addSecs(-kFailureWindowSecs);
-  int recent = 0;
-  for (const QDateTime& t : m_failures.value(address))
-    if (t > since) ++recent;
-  return recent >= kMaxFailures;
+  // Counts are current: pruneLoginState() runs before every check.
+  return m_failures.value(address).size() >= kMaxFailures ||
+         m_globalFailures.size() >= kMaxGlobalFailures;
 }
 
 void RemoteServer::noteFailure(const QString& address) {
+  const QDateTime now = QDateTime::currentDateTimeUtc();
   QList<QDateTime>& list = m_failures[address];
-  list.append(QDateTime::currentDateTimeUtc());
+  list.append(now);
   while (list.size() > kMaxFailures) list.removeFirst();
+  m_globalFailures.append(now);
+  while (m_globalFailures.size() > kMaxGlobalFailures)
+    m_globalFailures.removeFirst();
+}
+
+void RemoteServer::denyLogin(QWebSocket* socket, const QString& reason) {
+  const QJsonObject out{{"type", "denied"}, {"reason", reason}};
+  socket->sendTextMessage(
+      QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact)));
+  socket->close();
 }
 
 void RemoteServer::handleHello(QWebSocket* socket, const QJsonObject& msg) {
   const QString address = socket->peerAddress().toString();
-  auto deny = [socket](const QString& reason) {
-    QJsonObject out{{"type", "denied"}, {"reason", reason}};
-    socket->sendTextMessage(
-        QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact)));
-    socket->close();
-  };
+  // One password check per socket at a time.
+  if (socket->property("photonLoginPending").toBool()) return;
+  pruneLoginState();
   if (throttled(address)) {
-    deny(QStringLiteral("Too many attempts. Try again in a few minutes."));
+    denyLogin(socket,
+              QStringLiteral("Too many attempts. Try again in a few minutes."));
     return;
   }
+
+  // A session token (reconnect): checked at once, never counted as a guess.
   const QByteArray token = msg.value("token").toString().toUtf8();
-  const QString password = msg.value("password").toString();
-  bool ok = false;
-  QByteArray newToken;
   if (!token.isEmpty()) {
-    const auto it = m_tokens.constFind(token);
-    ok = it != m_tokens.cend() && it.value() > QDateTime::currentDateTimeUtc();
-    if (ok) newToken = token;
-  } else if (!password.isEmpty() && hasPassword()) {
-    ok = photon::remote::equalBytes(
-        photon::remote::hashPassword(password, m_passwordSalt,
-                                     kPbkdf2Iterations),
-        m_passwordHash);
-  }
-  if (!ok) {
-    if (token.isEmpty()) noteFailure(address);
-    log("login refused from " + address, photon::PHOTON_WARNING);
-    // A wrong password is answered after a pause; an expired token at once
-    // (the page then asks for the password).
-    if (token.isEmpty())
-      QTimer::singleShot(1000, socket,
-                         [deny]() { deny(QStringLiteral("Wrong password")); });
-    else
-      deny(QStringLiteral("Session expired"));
+    if (validToken(token)) {
+      finishLogin(socket, msg, token);
+    } else {
+      log("login refused from " + address + " (session expired)",
+          photon::PHOTON_WARNING);
+      denyLogin(socket, QStringLiteral("Session expired"));
+    }
     return;
   }
-  if (newToken.isEmpty()) {
-    newToken = photon::remote::randomBytes(32).toBase64(
-        QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+
+  // A wrong password is answered after a pause.
+  auto refuse = [this, address](QWebSocket* s) {
+    noteFailure(address);
+    log("login refused from " + address, photon::PHOTON_WARNING);
+    QPointer<QWebSocket> guard(s);
+    QTimer::singleShot(1000, s, [this, guard]() {
+      if (guard) denyLogin(guard, QStringLiteral("Wrong password"));
+    });
+  };
+  const QString password = msg.value("password").toString();
+  if (password.isEmpty() || !hasPassword()) {
+    refuse(socket);
+    return;
   }
+  if (m_pendingLogins >= kMaxPendingLogins) {
+    denyLogin(socket, QStringLiteral("Busy. Try again in a moment."));
+    return;
+  }
+
+  // PBKDF2 takes a noticeable moment: off the UI thread.
+  ++m_pendingLogins;
+  socket->setProperty("photonLoginPending", true);
+  const QByteArray salt = m_passwordSalt, expected = m_passwordHash;
+  QPointer<QWebSocket> guard(socket);
+  QtConcurrent::run(&m_hasher,
+                    [password, salt, expected]() {
+                      return photon::remote::equalBytes(
+                          photon::remote::hashPassword(password, salt,
+                                                       kPbkdf2Iterations),
+                          expected);
+                    })
+      .then(this, [this, guard, msg, expected, refuse](bool ok) {
+        --m_pendingLogins;
+        if (!guard) return;
+        guard->setProperty("photonLoginPending", false);
+        // The password changed while it was checked: the old one is wrong.
+        if (!ok || expected != m_passwordHash) {
+          refuse(guard);
+          return;
+        }
+        finishLogin(guard, msg, QByteArray());
+      });
+}
+
+void RemoteServer::finishLogin(QWebSocket* socket, const QJsonObject& msg,
+                               QByteArray token) {
+  const QString address = socket->peerAddress().toString();
+  if (token.isEmpty()) {
+    token = photon::remote::randomBytes(32).toBase64(
+        QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    if (token.isEmpty()) {
+      denyLogin(socket, QStringLiteral("The computer could not create a "
+                                       "secure session. Try again."));
+      return;
+    }
+  }
+  const QByteArray newToken = token;
   m_tokens.insert(newToken,
                   QDateTime::currentDateTimeUtc().addDays(kTokenDays));
 
@@ -1012,18 +1079,7 @@ QString RemoteServer::exportDir() const {
 }
 
 QString RemoteServer::exportFile(const QString& name) const {
-  const QString dir = exportDir();
-  // A plain file name: no separators, no hidden files, a served type.
-  if (dir.isEmpty() || name.isEmpty() || name.contains(QLatin1Char('/')) ||
-      name.contains(QLatin1Char('\\')) || name.startsWith(QLatin1Char('.')) ||
-      !exportTypes().contains(QFileInfo(name).suffix().toLower()))
-    return QString();
-  const QFileInfo fi(dir + QLatin1Char('/') + name);
-  // Symlinks could point outside the folder.
-  if (!fi.isFile() || fi.isSymLink() ||
-      fi.absolutePath() != QFileInfo(dir).absoluteFilePath())
-    return QString();
-  return fi.absoluteFilePath();
+  return photon::remote::exportFileIn(exportDir(), name);
 }
 
 void RemoteServer::serveExports(QSslSocket* socket, const QByteArray& path,
@@ -1084,6 +1140,7 @@ void RemoteServer::serveExports(QSslSocket* socket, const QByteArray& path,
     const QString folder =
         QFileInfo(AppStateManager::instance()->currentFolder()).fileName();
     QPointer<QSslSocket> guard(socket);
+    socket->setProperty("photonStreaming", true);
     // Exported images are compressed already: stored, built off the UI thread.
     QFuture<QString> future = QtConcurrent::run(&m_thumbnailer, [files]() {
       QTemporaryFile temp(QDir::tempPath() +
@@ -1198,32 +1255,18 @@ void RemoteServer::sendFile(QSslSocket* socket, const QString& path,
     return;
   }
   const qint64 total = file->size();
-  qint64 start = 0, end = total - 1;
-  int status = 200;
-  // One byte range ("bytes=a-b", "bytes=a-", "bytes=-n"): Safari needs it to
-  // play videos.
-  if (range.startsWith("bytes=") && !range.contains(',')) {
-    const QByteArray spec = range.mid(6);
-    const int dash = spec.indexOf('-');
-    bool okA = false, okB = false;
-    const qint64 a = spec.left(dash).toLongLong(&okA),
-                 b = spec.mid(dash + 1).toLongLong(&okB);
-    if (dash >= 0 && okA) {
-      start = a;
-      end = okB ? qMin(b, total - 1) : total - 1;
-    } else if (dash == 0 && okB) {
-      start = qMax<qint64>(0, total - b);
-    }
-    if (start > end || start >= total) {
-      socket->write(
-          "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" +
-          QByteArray::number(total) +
-          "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-      socket->disconnectFromHost();
-      return;
-    }
-    status = 206;
+  // One byte range: Safari needs it to play videos.
+  const photon::remote::ByteRange r = photon::remote::parseRange(range, total);
+  if (r.kind == photon::remote::ByteRange::Unsatisfiable) {
+    socket->write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" +
+                  QByteArray::number(total) +
+                  "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    socket->disconnectFromHost();
+    return;
   }
+  const qint64 start = r.start, end = r.end;
+  const int status = r.kind == photon::remote::ByteRange::Partial ? 206 : 200;
+  socket->setProperty("photonStreaming", true);
   const QString name =
       downloadName.isEmpty() ? QFileInfo(path).fileName() : downloadName;
   const QByteArray type =
@@ -1280,33 +1323,7 @@ QStringList RemoteServer::uploadExtensions() {
 }
 
 QString RemoteServer::sanitizeUploadName(const QString& name) {
-  // The last path component only (browsers send a bare name; never trust it).
-  QString n = name.mid(qMax(name.lastIndexOf(QLatin1Char('/')),
-                            name.lastIndexOf(QLatin1Char('\\'))) +
-                       1);
-  QString clean;
-  for (const QChar c : n) {
-    if (c.unicode() < 0x20 || c.unicode() == 0x7f ||
-        QStringLiteral("<>:\"|?*").contains(c))
-      continue;
-    clean += c;
-  }
-  clean = clean.trimmed();
-  while (clean.startsWith(QLatin1Char('.'))) clean.remove(0, 1);
-  while (clean.endsWith(QLatin1Char('.')) || clean.endsWith(QLatin1Char(' ')))
-    clean.chop(1);
-  const int dot = clean.lastIndexOf(QLatin1Char('.'));
-  if (dot <= 0) return QString();
-  const QString ext = clean.mid(dot + 1);
-  QString base = clean.left(dot).trimmed().left(180);
-  if (base.isEmpty() || !uploadExtensions().contains(ext.toLower()))
-    return QString();
-  static const QStringList reserved = {
-      "CON",  "PRN",  "AUX",  "NUL",  "COM1", "COM2", "COM3", "COM4",
-      "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
-      "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
-  if (reserved.contains(base.toUpper())) base.prepend(QLatin1Char('_'));
-  return base + QLatin1Char('.') + ext;
+  return photon::remote::sanitizeUploadName(name, uploadExtensions());
 }
 
 void RemoteServer::beginUpload(QSslSocket* socket, const QUrlQuery& query,
@@ -1360,13 +1377,9 @@ void RemoteServer::beginUpload(QSslSocket* socket, const QUrlQuery& query,
     file->close();
     // A free name: never overwrite.
     const QFileInfo fi(name);
-    QString finalName = name;
-    for (int i = 2; QFileInfo::exists(QDir(folder).filePath(finalName)); ++i)
-      finalName = QStringLiteral("%1 (%2).%3")
-                      .arg(fi.completeBaseName())
-                      .arg(i)
-                      .arg(fi.suffix());
-    const QString finalPath = QDir(folder).filePath(finalName);
+    const QString finalPath =
+        photon::files::freePath(folder, fi.completeBaseName(), fi.suffix());
+    const QString finalName = QFileInfo(finalPath).fileName();
     if (!file->rename(finalPath)) {
       sendHttp(socket, 500, "text/plain", "The file could not be saved");
       return;

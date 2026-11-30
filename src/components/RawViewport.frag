@@ -44,7 +44,6 @@ layout(std140, binding = 0) uniform buf {
     vec4 imageRect; 
     vec2 viewportSize;
     vec4 backgroundColor;
-    float denoiseAmount;
     vec2 sourceSize;
     float isPreview;
     float clarity;
@@ -301,58 +300,6 @@ float compute_focus_gate(sampler2D tex, vec2 uv, vec2 texelSize, float focusAmou
     float gate = clamp((stddev - threshold) * gain, 0.0, 1.0);
     gate = gate * gate * (3.0 - 2.0 * gate);
     return mix(1.0, gate, strength);
-}
-
-// --- Real-time Non-Local Means (NLM) Noise Reduction ---
-// Uses 3x3 patches within a 7x7 search window for high-fidelity denoising.
-vec3 apply_gpu_denoise(vec3 center_color, vec2 texCoord, sampler2D tex, float amount) {
-    if (amount <= 0.0) return center_color;
-
-    float h = 0.01 + (amount / 100.0) * 0.1; 
-    float h2 = h * h;
-    
-    vec3 accum_color = vec3(0.0);
-    float accum_weight = 0.0;
-    
-    vec2 texelSize = 1.0 / ubuf.sourceSize;
-
-    // We pre-sample the center patch 3x3 to avoid redundant texture lookups
-    vec3 center_patch[9];
-    for (int py = -1; py <= 1; py++) {
-        for (int px = -1; px <= 1; px++) {
-            center_patch[(py+1)*3 + (px+1)] = srgb_to_linear(texture(tex, texCoord + vec2(float(px), float(py)) * texelSize).rgb);
-        }
-    }
-
-    for (int dy = -3; dy <= 3; dy++) {
-        for (int dx = -3; dx <= 3; dx++) {
-            vec2 offset = vec2(float(dx), float(dy));
-            vec2 sampleCoord = texCoord + offset * texelSize;
-            
-            // Compute Patch SSD (3x3)
-            float patch_ssd = 0.0;
-            for (int py = -1; py <= 1; py++) {
-                for (int px = -1; px <= 1; px++) {
-                    vec3 s = srgb_to_linear(texture(tex, sampleCoord + vec2(float(px), float(py)) * texelSize).rgb);
-                    vec3 c = center_patch[(py+1)*3 + (px+1)];
-                    vec3 diff = s - c;
-                    patch_ssd += dot(diff, diff);
-                }
-            }
-            
-            // Weight = exp(-MSE / h^2)
-            float weight = exp(-(patch_ssd / 9.0) / h2);
-            
-            // Spatial dampening (Gaussian)
-            float spatial_w = exp(-dot(offset, offset) / 16.0);
-            weight *= spatial_w;
-
-            accum_color += center_patch[4] * weight; // Use the center pixel of the sample patch
-            accum_weight += weight;
-        }
-    }
-    
-    return accum_color / max(accum_weight, 0.0001);
 }
 
 vec3 apply_white_balance(vec3 color, float temp, float tnt) {
@@ -892,10 +839,9 @@ void main()
         return;
     }
 
+    // Denoise is not done here: the source is already denoised (AI blend,
+    // or the Classic result once it is computed).
     vec3 color = srgb_to_linear(tex.rgb) * lensVigGain;
-    
-    // 0. Noise Reduction (Real-time GPU pass)
-    color = apply_gpu_denoise(color, canvasUV, source, ubuf.denoiseAmount);
 
     // --- Approximated Blur for Local Contrast (Clarity, Structure, Sharpness) ---
     // Stronger two-scale blur with more taps to better emulate a single-pass local pyramid mask.
@@ -905,9 +851,14 @@ void main()
     vec3 blurred = mix(blurredFine, blurredCoarse, 0.35);
 
     // Compute edge mask with feathering, then gate by focus detection
-    float edgeMask = compute_edge_mask(source, canvasUV, texelSize, ubuf.sharpenMask, ubuf.maskFeather);
-    float focusGate = compute_focus_gate(source, canvasUV, texelSize, ubuf.focusDetect);
-    float finalMask = edgeMask * focusGate;
+    // Only Sharpening uses the mask (like ImageDeveloper's needSharpenMask):
+    // skip its ~50 texture reads when Sharpening is 0, unless Alt shows it.
+    float finalMask = 1.0;
+    if (ubuf.sharpness != 0.0 || ubuf.showSharpenMask > 0.5) {
+        float edgeMask = compute_edge_mask(source, canvasUV, texelSize, ubuf.sharpenMask, ubuf.maskFeather);
+        float focusGate = compute_focus_gate(source, canvasUV, texelSize, ubuf.focusDetect);
+        finalMask = edgeMask * focusGate;
+    }
 
     // Alt+drag mask preview: show combined mask as grayscale and return early
     if (ubuf.showSharpenMask > 0.5 && (ubuf.sharpenMask > 0.0 || ubuf.focusDetect > 0.0)) {

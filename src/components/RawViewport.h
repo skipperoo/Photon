@@ -185,8 +185,6 @@ class RawViewport : public QQuickItem {
   Q_PROPERTY(bool isDenoising READ isDenoising NOTIFY isDenoisingChanged)
   // Strength of the shader's live NLM stand-in: only while denoise is on and
   // no finished (BM3D) result is on screen, so it never stacks on top of it.
-  Q_PROPERTY(float liveDenoiseAmount READ liveDenoiseAmount NOTIFY
-                 liveDenoiseAmountChanged)
   Q_PROPERTY(QString denoiseMode READ denoiseMode NOTIFY denoiseModeChanged)
   Q_PROPERTY(float denoiseColor READ denoiseColor WRITE setDenoiseColor NOTIFY
                  denoiseColorChanged)
@@ -559,7 +557,6 @@ class RawViewport : public QQuickItem {
   QString previewPath() const { return m_engine.previewPath(); }
   QImage previewImage() const { return m_engine.previewImage(); }
   bool isDenoising() const { return m_engine.isDenoising(); }
-  float liveDenoiseAmount() const;
   QString denoiseMode() const { return m_engine.denoiseMode(); }
   float denoiseColor() const { return m_engine.denoiseColor(); }
   void setDenoiseColor(float val);
@@ -810,7 +807,6 @@ class RawViewport : public QQuickItem {
   void showSharpenMaskChanged();
   void denoiseEnabledChanged();
   void isDenoisingChanged();
-  void liveDenoiseAmountChanged();
   void toneBandScaleChanged();
   void toneMaskChanged();
   void toneMaskRoiChanged();
@@ -900,6 +896,9 @@ class RawViewport : public QQuickItem {
   bool m_showSharpenMask = false;
   QPointF m_panOffset = QPointF(0, 0);
   QRectF m_imageRect;
+  // The normalized part of the image the current texture covers (render
+  // thread; a partial denoise result covers a sub-rectangle).
+  QRectF m_textureRoi{0, 0, 1, 1};
   bool m_imageDirty = false;
   bool m_textureDirty = false;
   bool m_showingPreview = false;

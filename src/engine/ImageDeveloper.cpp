@@ -12,6 +12,7 @@
 #include <QThread>
 #include <QTransform>
 #include <QtConcurrent>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <cstdint>
@@ -1015,7 +1016,8 @@ static QImage applyGeometry(const QImage& input, const QJsonObject& obj) {
 
 QImage ImageDeveloper::develop(const ushort* src, int width, int height,
                                const QJsonObject& obj, QRhi* rhi,
-                               QQuickWindow* window) {
+                               QQuickWindow* window,
+                               const std::function<void(float)>& progress) {
   LogManager::instance()->log(
       QString("[ ImageDeveloper ] - develop START: %1x%2 (thread: %3)")
           .arg(width)
@@ -1304,6 +1306,7 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
   // the tone/colour stages, so position-dependent effects (Centrè, Vignette,
   // Grain) are relative to the cropped frame. Export follows the same order.
   std::vector<ushort> preparedPixels;
+  float prepEnd = 0.2f;  // progress at the end of source preparation
   {
     QImage work(width, height, QImage::Format_RGBX64);
     {
@@ -1319,6 +1322,9 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
     const bool classicDenoise =
         denoiseEnabled && denoiseAmount > 0.1f &&
         obj.value("denoiseMode").toString() != QLatin1String("ai");
+    // Progress shares: Classic denoise dominates when on; otherwise the
+    // final per-pixel pass does.
+    prepEnd = classicDenoise ? 0.85f : 0.2f;
     if (classicDenoise) {
       LogManager::instance()->log(
           QString("[ ImageDeveloper ] - Denoising (pre-edit): amount=%1 "
@@ -1349,6 +1355,8 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
       }
       photon::DenoiseParams dparams;
       dparams.exposureGain = denoiseGain;
+      if (progress)
+        dparams.progress = [&progress](float f) { progress(0.8f * f); };
       dparams.searchWindow = denoiseSearchWindow;
       dparams.groupSize = denoiseGroupSize;
       dparams.chromaRadius = denoiseChromaRadius;
@@ -1410,6 +1418,7 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
     width = pw;
     height = ph;
   }
+  if (progress) progress(prepEnd);
 
   // Sharpen mask inputs (Scharr edge mask + focus gate) on the prepared
   // source's linear luma, like compute_edge_mask / compute_focus_gate.
@@ -1502,7 +1511,14 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
   std::vector<int> rows(height);
   std::iota(rows.begin(), rows.end(), 0);
 
+  std::atomic<int> rowsDone{0};
+  const int reportEvery = std::max(1, height / 100);
   QtConcurrent::blockingMap(rows, [&](int y) {
+    if (progress) {
+      const int done = rowsDone.fetch_add(1) + 1;
+      if (done % reportEvery == 0)
+        progress(prepEnd + (1.0f - prepEnd) * float(done) / float(height));
+    }
     uchar* scanline = output.scanLine(y);
     for (int x = 0; x < width; ++x) {
       int i = y * width + x;

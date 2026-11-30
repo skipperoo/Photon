@@ -55,9 +55,7 @@ bool PreviewManager::isPreviewValid(const QString& rawPath) const {
   if (!cacheInfo.exists()) return false;
 
   QFileInfo rawInfo(rawPath);
-  QString editsPath = QDir::toNativeSeparators(rawInfo.absolutePath() + "/.PhotonData/edits/" +
-                      rawInfo.fileName() + ".json");
-  QFileInfo editsInfo(editsPath);
+  QFileInfo editsInfo(photon::editstack::sidecarPath(rawPath));
 
   // Valid if newer than RAW AND newer than sidecar
   if (cacheInfo.lastModified() < rawInfo.lastModified()) return false;
@@ -193,20 +191,8 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
   QString cachePath = getCachePath(rawPath);
 
   // 1. Load Sidecar Edits
-  QString editsPath = QDir::toNativeSeparators(fileInfo.absolutePath() + "/.PhotonData/edits/" +
-                      fileInfo.fileName() + ".json");
-  QJsonObject lastState;
-  if (QFile::exists(editsPath)) {
-    LogManager::instance()->log(QString("[ PreviewManager ] - Loading sidecar: %1").arg(editsPath), PHOTON_DEBUG);
-    QFile file(editsPath);
-    if (file.open(QIODevice::ReadOnly)) {
-      QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-      QJsonArray arr = doc.array();
-      if (!arr.isEmpty()) {
-        lastState = photon::editstack::currentState(arr);
-      }
-    }
-  }
+  QJsonObject lastState =
+      photon::editstack::currentState(photon::editstack::load(rawPath).entries);
 
   // Camera look, like the export.
   photon::cameralook::applyToSettings(rawPath, lastState);

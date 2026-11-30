@@ -62,7 +62,7 @@ jobs:
             ${{ runner.os == 'Windows' && '-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake' || '' }}
 
       - name: Build test targets
-        run: cmake --build build_asan --config Release --target tst_RawEngine tst_AppStateManager tst_ImageDecoder -j 4
+        run: cmake --build build_asan --config Release --target tst_RawEngine tst_AppStateManager tst_ImageDecoder tst_PresetManager tst_RemoteHttp -j 4
 
       - name: Run tests (Linux)
         if: runner.os == 'Linux'

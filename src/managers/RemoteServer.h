@@ -42,7 +42,8 @@ class StreamEncoder;
 //   H.264 stream when the client can decode it (WebCodecs) and the build has
 //   FFmpeg: two in flight, then a sharp JPEG still once the screen settles;
 //   otherwise JPEG, newest wins (the next once the client drew the previous).
-// One client at a time (a new login takes over). The UI runs in
+// Local network only (IPv4); reach it from outside through a VPN, never by
+// exposing the port. One client at a time (a new login takes over). The UI runs in
 // RemoteSession while a client is connected and for a grace period after it
 // drops, so a device waking from sleep resumes where it was.
 class RemoteServer : public QObject {
@@ -103,6 +104,13 @@ class RemoteServer : public QObject {
   void onMessage(const QString& message);
   void onBinaryMessage(const QByteArray& message);
   void handleHello(QWebSocket* socket, const QJsonObject& msg);
+  // After a valid token or password: a session (token "" = a new one), the
+  // remote UI, and the first frame.
+  void finishLogin(QWebSocket* socket, const QJsonObject& msg,
+                   QByteArray token);
+  void denyLogin(QWebSocket* socket, const QString& reason);
+  // Drops failures older than the window and expired session tokens.
+  void pruneLoginState();
   void handleInput(const QJsonObject& msg);
   void dropClient(const QString& reason);
   void onFrame(const QImage& frame, qint64 renderMs);
@@ -151,7 +159,10 @@ class RemoteServer : public QObject {
 
   QPointer<QWebSocket> m_client;
   QHash<QByteArray, QDateTime> m_tokens;  // session token -> expiry
-  QHash<QString, QList<QDateTime>> m_failures;
+  QHash<QString, QList<QDateTime>> m_failures;  // per address, recent
+  QList<QDateTime> m_globalFailures;             // all addresses, recent
+  int m_pendingLogins = 0;  // password checks queued or running
+  QThreadPool m_hasher;     // PBKDF2 off the UI thread
   QTimer m_graceTimer;
 
   // Frames: the newest rendered frame waits until the client acknowledged

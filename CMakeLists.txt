@@ -134,6 +134,7 @@ qt_add_executable(Photon
     src/engine/SceneWhite.h
     src/engine/ToneMath.h
     src/engine/RawDecode.h
+    src/engine/FileNames.h
     src/engine/ToneMask.cpp
     src/engine/ToneMask.h
     src/components/ToneMaskProvider.h
@@ -406,6 +407,7 @@ if(PHOTON_ENABLE_REMOTE)
     target_sources(Photon PRIVATE
         src/managers/RemoteServer.cpp
         src/managers/RemoteServer.h
+        src/managers/RemoteHttp.h
         src/managers/RemoteCertificates.cpp
         src/managers/RemoteCertificates.h
     )

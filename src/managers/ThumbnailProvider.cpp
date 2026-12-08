@@ -28,6 +28,7 @@
 #include "../engine/AiDenoiser.h"
 #include "../engine/ImageDecoder.h"
 #include "../engine/ImageDeveloper.h"
+#include "../engine/PhotoId.h"
 #include "../engine/RawDecode.h"
 
 namespace {
@@ -41,7 +42,7 @@ QImage renderRawThumbnail(const QString& path) {
   LibRaw lr;
   photon::raw::configureDevelopDecode(lr);
   lr.imgdata.params.half_size = 1;
-  if (lr.open_file(path.toLocal8Bit().constData()) != LIBRAW_SUCCESS ||
+  if (lr.open_file(photon::photo::filePath(path).toLocal8Bit().constData()) != LIBRAW_SUCCESS ||
       lr.unpack() != LIBRAW_SUCCESS || lr.dcraw_process() != LIBRAW_SUCCESS)
     return QImage();
   int ret = 0;
@@ -143,8 +144,9 @@ QImage ThumbnailProvider::loadThumbnailFromCache(
 QImage ThumbnailProvider::generateThumbnail(const QString& imagePath) const {
   photon::CrashReporter::setBreadcrumb(
       QString("thumbnail %1").arg(imagePath));
-  if (photon::ImageDecoder::isBitmap(imagePath)) {
-    return photon::ImageDecoder::extractThumbnail(imagePath);
+  const QString file = photon::photo::filePath(imagePath);  // a virtual copy reads its file
+  if (photon::ImageDecoder::isBitmap(file)) {
+    return photon::ImageDecoder::extractThumbnail(file);
   }
   QImage embedded = RawEngine::extractThumbnail(imagePath);
   if (!embedded.isNull()) return embedded;

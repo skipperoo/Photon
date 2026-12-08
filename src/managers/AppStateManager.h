@@ -131,6 +131,15 @@ class AppStateManager : public QObject {
   Q_INVOKABLE void flipSelectedHorizontal(const QString& excludePath);
   Q_INVOKABLE void flipSelectedVertical(const QString& excludePath);
 
+  // Virtual copies (see engine/PhotoId.h): a new library entry for the same
+  // file, starting from `path`'s edits. Returns the copy's id.
+  Q_INVOKABLE QString createVirtualCopy(const QString& path);
+  // Deletes the copies among `paths` (their edits, rating and preview);
+  // originals are ignored.
+  Q_INVOKABLE void removeVirtualCopies(const QStringList& paths);
+  Q_INVOKABLE QString photoName(const QString& path) const;
+  Q_INVOKABLE bool isVirtualCopy(const QString& path) const;
+
  public slots:
   void setCurrentView(ViewState view);
   void setCurrentFolder(const QString& folder);

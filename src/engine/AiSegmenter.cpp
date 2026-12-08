@@ -21,6 +21,7 @@
 #include "../managers/LogManager.h"
 #include "AiDenoiser.h"
 #include "ColorSpace.h"
+#include "PhotoId.h"
 #include "RawDecode.h"
 
 #ifdef PHOTON_HAS_AI_DENOISE
@@ -609,7 +610,7 @@ bool computeRaster(const photon::mask::Component& component,
 }
 
 QByteArray sourceKey(const QString& photoPath, const QJsonObject& state) {
-  const QFileInfo fi(photoPath);
+  const QFileInfo fi(photon::photo::filePath(photoPath));  // virtual copies share rasters
   QJsonObject id;
   id[QStringLiteral("path")] = fi.absoluteFilePath();
   id[QStringLiteral("size")] = double(fi.size());

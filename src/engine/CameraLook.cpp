@@ -1,3 +1,4 @@
+#include "PhotoId.h"
 #include "AgxToneMap.h"
 #include "ColorSpace.h"
 #include "ToneMath.h"
@@ -36,7 +37,7 @@ float luma709(float r, float g, float b) {
 // pairs pixel for pixel with the processed raw.
 QImage extractCameraJpeg(const QString& path) {
   LibRaw processor;
-  if (processor.open_file(path.toLocal8Bit().data()) != LIBRAW_SUCCESS)
+  if (processor.open_file(photon::photo::filePath(path).toLocal8Bit().data()) != LIBRAW_SUCCESS)
     return QImage();
   if (processor.unpack_thumb() != LIBRAW_SUCCESS) return QImage();
 
@@ -76,7 +77,7 @@ QImage extractCameraJpeg(const QString& path) {
 }  // namespace
 
 QString cameraLookCachePath(const QString& sourcePath) {
-  const QFileInfo info(sourcePath);
+  const QFileInfo info(photon::photo::filePath(sourcePath));  // shared by virtual copies
   return QDir::toNativeSeparators(
       info.absolutePath() + "/.PhotonData/cache/looks/" + info.fileName() +
       ".json");
@@ -156,7 +157,8 @@ CameraLook fitCameraLook(const QString& sourcePath) {
   LibRaw processor;
   photon::raw::configureDevelopDecode(processor);
   processor.imgdata.params.half_size = 1;
-  if (processor.open_file(sourcePath.toLocal8Bit().data()) != LIBRAW_SUCCESS)
+  if (processor.open_file(photon::photo::filePath(sourcePath).toLocal8Bit().data()) !=
+      LIBRAW_SUCCESS)
     return look;
   if (processor.unpack() != LIBRAW_SUCCESS) return look;
   if (processor.dcraw_process() != LIBRAW_SUCCESS) return look;
@@ -333,7 +335,7 @@ CameraLook obtainCameraLook(const QString& sourcePath) {
 }
 
 void applyToSettings(const QString& sourcePath, QJsonObject& settings) {
-  if (ImageDecoder::isBitmap(sourcePath) ||
+  if (ImageDecoder::isBitmap(photon::photo::filePath(sourcePath)) ||
       settings.value("cameraLookAmount").toDouble(0.0) <= 0.0)
     return;
   const CameraLook look = obtainCameraLook(sourcePath);

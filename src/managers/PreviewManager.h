@@ -29,6 +29,7 @@ class PreviewManager : public QObject {
 
   // Get path to cached preview if it exists and is valid
   Q_INVOKABLE QString getPreviewPath(const QString& rawPath) const;
+  QString getCachePath(const QString& rawPath) const;
 
   // Start background scan of a folder
   Q_INVOKABLE void startFolderScan(const QString& folderPath);
@@ -51,7 +52,6 @@ class PreviewManager : public QObject {
  private:
   void processItem(const QString& rawPath, bool skipGpu = false);
   bool isPreviewValid(const QString& rawPath) const;
-  QString getCachePath(const QString& rawPath) const;
 
   QRhi* m_rhi = nullptr;
   QQuickWindow* m_window = nullptr;

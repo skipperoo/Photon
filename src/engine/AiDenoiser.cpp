@@ -1,5 +1,6 @@
 #include "AiDenoiser.h"
 #include "ColorSpace.h"
+#include "PhotoId.h"
 #include "RawDecode.h"
 #include "ToneMath.h"
 
@@ -567,7 +568,7 @@ bool decodeStrip(const QByteArray& packed, ushort* rgb, int width, int rows) {
 }  // namespace
 
 QString cachePath(const QString& photoPath, const QString& modelFingerprint) {
-  const QFileInfo fi(photoPath);
+  const QFileInfo fi(photon::photo::filePath(photoPath));  // virtual copies share it
   const QString key = QString::fromLatin1(
       QCryptographicHash::hash(QStringLiteral("%1|%2|%3|%4")
                                    .arg(modelFingerprint)
@@ -658,7 +659,7 @@ bool loadProduct(const QString& file, Product& product) {
 
 void removeStaleProducts(const QString& photoPath, const QString& keep,
                          const QString& keep2) {
-  const QFileInfo fi(photoPath);
+  const QFileInfo fi(photon::photo::filePath(photoPath));
   QDir dir(fi.absolutePath() + QStringLiteral("/.PhotonData/denoise"));
   const QStringList files =
       dir.entryList({fi.fileName() + QStringLiteral(".ai-*.pdn"),
@@ -1314,7 +1315,7 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
   timer.start();
   auto lr = std::make_unique<LibRaw>();
   configure(*lr);
-  if (lr->open_file(path.toLocal8Bit().constData()) != LIBRAW_SUCCESS ||
+  if (lr->open_file(photon::photo::filePath(path).toLocal8Bit().constData()) != LIBRAW_SUCCESS ||
       lr->unpack() != LIBRAW_SUCCESS) {
     if (message) *message = QStringLiteral("could not read the RAW file");
     return Status::Failed;
@@ -1579,7 +1580,7 @@ void setDevicePreference(const QString& preference, bool userChanged) {
 
 bool modelForRaw(const QString& path, Model& model) {
   LibRaw lr;
-  if (lr.open_file(path.toLocal8Bit().constData()) != LIBRAW_SUCCESS)
+  if (lr.open_file(photon::photo::filePath(path).toLocal8Bit().constData()) != LIBRAW_SUCCESS)
     return false;
   if (isBayerLayout(lr) && modelFilesPresent(Model::Bayer)) {
     model = Model::Bayer;

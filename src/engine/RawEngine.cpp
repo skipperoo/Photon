@@ -40,6 +40,7 @@
 #include "SceneWhite.h"
 #include "ToneMask.h"
 #include "AiSegmenter.h"
+#include "PhotoId.h"
 #include "ColorSpace.h"
 #include "RawDecode.h"
 #include "ToneMath.h"
@@ -2719,7 +2720,7 @@ void RawEngine::startAsyncCameraLookFit() {
   const int loadId = m_currentLoadId.load();
   const QString source = m_source;
   if (source.isEmpty() || m_cameraLookFitting) return;
-  if (ImageDecoder::isBitmap(source)) return;
+  if (ImageDecoder::isBitmap(photon::photo::filePath(source))) return;
   m_cameraLookFitting = true;
 
   m_cameraLookWatcher.disconnect();
@@ -3388,7 +3389,7 @@ void RawEngine::loadRawFileAsync(const QString& path) {
   m_isLoading = true;
   emit isLoadingChanged();
 
-  const bool isBitmap = ImageDecoder::isBitmap(path);
+  const bool isBitmap = ImageDecoder::isBitmap(photon::photo::filePath(path));
   const bool bitmapChanged = (m_isBitmap != isBitmap);
   m_isBitmap = isBitmap;
   if (bitmapChanged) emit isBitmapSourceChanged();
@@ -3435,7 +3436,8 @@ bool RawEngine::loadBitmapFileSync(const QString& path, int loadId) {
   m_isLoaded = false;
   clearProcessedImage();
 
-  photon::BitmapImage decoded = photon::ImageDecoder::decode(path, true);
+  photon::BitmapImage decoded =
+      photon::ImageDecoder::decode(photon::photo::filePath(path), true);
   if (decoded.pixels.empty() || decoded.width <= 0 || decoded.height <= 0) {
     emit errorOccurred(QString("Failed to decode image: %1").arg(path));
     return false;
@@ -3486,7 +3488,7 @@ bool RawEngine::loadRawFileSync(const QString& path, int loadId) {
   m_isLoaded = false;
   clearProcessedImage();
 
-  int ret = m_processor->open_file(path.toLocal8Bit().data());
+  int ret = m_processor->open_file(photon::photo::filePath(path).toLocal8Bit().data());
   if (ret != LIBRAW_SUCCESS) {
     emit errorOccurred(
         QString("Failed to open file: %1").arg(LibRaw::strerror(ret)));
@@ -3599,7 +3601,7 @@ QImage RawEngine::getThumbnail() {
   if (!m_isLoaded) return QImage();
 
   if (m_isBitmap) {
-    return ImageDecoder::extractThumbnail(m_source);
+    return ImageDecoder::extractThumbnail(photon::photo::filePath(m_source));
   }
 
   int ret = m_processor->unpack_thumb();
@@ -3621,7 +3623,8 @@ QImage RawEngine::getThumbnail() {
   return rotateImage(img, m_orientation);
 }
 
-QImage RawEngine::extractThumbnail(const QString& path) {
+QImage RawEngine::extractThumbnail(const QString& id) {
+  const QString path = photon::photo::filePath(id);
   if (ImageDecoder::isBitmap(path)) {
     return ImageDecoder::extractThumbnail(path);
   }

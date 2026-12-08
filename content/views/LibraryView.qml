@@ -50,6 +50,9 @@ Control {
         onFlipVerticalRequested: AppState.flipSelectedVertical("")
         onCreatePanoramaRequested: Panorama.stitchAsync(AppState.selectedImages)
         onCreateHdrMergeRequested: hdrDialog.open()
+        canRemoveCopy: window.selectionHasVirtualCopy()
+        onCreateVirtualCopyRequested: window.createVirtualCopiesOfSelection()
+        onRemoveVirtualCopyRequested: AppState.removeVirtualCopies(AppState.selectedImages)
     }
 
     HdrDialog {
@@ -93,9 +96,9 @@ Control {
                 case 1: // Date (modified)
                     if (a.modified < b.modified) return -dir;
                     if (a.modified > b.modified) return dir;
-                    return 0;
+                    return a.name.localeCompare(b.name);  // virtual copies after their photo
                 case 2: // Rating
-                    return dir * ((a.rating || 0) - (b.rating || 0));
+                    return dir * ((a.rating || 0) - (b.rating || 0)) || a.name.localeCompare(b.name);
                 default: return 0;
             }
         });
@@ -107,7 +110,8 @@ Control {
                 "name": f.name,
                 "size": f.size,
                 "modified": f.modified,
-                "rating": f.rating || 0
+                "rating": f.rating || 0,
+                "copyIndex": f.copyIndex || 0
             });
             thumbnailProvider.generateThumbnailAsync(f.path);
         }
@@ -485,7 +489,7 @@ Control {
                                     anchors.leftMargin: 6
                                     anchors.rightMargin: 6
                                     verticalAlignment: Text.AlignVCenter
-                                    text: (model && model.path) ? model.path.split('/').pop() : ""
+                                    text: (model && model.path) ? AppState.photoName(model.path) : ""
                                     color: Theme.foreground
                                     font: Theme.fontSmall
                                     elide: Text.ElideMiddle

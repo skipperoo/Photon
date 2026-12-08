@@ -1,3 +1,4 @@
+#include "PhotoId.h"
 #include "FileNames.h"
 #include "Panorama.h"
 #include "../managers/LogManager.h"
@@ -99,7 +100,8 @@ static ColorInfo extractColorInfo(LibRaw *processor) {
 
 void Panorama::stitchAsync(const QStringList& inputFiles,
                            bool compensateExposure) {
-  QThread* thread = QThread::create([this, inputFiles, compensateExposure]() {
+  QThread* thread = QThread::create([this, inputFiles = photon::photo::filePaths(inputFiles),
+                                     compensateExposure]() {
     QVariantMap result = stitchPhotos(inputFiles, compensateExposure);
     QMetaObject::invokeMethod(
         this, [this, result]() { emit stitchCompleted(result); });

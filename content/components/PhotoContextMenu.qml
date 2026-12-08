@@ -19,6 +19,7 @@ T.Menu {
     property int filterRating: 0
     property var operatorLabels: ["=", ">", "≥", "<", "≤"]
     property bool keepFilterMenuOpen: false
+    property bool canRemoveCopy: false
 
     // ─── Signals ─────────────────────────────────────────────────────────────
 
@@ -33,6 +34,8 @@ T.Menu {
     signal flipVerticalRequested()
     signal createPanoramaRequested()
     signal createHdrMergeRequested()
+    signal createVirtualCopyRequested()
+    signal removeVirtualCopyRequested()
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
  
@@ -234,6 +237,21 @@ T.Menu {
             icon.source: "qrc:/Main/assets/icons/hdr.svg"
             onTriggered: { root.createHdrMergeRequested(); root.close() }
         }
+    }
+
+    StyledMenuItem {
+        text: root.selectionCount > 1 ? "Create virtual copies" : "Create virtual copy"
+        icon.source: "qrc:/Main/assets/icons/copy-menu.svg"
+        enabled: root.selectionCount > 0
+        onTriggered: { root.createVirtualCopyRequested(); root.close() }
+    }
+
+    StyledMenuItem {
+        text: "Remove virtual copy"
+        icon.source: "qrc:/Main/assets/icons/trash.svg"
+        visible: root.canRemoveCopy
+        height: visible ? implicitHeight : 0
+        onTriggered: { root.removeVirtualCopyRequested(); root.close() }
     }
 
     StyledSeparator {}

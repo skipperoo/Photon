@@ -6,6 +6,7 @@
 #include <random>
 
 #include "engine/Mask.h"
+#include "engine/PhotoId.h"
 #include "engine/MaskRenderer.h"
 #include "engine/Spot.h"
 
@@ -82,6 +83,25 @@ class TestMask : public QObject {
   Q_OBJECT
 
  private slots:
+  // Virtual copy ids: "<file>.vc<N>" reads <file>; anything else is a file.
+  void photoIds() {
+    using namespace photon::photo;
+    const QString f = QStringLiteral("/p/DSC1234.ARW");
+    QCOMPARE(filePath(f), f);
+    QCOMPARE(copyIndex(f), 0);
+    QCOMPARE(copyId(f, 0), f);
+    QCOMPARE(copyId(f, 3), f + ".vc3");
+    QCOMPARE(filePath(f + ".vc3"), f);
+    QCOMPARE(copyIndex(f + ".vc12"), 12);
+    QCOMPARE(copyIndex(f + ".vc0"), 0);                // no copy 0
+    QCOMPARE(copyIndex(QStringLiteral("/p/A.vc1")), 0);  // the file itself has no extension
+    QCOMPARE(filePath(QStringLiteral("/p.d/A.vc1")), QStringLiteral("/p.d/A.vc1"));
+    QCOMPARE(displayName(f + ".vc2"), QStringLiteral("DSC1234.ARW (copy 2)"));
+    QCOMPARE(exportBaseName(f + ".vc2"), QStringLiteral("DSC1234-copy2"));
+    QCOMPARE(filePaths({f, f + ".vc1", QStringLiteral("/p/B.ARW")}),
+             QStringList({f, QStringLiteral("/p/B.ARW")}));
+  }
+
   void testCoverageAnalytic();
   void testEraseRemovesCoverage();
   void testStrokeDoesNotBuildUp();

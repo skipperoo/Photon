@@ -1,3 +1,4 @@
+#include "PhotoId.h"
 #include "FileNames.h"
 #include "HdrMerge.h"
 #include "HdrMergeMath.h"
@@ -259,8 +260,9 @@ bool HdrMerge::alignFrame(const cv::Mat& reference, cv::Mat& frame) {
   return true;
 }
 
-QVariantMap HdrMerge::mergeSync(const QStringList& inputFiles,
+QVariantMap HdrMerge::mergeSync(const QStringList& ids,
                                 const Options& options) {
+  const QStringList inputFiles = photon::photo::filePaths(ids);  // virtual copies share a file
   QVariantMap result;
   if (inputFiles.size() < 2) {
     result["success"] = false;

@@ -1,4 +1,5 @@
 #include "../engine/RawDecode.h"
+#include "../engine/PhotoId.h"
 #include "PreviewManager.h"
 #include "EditStack.h"
 
@@ -54,7 +55,7 @@ bool PreviewManager::isPreviewValid(const QString& rawPath) const {
   QFileInfo cacheInfo(cachePath);
   if (!cacheInfo.exists()) return false;
 
-  QFileInfo rawInfo(rawPath);
+  QFileInfo rawInfo(photon::photo::filePath(rawPath));
   QFileInfo editsInfo(photon::editstack::sidecarPath(rawPath));
 
   // Valid if newer than RAW AND newer than sidecar
@@ -207,11 +208,12 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
   QRhi* rhi = skipGpu ? nullptr : m_rhi;
   QQuickWindow* win = skipGpu ? nullptr : m_window;
 
-  if (ImageDecoder::isBitmap(rawPath)) {
+  const QString file = photon::photo::filePath(rawPath);  // a virtual copy reads its file
+  if (ImageDecoder::isBitmap(file)) {
     LogManager::instance()->log(
         QString("[ PreviewManager ] - Decoding bitmap file: %1").arg(rawPath),
         PHOTON_DEBUG);
-    BitmapImage decoded = ImageDecoder::decode(rawPath, true);
+    BitmapImage decoded = ImageDecoder::decode(file, true);
     if (!decoded.pixels.empty()) {
       LogManager::instance()->log(
           QString("[ PreviewManager ] - Developing image: %1 (%2x%3)")
@@ -229,7 +231,7 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
     photon::raw::configureDevelopDecode(processor);
     processor.imgdata.params.half_size = 1;  // 1080p is enough, half_size is fast
 
-    if (processor.open_file(rawPath.toLocal8Bit().data()) == LIBRAW_SUCCESS) {
+    if (processor.open_file(file.toLocal8Bit().data()) == LIBRAW_SUCCESS) {
       LogManager::instance()->log(
           QString("[ PreviewManager ] - Unpacking RAW: %1").arg(rawPath));
       if (processor.unpack() == LIBRAW_SUCCESS) {

@@ -213,6 +213,9 @@ Rectangle {
         onFlipVerticalRequested: window.flipSelectionVertical()
         onCreatePanoramaRequested: Panorama.stitchAsync(AppState.selectedImages)
         onCreateHdrMergeRequested: hdrDialog.open()
+        canRemoveCopy: window.selectionHasVirtualCopy()
+        onCreateVirtualCopyRequested: window.createVirtualCopiesOfSelection()
+        onRemoveVirtualCopyRequested: AppState.removeVirtualCopies(AppState.selectedImages)
     }
 
     // Function to refresh the file list
@@ -252,8 +255,8 @@ Rectangle {
                 case 1:
                     if (a.modified < b.modified) return -dir;
                     if (a.modified > b.modified) return dir;
-                    return 0;
-                case 2: return dir * ((a.rating || 0) - (b.rating || 0));
+                    return a.name.localeCompare(b.name);  // virtual copies after their photo
+                case 2: return dir * ((a.rating || 0) - (b.rating || 0)) || a.name.localeCompare(b.name);
                 default: return 0;
             }
         });
@@ -291,7 +294,8 @@ Rectangle {
                 "name": file.name,
                 "size": file.size,
                 "modified": file.modified,
-                "rating": file.rating || 0
+                "rating": file.rating || 0,
+                "copyIndex": file.copyIndex || 0
             });
             
             // Pre-generate thumbnails
@@ -338,6 +342,32 @@ Rectangle {
 
         if (!settings || Object.keys(settings).length === 0) return
         copySettingsDialog.openForSettings(settings)
+    }
+
+    // Virtual copies of the selected photos; the new copies become the
+    // selection (and the open photo, in Develop, for a single one).
+    function createVirtualCopiesOfSelection() {
+        var sources = AppState.selectedImages.slice()
+        if (sources.length === 0 && AppState.currentImage)
+            sources = [AppState.currentImage]
+        var created = []
+        for (var i = 0; i < sources.length; i++) {
+            var id = AppState.createVirtualCopy(sources[i])
+            if (id) created.push(id)
+        }
+        if (created.length === 0) return
+        AppState.clearSelection()
+        for (var j = 0; j < created.length; j++)
+            AppState.toggleSelection(created[j])
+        if (AppState.currentView === AppState.ViewState.Develop && created.length === 1)
+            AppState.currentImage = created[0]
+    }
+
+    function selectionHasVirtualCopy() {
+        var selected = AppState.selectedImages
+        for (var i = 0; i < selected.length; i++)
+            if (AppState.isVirtualCopy(selected[i])) return true
+        return false
     }
 
     function pasteCopiedSettingsToSelection() {
@@ -2037,7 +2067,7 @@ Rectangle {
 
                                 Text {
                                     visible: !window.compactLayout
-                                    text: AppState.currentImage !== "" ? AppState.currentImage.split('/').pop() : "No file loaded"
+                                    text: AppState.currentImage !== "" ? AppState.photoName(AppState.currentImage) : "No file loaded"
                                     color: Theme.mutedFg
                                     font: Theme.fontSmall
                                     elide: Text.ElideMiddle

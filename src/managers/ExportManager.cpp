@@ -19,6 +19,7 @@
 #include "../engine/CameraLook.h"
 #include "../engine/EditVideo.h"
 #include "../engine/FileNames.h"
+#include "../engine/PhotoId.h"
 #include "../engine/VideoEncoder.h"
 #include "EditVideoSource.h"
 #include "../engine/ImageDeveloper.h"
@@ -126,13 +127,13 @@ void ExportManager::startVideoExport(const QString& path,
   const QString folder = localFolder(outputFolder);
   m_watcher.setFuture(QtConcurrent::run([this, path, folder, options]() {
     CrashReporter::setBreadcrumb(QString("video export %1").arg(path));
-    const QString name = QFileInfo(path).fileName();
+    const QString name = photon::photo::displayName(path);
     setCurrent(name, QStringLiteral("Rendering video"), 0.0f);
     if (!QDir().mkpath(folder)) {
       fail(QStringLiteral("Cannot create the folder %1").arg(folder));
     } else {
       const QString outPath = files::freePath(
-          folder, QFileInfo(path).completeBaseName(), QStringLiteral("mp4"));
+          folder, photon::photo::exportBaseName(path), QStringLiteral("mp4"));
       if (!exportVideo(path, outPath, options) && !m_abortExport)
         fail(QStringLiteral("The video of %1 could not be written").arg(name));
     }
@@ -156,7 +157,8 @@ void ExportManager::cancelExport() {
 
 bool loadDevelopSource(const QString& path, DevelopSource& out) {
   out = DevelopSource();
-  const QFileInfo fileInfo(path);
+  // `path` is a library id (edits, camera look); a virtual copy reads its file.
+  const QString file = photon::photo::filePath(path);
 
   // 1. Sidecar edits.
   QJsonObject state =
@@ -167,11 +169,11 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
   photon::cameralook::applyToSettings(path, state);
 
   // 2. Pixels: LibRaw for RAW, ImageDecoder for JPEG/TIFF.
-  if (ImageDecoder::isBitmap(path)) {
+  if (ImageDecoder::isBitmap(file)) {
     LogManager::instance()->log(
-        QString("[ ExportManager.cpp ] - Decoding bitmap file: %1").arg(path),
+        QString("[ ExportManager.cpp ] - Decoding bitmap file: %1").arg(file),
         PHOTON_DEBUG);
-    BitmapImage decoded = ImageDecoder::decode(path, true);
+    BitmapImage decoded = ImageDecoder::decode(file, true);
     if (decoded.pixels.empty()) return false;
     out.pixels = std::move(decoded.pixels);
     out.width = decoded.width;
@@ -182,7 +184,7 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
 
   LibRaw processor;
   photon::raw::configureDevelopDecode(processor);
-  if (processor.open_file(path.toLocal8Bit().data()) != LIBRAW_SUCCESS)
+  if (processor.open_file(file.toLocal8Bit().data()) != LIBRAW_SUCCESS)
     return false;
   // Transient EXIF fields for lens-profile matching during develop.
   state["exifMake"] =
@@ -236,8 +238,7 @@ void ExportManager::processExport(const QStringList& paths,
     if (m_abortExport) break;
 
     CrashReporter::setBreadcrumb(QString("export %1").arg(path));
-    const QFileInfo fileInfo(path);
-    const QString name = fileInfo.fileName();
+    const QString name = photon::photo::displayName(path);
 
     // Per-photo progress: decode, AI denoise (when it runs), develop, save.
     setCurrent(name, QStringLiteral("Decoding"), 0.0f);
@@ -295,7 +296,8 @@ void ExportManager::processExport(const QStringList& paths,
       // Never replace an earlier export, another photo's export (RAW+JPEG
       // pairs share a base name) or the source itself.
       const QString outPath = files::freePath(
-          outputFolder, fileInfo.completeBaseName(), suffix, path);
+          outputFolder, photon::photo::exportBaseName(path), suffix,
+          photon::photo::filePath(path));
       QImageWriter writer(outPath, format.toUtf8());
       if (suffix == "jpg" || suffix == "jpeg") writer.setQuality(quality);
       if (!writer.write(result)) {

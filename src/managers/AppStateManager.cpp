@@ -2,6 +2,7 @@
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
+#include "../engine/PhotoId.h"
 
 #include <vulkan/vulkan.h>
 
@@ -550,4 +551,74 @@ void AppStateManager::setScanIntervalSeconds(int seconds) {
     emit scanIntervalSecondsChanged();
     saveSettings();
   }
+}
+
+QString AppStateManager::createVirtualCopy(const QString& path) {
+  const QString file = photon::photo::filePath(path);
+  if (path.isEmpty() || !QFileInfo::exists(file)) return QString();
+
+  // Next free number: one past the highest copy (numbers are never reused
+  // while a higher copy exists).
+  const QFileInfo fi(file);
+  const QString editsDir = QFileInfo(photon::editstack::sidecarPath(file)).absolutePath();
+  int highest = 0;
+  for (const QString& name :
+       QDir(editsDir).entryList({fi.fileName() + QStringLiteral(".vc*.json")}, QDir::Files)) {
+    const QString id = fi.absoluteFilePath() + QLatin1Char('.') +
+                       name.mid(fi.fileName().size() + 1).chopped(5);
+    if (photon::photo::filePath(id) == fi.absoluteFilePath())
+      highest = std::max(highest, photon::photo::copyIndex(id));
+  }
+  const QString id = photon::photo::copyId(fi.absoluteFilePath(), highest + 1);
+
+  // The copy starts with the source's edits (its whole history), or none.
+  const photon::editstack::Loaded source = photon::editstack::load(path);
+  if (source.status == photon::editstack::LoadStatus::Unreadable ||
+      !photon::editstack::save(id, source.entries)) {
+    reportError(QStringLiteral("The virtual copy of %1 could not be created.")
+                    .arg(photon::photo::displayName(path)));
+    return QString();
+  }
+  LogManager::instance()->log(
+      QStringLiteral("[ AppStateManager.cpp ] - created virtual copy %1 from %2")
+          .arg(photon::photo::displayName(id), photon::photo::displayName(path)));
+  // Its edited thumbnail (otherwise only rendered once the copy is edited).
+  if (!source.entries.isEmpty())
+    if (auto* previews = PreviewManager::instance()) previews->refreshPreview(id);
+  emit editsUpdated();
+  return id;
+}
+
+void AppStateManager::removeVirtualCopies(const QStringList& paths) {
+  bool removed = false;
+  for (const QString& id : paths) {
+    if (photon::photo::copyIndex(id) <= 0) continue;
+    // Leave the copy first: the develop view must not write its edits back.
+    if (m_currentImage == id) setCurrentImage(photon::photo::filePath(id));
+    if (m_selectedImages.removeAll(id) > 0) emit selectedImagesChanged();
+
+    const QFileInfo idInfo(id);
+    QStringList files{photon::editstack::sidecarPath(id),
+                      idInfo.absolutePath() + QStringLiteral("/.PhotonData/ratings/") +
+                          idInfo.fileName() + QStringLiteral(".json")};
+    if (auto* previews = PreviewManager::instance()) files << previews->getCachePath(id);
+    for (const QString& f : files) {
+      if (QFile::exists(f) && !QFile::remove(f))
+        LogManager::instance()->log(
+            QStringLiteral("[ AppStateManager.cpp ] - cannot remove %1").arg(f), PHOTON_WARNING);
+    }
+    LogManager::instance()->log(
+        QStringLiteral("[ AppStateManager.cpp ] - removed virtual copy %1")
+            .arg(photon::photo::displayName(id)));
+    removed = true;
+  }
+  if (removed) emit editsUpdated();
+}
+
+QString AppStateManager::photoName(const QString& path) const {
+  return photon::photo::displayName(path);
+}
+
+bool AppStateManager::isVirtualCopy(const QString& path) const {
+  return photon::photo::copyIndex(path) > 0;
 }

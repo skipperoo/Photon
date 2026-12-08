@@ -674,3 +674,14 @@ Short entries for features that predate this document; details live in `TASKS.md
 - Timing (i7 CPU, 8 threads): ISNet 1.5–2 s, SAM encoder 0.6–1.3 s, each click 0.12–0.15 s.
 - UI: "Subject" and "Object" in "Add to mask" (only when the models are installed). The Object card has Add clicks / Done, an Exclude switch (or Alt+click), the click count and a busy / error line. Clicks show on the photo (filled = part of it, hollow red = not), and Ctrl+Z removes the last one.
 - Files: `src/engine/AiSegmenter.{h,cpp}`, `Mask.{h,cpp}`, `AiDenoiser.{h,cpp}` (`modelSearchDirs`, `gpuForOtherModels`), `RawEngine.{h,cpp}`, `ImageDeveloper.cpp`, `src/managers/ExportManager.cpp`, `PreviewManager.cpp`, `src/components/RawViewport.{h,cpp}`, `content/components/MasksPanel.qml`, `MaskHandles.qml`, `MaskOverlay.qml`, `content/views/AppContent.qml`, `cmake/AiMaskModels.cmake`, `cmake/Pnnx.cmake`, `cmake/aimask/`, `tests/auto/tst_AiSegmenter.cpp`.
+
+## Virtual copies (2026-12-08)
+
+- Purpose: edit one photo several ways without duplicating the file. "Create virtual copy" in the photo context menu (Library and Develop) adds a library entry that reads the same file with its own edits; "Remove virtual copy" deletes a copy.
+- Id: a library entry is identified by a path-like id. The original is the file's path; copy N (N ≥ 1) is the path plus `.vc<N>`, e.g. `/photos/DSC1234.ARW.vc2` (`src/engine/PhotoId.h`: `filePath`, `copyIndex`, `copyId`, `displayName`, `exportBaseName`, `filePaths`).
+- Storage: everything in `.PhotonData` named after the photo uses the id's file name, so each copy has its own edit sidecar (`edits/DSC1234.ARW.vc2.json`), rating, preview and thumbnail. The library lists copy N for every `edits/<file>.vc<N>.json`, right after its photo (`FileScanner`; sorts by date or rating fall back to the name).
+- File access: decoding, EXIF, size and date go through `filePath()`. Products of the file alone are keyed on the file and shared by the copies: AI denoise, camera look, AI mask rasters (`sourceKey`), spot fills (content keyed). HDR merge and panorama read each file once.
+- Create: the copy starts from the source entry's sidecar (its whole history) and takes the next number after the highest copy; its preview is rendered at once. In Develop, a single new copy becomes the open photo.
+- Remove: deletes the copy's sidecar, rating and preview (leaving it first if it is open). Originals cannot be removed.
+- Names: the library shows "DSC1234.ARW (copy 2)"; exports are named `DSC1234-copy2.<ext>` (videos too).
+- Files: `src/engine/PhotoId.h`, `src/managers/FileScanner.cpp`, `AppStateManager.{h,cpp}`, `ExportManager.cpp`, `PreviewManager.{h,cpp}`, `ThumbnailProvider.cpp`, `src/engine/RawEngine.cpp`, `AiDenoiser.cpp`, `CameraLook.cpp`, `AiSegmenter.cpp`, `HdrMerge.cpp`, `Panorama.cpp`, `content/components/PhotoContextMenu.qml`, `content/views/AppContent.qml`, `LibraryView.qml`, `tests/auto/tst_Mask.cpp` (`photoIds`).

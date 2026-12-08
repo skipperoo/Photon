@@ -528,6 +528,101 @@ Rectangle {
             enabled: rawViewport ? rawViewport.pickingWhiteBalance : false
             onActivated: rawViewport.pickingWhiteBalance = false
         }
+        // Brush masks
+        Shortcut {
+            sequence: "K"; context: Qt.WindowShortcut
+            enabled: AppState.currentView === AppState.ViewState.Develop
+            onActivated: developLayout.masksActive ? developLayout.activeSidebar = 1 : developLayout.openMasks()
+        }
+        Shortcut {
+            sequence: "Escape"; context: Qt.WindowShortcut; enabled: developLayout.masksActive
+            onActivated: developLayout.activeSidebar = 1
+        }
+        Shortcut {
+            sequence: "O"; context: Qt.WindowShortcut; enabled: developLayout.masksActive
+            onActivated: developLayout.maskBrush.overlay = !developLayout.maskBrush.overlay
+        }
+        Shortcut {
+            sequence: "]"; context: Qt.WindowShortcut; enabled: developLayout.masksActive
+            onActivated: developLayout.maskBrush.size = Math.min(100, developLayout.maskBrush.size + 5)
+        }
+        Shortcut {
+            sequence: "["; context: Qt.WindowShortcut; enabled: developLayout.masksActive
+            onActivated: developLayout.maskBrush.size = Math.max(1, developLayout.maskBrush.size - 5)
+        }
+        Shortcut {
+            sequences: ["Shift+]", "}"]; context: Qt.WindowShortcut; enabled: developLayout.masksActive
+            onActivated: developLayout.maskBrush.feather = Math.min(100, developLayout.maskBrush.feather + 10)
+        }
+        Shortcut {
+            sequences: ["Shift+[", "{"]; context: Qt.WindowShortcut; enabled: developLayout.masksActive
+            onActivated: developLayout.maskBrush.feather = Math.max(0, developLayout.maskBrush.feather - 10)
+        }
+        Shortcut {
+            sequences: [StandardKey.Delete, "Backspace"]; context: Qt.WindowShortcut
+            enabled: developLayout.masksActive && rawViewport.selectedMask >= 0
+            onActivated: {
+                const item = window.Window.activeFocusItem
+                if (item && item.cursorPosition !== undefined) return  // typing a name
+                rawViewport.deleteMask(rawViewport.selectedMask)
+            }
+        }
+
+        // Undo / redo. In brush mode Ctrl+Z removes the selected mask's strokes,
+        // newest first (then the global history once it has none).
+        Shortcut {
+            sequence: StandardKey.Undo; context: Qt.WindowShortcut
+            enabled: AppState.currentView === AppState.ViewState.Develop
+            onActivated: {
+                const item = window.Window.activeFocusItem
+                if (item && item.cursorPosition !== undefined) { item.undo(); return }
+                if (developLayout.masksActive && rawViewport.removeLastMaskStroke(rawViewport.selectedMask)) return
+                rawViewport.undo()
+            }
+        }
+        Shortcut {
+            sequence: StandardKey.Redo; context: Qt.WindowShortcut
+            enabled: AppState.currentView === AppState.ViewState.Develop
+            onActivated: {
+                const item = window.Window.activeFocusItem
+                if (item && item.cursorPosition !== undefined) { item.redo(); return }
+                rawViewport.redo()
+            }
+        }
+
+        // Spot removal
+        Shortcut {
+            sequence: "H"; context: Qt.WindowShortcut
+            enabled: AppState.currentView === AppState.ViewState.Develop
+            onActivated: developLayout.retouchActive ? developLayout.activeSidebar = 1 : developLayout.openRetouch()
+        }
+        Shortcut {
+            sequence: "Escape"; context: Qt.WindowShortcut; enabled: developLayout.retouchActive
+            onActivated: rawViewport.selectedSpot >= 0 ? rawViewport.selectedSpot = -1 : developLayout.activeSidebar = 1
+        }
+        Shortcut {
+            sequence: "V"; context: Qt.WindowShortcut; enabled: developLayout.retouchActive
+            onActivated: developLayout.spotTool.visualize = !developLayout.spotTool.visualize
+        }
+        Shortcut {
+            sequence: "/"; context: Qt.WindowShortcut
+            enabled: developLayout.retouchActive && rawViewport.selectedSpot >= 0
+            onActivated: rawViewport.nextSpotSource(rawViewport.selectedSpot)
+        }
+        Shortcut {
+            sequence: "]"; context: Qt.WindowShortcut; enabled: developLayout.retouchActive
+            onActivated: developLayout.spotTool.size = Math.min(100, developLayout.spotTool.size + 5)
+        }
+        Shortcut {
+            sequence: "["; context: Qt.WindowShortcut; enabled: developLayout.retouchActive
+            onActivated: developLayout.spotTool.size = Math.max(1, developLayout.spotTool.size - 5)
+        }
+        Shortcut {
+            sequences: [StandardKey.Delete, "Backspace"]; context: Qt.WindowShortcut
+            enabled: developLayout.retouchActive && rawViewport.selectedSpot >= 0
+            onActivated: rawViewport.removeSpot(rawViewport.selectedSpot)
+        }
+
         Shortcut {
             sequence: "Return"; context: Qt.WindowShortcut; enabled: developLayout.activeSidebar === 2
             onActivated: {
@@ -608,8 +703,57 @@ Rectangle {
                 id: developLayout
                 spacing: 0
                 
-                property int activeSidebar: 1 // 0: Metadata, 1: Edit, 2: Crop, 3: Lens, 4: Presets, 5: Export
+                property int activeSidebar: 1 // 0: Metadata, 1: Edit, 2: Crop, 3: Lens, 4: Presets, 5: Export, 6: History, 7: Masks, 8: Spot removal
                 property bool adjustingCropZoom: false
+
+                // Brush masks: the brush (shared by the panel and the overlay)
+                // and when the selected mask's overlay tints the photo.
+                readonly property bool masksActive: activeSidebar === 7
+                property QtObject maskBrush: QtObject {
+                    property real size: 30
+                    property real feather: 50
+                    property real flow: 100
+                    property bool erase: false
+                    property bool overlay: false
+                    property int pickComponent: -1  // range part waiting for a click
+                    property int objectComponent: -1  // Object part taking clicks
+                    property bool objectExclude: false  // clicks mark what is not the object
+                }
+                readonly property bool maskOverlayVisible: masksActive && (rawViewport.maskPainting || maskBrush.overlay)
+                // Spot removal: the tool shared by the Retouch panel and the overlay.
+                readonly property bool retouchActive: activeSidebar === 8
+                property QtObject spotTool: QtObject {
+                    property real size: 25
+                    property real feather: 50
+                    property real opacity: 100
+                    property string mode: "heal"
+                    property bool visualize: false
+                }
+                // Denoise waits while spots are edited (each edit re-bakes)
+                // and runs once on leaving the tool.
+                onRetouchActiveChanged: {
+                    rawViewport.setDenoiseDeferred(retouchActive)
+                    if (!retouchActive) {
+                        rawViewport.selectedSpot = -1
+                        interactionDenoiseTimer.restart()
+                    }
+                }
+                onMasksActiveChanged: rawViewport.setMaskOverlay(masksActive)
+
+                function openMasks() {
+                    if (activeSidebar === 2) {
+                        cropPanel.discardCrop()
+                        rawViewport.exitCropMode()
+                    }
+                    activeSidebar = 7
+                }
+                function openRetouch() {
+                    if (activeSidebar === 2) {
+                        cropPanel.discardCrop()
+                        rawViewport.exitCropMode()
+                    }
+                    activeSidebar = 8
+                }
 
                 function fitCropViewport() {
                     if (activeSidebar !== 2 || !cropOverlay.active) return;
@@ -715,6 +859,12 @@ Rectangle {
                             smooth: false
                         }
 
+                        // Brush masks: the local delta field for the shaders, the
+                        // whole frame (level 0) and the visible part at screen
+                        // resolution (level 1). Texture providers only (no size).
+                        MaskTexture { id: maskBaseTexture; viewport: rawViewport; level: 0 }
+                        MaskTexture { id: maskDetailTexture; viewport: rawViewport; level: 1 }
+
                         // Clipped transform container for visual rotation/flip
                         Item {
                             id: shaderClip
@@ -737,6 +887,25 @@ Rectangle {
                                 property vector3d wbGain: rawViewport.whiteBalanceGains
                                 property vector4d imageRect: Qt.vector4d(rawViewport.imageRect.x, rawViewport.imageRect.y, rawViewport.imageRect.width, rawViewport.imageRect.height)
                                 property size viewportSize: Qt.size(rawViewport.width, rawViewport.height)
+                                // Brush masks (MaskTexture): local slider deltas per pixel.
+                                property variant maskBase: maskBaseTexture
+                                property variant maskDetail: maskDetailTexture
+                                property real maskActive: maskBaseTexture.active ? 1.0 : 0.0
+                                property real maskDetailActive: maskDetailTexture.active ? 1.0 : 0.0
+                                property real maskPlanes: maskBaseTexture.planes
+                                property real maskDetailPlanes: maskDetailTexture.planes
+                                property size maskGridSize: maskBaseTexture.gridSize
+                                property size maskDetailGridSize: maskDetailTexture.gridSize
+                                property vector4d maskBaseRoi: maskBaseTexture.roi
+                                property vector4d maskDetailRoi: maskDetailTexture.roi
+                                property vector4d maskSlotsA: maskBaseTexture.slotsA
+                                property vector4d maskSlotsB: maskBaseTexture.slotsB
+                                property vector4d maskDetailSlotsA: maskDetailTexture.slotsA
+                                property vector4d maskDetailSlotsB: maskDetailTexture.slotsB
+                                property vector4d maskSlotsC: maskBaseTexture.slotsC
+                                property vector4d maskSlotsD: maskBaseTexture.slotsD
+                                property vector4d maskDetailSlotsC: maskDetailTexture.slotsC
+                                property vector4d maskDetailSlotsD: maskDetailTexture.slotsD
                                 fragmentShader: "qrc:/Main/shaders/Photon001Log.frag.qsb"
                             }
 
@@ -911,6 +1080,25 @@ Rectangle {
                                 property size viewportSize: Qt.size(rawViewport.width, rawViewport.height)
                                 property size maskSize: Qt.size(toneMaskImage.width / 3, toneMaskImage.height)
                                 property vector4d maskRoi: Qt.vector4d(rawViewport.toneMaskRoi.x, rawViewport.toneMaskRoi.y, rawViewport.toneMaskRoi.width, rawViewport.toneMaskRoi.height)
+                                // Brush masks (MaskTexture): local slider deltas per pixel.
+                                property variant maskBase: maskBaseTexture
+                                property variant maskDetail: maskDetailTexture
+                                property real maskActive: maskBaseTexture.active ? 1.0 : 0.0
+                                property real maskDetailActive: maskDetailTexture.active ? 1.0 : 0.0
+                                property real maskPlanes: maskBaseTexture.planes
+                                property real maskDetailPlanes: maskDetailTexture.planes
+                                property size maskGridSize: maskBaseTexture.gridSize
+                                property size maskDetailGridSize: maskDetailTexture.gridSize
+                                property vector4d maskBaseRoi: maskBaseTexture.roi
+                                property vector4d maskDetailRoi: maskDetailTexture.roi
+                                property vector4d maskSlotsA: maskBaseTexture.slotsA
+                                property vector4d maskSlotsB: maskBaseTexture.slotsB
+                                property vector4d maskDetailSlotsA: maskDetailTexture.slotsA
+                                property vector4d maskDetailSlotsB: maskDetailTexture.slotsB
+                                property vector4d maskSlotsC: maskBaseTexture.slotsC
+                                property vector4d maskSlotsD: maskBaseTexture.slotsD
+                                property vector4d maskDetailSlotsC: maskDetailTexture.slotsC
+                                property vector4d maskDetailSlotsD: maskDetailTexture.slotsD
                                 fragmentShader: "qrc:/Main/shaders/Photon001Delta.frag.qsb"
                             }
 
@@ -1079,6 +1267,28 @@ Rectangle {
                             property real cgBalance: rawViewport.cgBalance
                             property real cgBlending: rawViewport.cgBlending
                             
+                            // Brush masks (MaskTexture): local slider deltas per pixel.
+                            property variant maskBase: maskBaseTexture
+                            property variant maskDetail: maskDetailTexture
+                            property real maskActive: maskBaseTexture.active ? 1.0 : 0.0
+                            property real maskDetailActive: maskDetailTexture.active ? 1.0 : 0.0
+                            property real maskPlanes: maskBaseTexture.planes
+                            property real maskDetailPlanes: maskDetailTexture.planes
+                            property size maskGridSize: maskBaseTexture.gridSize
+                            property size maskDetailGridSize: maskDetailTexture.gridSize
+                            property vector4d maskBaseRoi: maskBaseTexture.roi
+                            property vector4d maskDetailRoi: maskDetailTexture.roi
+                            property vector4d maskSlotsA: maskBaseTexture.slotsA
+                            property vector4d maskSlotsB: maskBaseTexture.slotsB
+                            property vector4d maskDetailSlotsA: maskDetailTexture.slotsA
+                            property vector4d maskDetailSlotsB: maskDetailTexture.slotsB
+                            property vector4d maskSlotsC: maskBaseTexture.slotsC
+                            property vector4d maskSlotsD: maskBaseTexture.slotsD
+                            property vector4d maskDetailSlotsC: maskDetailTexture.slotsC
+                            property vector4d maskDetailSlotsD: maskDetailTexture.slotsD
+                            property real maskOverlay: developLayout.maskOverlayVisible ? 1.0 : 0.0
+                            property color maskOverlayColor: Theme.maskOverlay
+                            property real visualizeSpots: developLayout.retouchActive && developLayout.spotTool.visualize ? 1.0 : 0.0
                             fragmentShader: "qrc:/Main/shaders/RawViewport.frag.qsb"
                             }
                         } // shaderClip
@@ -1345,6 +1555,29 @@ Rectangle {
                                     }
                                 }
                             }
+                        }
+
+                        // Brush masks: painting and the brush cursor (Masks tab).
+                        MaskOverlay {
+                            anchors.fill: rawViewport
+                            viewport: rawViewport
+                            brush: developLayout.maskBrush
+                            active: developLayout.masksActive && !window.showOriginal && window.compareMode === 0
+                            spaceHeld: KeyTracker.spacePressed
+                            altHeld: window.altKeyPressed
+                        }
+                        SpotOverlay {
+                            anchors.fill: rawViewport
+                            viewport: rawViewport
+                            tool: developLayout.spotTool
+                            active: developLayout.retouchActive && !window.showOriginal && window.compareMode === 0
+                            spaceHeld: KeyTracker.spacePressed
+                        }
+                        MaskHandles {
+                            anchors.fill: rawViewport
+                            viewport: rawViewport
+                            brush: developLayout.maskBrush
+                            active: developLayout.masksActive && !window.showOriginal && window.compareMode === 0
                         }
 
                         Image {
@@ -1907,6 +2140,20 @@ Rectangle {
                                     viewport: rawViewport
                                     viewTopPadding: 10
                                 }
+
+                                // 7: Masks
+                                MasksPanel {
+                                    viewport: rawViewport
+                                    viewTopPadding: 10
+                                    brush: developLayout.maskBrush
+                                }
+
+                                // 8: Spot removal
+                                RetouchPanel {
+                                    viewport: rawViewport
+                                    viewTopPadding: 10
+                                    tool: developLayout.spotTool
+                                }
                             }
 
                             // The section switcher: a 48 px rail (wide) or a row of
@@ -1953,6 +2200,8 @@ Rectangle {
                                         { icon: "info", index: 0, tooltip: "Metadata" },
                                         { icon: "gear", index: 1, tooltip: "Edit" },
                                         { icon: "crop", index: 2, tooltip: "Crop" },
+                                        { icon: "brush", index: 7, tooltip: "Masks (K)" },
+                                        { icon: "bandage", index: 8, tooltip: "Spot removal (H)" },
                                         { icon: "telescope", index: 3, tooltip: "Lens" },
                                         { icon: "bookmark", index: 4, tooltip: "Presets" },
                                         { icon: "download", index: 5, tooltip: "Export" },

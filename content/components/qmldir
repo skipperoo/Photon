@@ -17,3 +17,8 @@ PhotonScrollBar 1.0 PhotonScrollBar.qml
 CropPanel 1.0 CropPanel.qml
 CropOverlay 1.0 CropOverlay.qml
 EditVideoDialog 1.0 EditVideoDialog.qml
+MasksPanel 1.0 MasksPanel.qml
+MaskOverlay 1.0 MaskOverlay.qml
+MaskHandles 1.0 MaskHandles.qml
+RetouchPanel 1.0 RetouchPanel.qml
+SpotOverlay 1.0 SpotOverlay.qml

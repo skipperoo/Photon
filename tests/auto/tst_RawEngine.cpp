@@ -20,6 +20,7 @@
 #include "Denoiser.h"
 #include "EditVideo.h"
 #include "EditVideoController.h"
+#include "EditVideoSource.h"
 #include "ThumbnailProvider.h"
 #include "VideoEncoder.h"
 #ifdef PHOTON_HAS_VIDEO_EXPORT
@@ -136,6 +137,11 @@ class TestRawEngine : public QObject {
   void testTextureImageMatchesQtConversion();
   void testExportReportsFailures();
   void testThumbnailShowsEdit();
+  void testBrushMaskPersistAndExport();
+  void testBrushMaskOnRaw();
+  void testEditStackInternStrokes();
+  void testSpotSourceStored();
+  void testEditVideoLocalSteps();
 };
 
 namespace {
@@ -4044,7 +4050,7 @@ void TestRawEngine::testEditVideoGroups() {
   keys << "cameraLook" << "cameraLookAgx" << "wbGainR" << "wbGainG" << "wbGainB" << "exifMake"
        << "exifModel" << "exifLens" << "exifFocal" << "exifAperture"
        << "baseExposure" << "sceneWhite" << "denoiseMode" << "denoiseSecondPass"
-       << "outputBits" << "outputColorSpace";
+       << "outputBits" << "outputColorSpace" << "masks" << "spots";
   for (const QString& key : keys) {
     const bool grouped = ev::groupOfKey(key) >= 0;
     const bool baseline = ev::baselineKeys().contains(key);
@@ -4523,6 +4529,217 @@ void TestRawEngine::testThumbnailShowsEdit() {
   QCOMPARE(changed.count(), 1);
   QCOMPARE(changed.first().first().toString(), edited);
   QVERIFY(isBlue(provider.getThumbnail(edited)));
+}
+
+// A brush mask painted through the engine is stored in the sidecar's stroke
+// pool, comes back on reload, and the export applies its local exposure
+// only where it was painted.
+void TestRawEngine::testBrushMaskPersistAndExport() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("mask.tif");
+  const int width = 64, height = 32;
+  std::vector<uint16_t> rgb(size_t(width) * height * 3, 12000);
+  QVERIFY(BitmapTestUtils::writeTiff16File(path, width, height, rgb));
+
+  {
+    RawEngine engine;
+    QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+    engine.setSource(path);
+    QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 30000);
+    // A vertical stroke in the left quarter (frame coordinates).
+    QVERIFY(engine.beginMaskStroke(QPointF(0.15, 0.1), 0.12f, 0.2f, 1.0f, false));
+    engine.addMaskStrokePoint(QPointF(0.15, 0.5));
+    engine.addMaskStrokePoint(QPointF(0.15, 0.9));
+    engine.endMaskStroke();
+    QCOMPARE(engine.masks().size(), 1);
+    engine.setMaskAdjust(0, QStringLiteral("exposure"), 2.0);
+    engine.commitMaskAdjust(0, QStringLiteral("exposure"));
+  }
+
+  {
+    RawEngine engine;
+    QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+    engine.setSource(path);
+    QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 30000);
+    const QVariantList masks = engine.masks();
+    QCOMPARE(masks.size(), 1);
+    const QJsonObject mask = engine.masksState().at(0).toObject();
+    QCOMPARE(mask["adjust"].toObject()["exposure"].toDouble(), 2.0);
+    QCOMPARE(mask["strokes"].toArray().size(), 1);
+  }
+
+  photon::ExportManager exportManager;
+  QSignalSpy finishedSpy(&exportManager, &photon::ExportManager::exportFinished);
+  exportManager.startExport({path}, dir.filePath("out"), "PNG", 100);
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
+  const QImage exported(dir.filePath("out/mask.png"));
+  QVERIFY(!exported.isNull());
+  const int painted = qGray(exported.pixel(int(width * 0.15), height / 2));
+  const int untouched = qGray(exported.pixel(int(width * 0.8), height / 2));
+  QVERIFY2(painted > untouched + 25,
+           qPrintable(QStringLiteral("painted %1, untouched %2").arg(painted).arg(untouched)));
+}
+
+// On a real RAW (async preview, then the full decode) the mask frame is set
+// once the photo is loaded, so a stroke starts and the renderer's whole-frame
+// field carries the mask's channels.
+void TestRawEngine::testBrushMaskOnRaw() {
+  const QString sample = QCoreApplication::applicationDirPath() +
+                         QStringLiteral("/../../testphoton/_DSC7864.ARW");
+  if (!QFileInfo::exists(sample)) QSKIP("no sample RAW available");
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("raw.ARW");
+  QVERIFY(QFile::copy(sample, path));
+
+  RawEngine engine;
+  QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+  engine.setSource(path);
+  QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 60000);
+  QVERIFY(!engine.getProcessedImage().isNull());  // the first paint develops it
+  QTRY_VERIFY_WITH_TIMEOUT(!engine.maskRenderer()->frame().frameSize.isEmpty(), 10000);
+  QVERIFY(engine.maskRadiusInFrame(0.1) > 0.0);
+
+  QVERIFY(engine.beginMaskStroke(QPointF(0.3, 0.3), 0.1f, 0.5f, 1.0f, false));
+  engine.addMaskStrokePoint(QPointF(0.6, 0.6));
+  engine.endMaskStroke();
+  QCOMPARE(engine.masks().size(), 1);
+  QSignalSpy fieldSpy(engine.maskRenderer(), &MaskRenderer::fieldChanged);
+  engine.setMaskAdjust(0, QStringLiteral("exposure"), -2.0);
+  auto exposureSlot = [&engine]() {
+    QMutexLocker lock(&engine.maskRenderer()->mutex());
+    const MaskRenderer::Snapshot s = engine.maskRenderer()->snapshot(0, 0);
+    return s.field ? s.field->slot(photon::mask::Exposure) : -1;
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(exposureSlot() >= 0, 10000);
+}
+
+// Pasted settings carry masks with inline strokes: saving moves them into
+// the sidecar's pool (no id collides), and currentSettings resolves them back.
+void TestRawEngine::testEditStackInternStrokes() {
+  using namespace photon::editstack;
+  QJsonObject stroke{{"r", 0.05}, {"pts", QJsonArray{0.1, 0.2, 0.3, 0.4}}};
+  QJsonObject mask{{"id", "m1"}, {"name", "Mask 1"},
+                   {"strokes", QJsonArray{"s1", stroke}}};
+  QJsonObject state{{"exposure", 0.0}, {"masks", QJsonArray{mask}}};
+  QJsonObject marker{{"__index", 0},
+                     {"__strokes", QJsonObject{{"s1", stroke}}}};
+  QJsonArray arr{state, marker};
+  internStrokes(arr);
+  const QJsonArray ids =
+      arr[0].toObject()["masks"].toArray()[0].toObject()["strokes"].toArray();
+  QCOMPARE(ids.size(), 2);
+  QVERIFY(ids[0].isString() && ids[1].isString());
+  QVERIFY(ids[0].toString() != ids[1].toString());
+  QCOMPARE(strokePool(arr).size(), 2);
+  const QJsonArray resolved = currentSettings(arr)["masks"].toArray()[0]
+                                  .toObject()["strokes"].toArray();
+  QCOMPARE(resolved.size(), 2);
+  QVERIFY(resolved[1].isObject());
+  // No marker yet: one is added.
+  QJsonArray bare{state};
+  internStrokes(bare);
+  QCOMPARE(bare.size(), 2);
+  QCOMPARE(currentIndex(bare), 0);
+}
+
+// A spot on a RAW: the bake searches its source, stores it in the current
+// history state and the sidecar, and the baked frame changes under it.
+void TestRawEngine::testSpotSourceStored() {
+  const QString sample = QCoreApplication::applicationDirPath() +
+                         QStringLiteral("/../../testphoton/_DSC7864.ARW");
+  if (!QFileInfo::exists(sample)) QSKIP("no sample RAW available");
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("raw.ARW");
+  QVERIFY(QFile::copy(sample, path));
+
+  RawEngine engine;
+  QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+  engine.setSource(path);
+  QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 60000);
+  QVERIFY(!engine.isDefault() || engine.spots().isEmpty());
+
+  QCOMPARE(engine.addSpot(QVariantList{0.5, 0.5}, 0.02, QStringLiteral("heal")), 0);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      engine.spots().value(0).toMap().value(QStringLiteral("dx")).isValid(), 60000);
+  QTRY_VERIFY_WITH_TIMEOUT(engine.geometryBaked(), 60000);
+  const QVariantMap spot = engine.spots().value(0).toMap();
+  QVERIFY(std::hypot(spot["dx"].toDouble(), spot["dy"].toDouble()) > 0.02);
+  // The current state (what export and copy read) has the source too.
+  const QJsonArray saved =
+      QJsonObject::fromVariantMap(engine.currentSettings())["spots"].toArray();
+  QCOMPARE(saved.size(), 1);
+  QVERIFY(saved[0].toObject().contains("dx"));
+
+  // Reopened: the sidecar keeps it.
+  RawEngine reopened;
+  QSignalSpy reloadedSpy(&reopened, &RawEngine::imageLoaded);
+  reopened.setSource(path);
+  QTRY_VERIFY_WITH_TIMEOUT(reloadedSpy.count() > 0, 60000);
+  QCOMPARE(reopened.spots().size(), 1);
+  QCOMPARE(reopened.spots()[0].toMap()["dx"].toDouble(), spot["dx"].toDouble());
+
+  engine.removeSpot(0);
+  QVERIFY(engine.spots().isEmpty());
+  engine.undo();
+  QCOMPARE(engine.spots().size(), 1);
+}
+
+// The edit video shows masks and spots as their own steps: the source lists
+// both groups, and the spot step changes the frame only around the spot.
+void TestRawEngine::testEditVideoLocalSteps() {
+  namespace ev = photon::editvideo;
+  const QString sample = QCoreApplication::applicationDirPath() +
+                         QStringLiteral("/../../testphoton/_DSC7864.ARW");
+  if (!QFileInfo::exists(sample)) QSKIP("no sample RAW available");
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("raw.ARW");
+  QVERIFY(QFile::copy(sample, path));
+  {
+    RawEngine engine;
+    QSignalSpy loadedSpy(&engine, &RawEngine::imageLoaded);
+    engine.setSource(path);
+    QTRY_VERIFY_WITH_TIMEOUT(loadedSpy.count() > 0, 60000);
+    QVERIFY(!engine.getProcessedImage().isNull());
+    QTRY_VERIFY_WITH_TIMEOUT(!engine.maskRenderer()->frame().frameSize.isEmpty(), 10000);
+    QVERIFY(engine.beginMaskStroke(QPointF(0.2, 0.2), 0.08f, 0.5f, 1.0f, false));
+    engine.endMaskStroke();
+    engine.setMaskAdjust(0, QStringLiteral("exposure"), -2.0);
+    engine.commitMaskAdjust(0, QStringLiteral("exposure"));
+    engine.addSpot(QVariantList{0.6, 0.57}, 0.03, QStringLiteral("clone"));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        engine.spots().value(0).toMap().value(QStringLiteral("dx")).isValid(), 60000);
+  }
+  photon::EditVideoSource source;
+  QVERIFY(source.load(path, 800));
+  const int masks = ev::groupOfKey(QStringLiteral("masks"));
+  const int spots = ev::groupOfKey(QStringLiteral("spots"));
+  const std::vector<int> groups = source.editedGroups();
+  QVERIFY(std::find(groups.begin(), groups.end(), masks) != groups.end());
+  QVERIFY(std::find(groups.begin(), groups.end(), spots) != groups.end());
+  const QImage before = source.render(0);
+  const QImage withSpot = source.render(ev::groupBit(spots));
+  const QImage withMask = source.render(ev::groupBit(masks));
+  QVERIFY(!before.isNull());
+  QCOMPARE(withSpot.size(), before.size());
+  auto diff = [&](const QImage& a, double u, double v) {
+    const QPoint p(int(u * a.width()), int(v * a.height()));
+    const QRgb x = a.pixel(p), y = before.pixel(p);
+    return std::abs(qGray(x) - qGray(y));
+  };
+  // The cloned spot changes its centre; far from it the frame is the same.
+  int changed = 0;
+  for (double du = -0.01; du <= 0.01; du += 0.005)
+    for (double dv = -0.01; dv <= 0.01; dv += 0.005) changed += diff(withSpot, 0.6 + du, 0.57 + dv) > 2;
+  QVERIFY2(changed > 0, "the spot step left the spot unchanged");
+  QVERIFY(diff(withSpot, 0.1, 0.9) <= 1);
+  // The mask step darkens the painted corner only.
+  QVERIFY(qGray(withMask.pixel(int(0.2 * before.width()), int(0.2 * before.height()))) <
+          qGray(before.pixel(int(0.2 * before.width()), int(0.2 * before.height()))));
+  QVERIFY(diff(withMask, 0.9, 0.9) <= 1);
 }
 
 QTEST_MAIN(TestRawEngine)

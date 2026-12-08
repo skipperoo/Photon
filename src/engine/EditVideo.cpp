@@ -59,6 +59,9 @@ const std::vector<EditGroup>& editGroups() {
         QStringLiteral("structure"), QStringLiteral("centre")},
        {}},
       {QStringLiteral("Calibration"), {}, {QStringLiteral("calib")}},
+      // Local work, after the global panel (indices above stay stable).
+      {QStringLiteral("Masks"), {QStringLiteral("masks")}, {}},
+      {QStringLiteral("Spot Removal"), {QStringLiteral("spots")}, {}},
   };
   return groups;
 }

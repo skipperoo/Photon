@@ -94,3 +94,6 @@ opencode.json
 # Local build/run artifacts
 compile_commands.json
 *.out
+
+# Website and manual (moving to its own repo)
+website/

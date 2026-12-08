@@ -8,6 +8,8 @@ layout(binding = 2) uniform sampler2D toneLUT;
 layout(binding = 3) uniform sampler2D photon001Delta;
 layout(binding = 4) uniform sampler2D colorBlurFine;
 layout(binding = 5) uniform sampler2D colorBlurCoarse;
+layout(binding = 6) uniform sampler2D maskBase;
+layout(binding = 7) uniform sampler2D maskDetail;
 
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
@@ -115,7 +117,71 @@ layout(std140, binding = 0) uniform buf {
     float lensVigK0;
     float lensVigK1;
     float lensVigK2;
+    // Brush masks (MaskTexture levels 0 = whole frame, 1 = detail)
+    float maskActive;
+    float maskDetailActive;
+    float maskPlanes;
+    float maskDetailPlanes;
+    vec2 maskGridSize;      // cells of one plane
+    vec2 maskDetailGridSize;
+    vec4 maskBaseRoi;
+    vec4 maskDetailRoi;
+    vec4 maskSlotsA;        // texture slot of mask channels 0-3 (-1: none)
+    vec4 maskSlotsB;        // channels 4-7
+    vec4 maskSlotsC;        // channels 8-11
+    vec4 maskSlotsD;        // channels 12-15
+    vec4 maskDetailSlotsA;
+    vec4 maskDetailSlotsB;
+    vec4 maskDetailSlotsC;
+    vec4 maskDetailSlotsD;
+    float maskOverlay;      // show the overlay channel
+    vec4 maskOverlayColor;
+    float visualizeSpots;   // Retouch: the high-pass view that shows dust
 } ubuf;
+
+// Brush masks: local slider deltas (photon::mask::Field, MaskTexture). Each
+// level is an RGBA16F atlas of `planes` side by side covering `roi` (frame
+// coordinates); a channel's slot is its index in the stored channels.
+float mask_plane(sampler2D tex, vec4 roi, float planes, vec2 grid, vec2 uv, float slot) {
+    vec2 size = vec2(max(grid.x, 1.0) * max(planes, 1.0), max(grid.y, 1.0));
+    float w = max(grid.x, 1.0);
+    vec2 g = (uv - roi.xy) / max(roi.zw, vec2(1e-6));
+    float plane = floor(slot / 4.0);
+    float x = clamp(g.x * w, 0.5, w - 0.5) + plane * w;
+    float y = clamp(g.y * size.y, 0.5, size.y - 0.5);
+    vec4 t = texture(tex, vec2(x, y) / size);
+    float c = slot - plane * 4.0;
+    return c < 0.5 ? t.x : (c < 1.5 ? t.y : (c < 2.5 ? t.z : t.w));
+}
+
+float mask_slot(vec4 a, vec4 b, vec4 c, vec4 d, int channel) {
+    if (channel < 4) return a[channel];
+    if (channel < 8) return b[channel - 4];
+    if (channel < 12) return c[channel - 8];
+    return d[channel - 12];
+}
+
+// The local delta of `channel` (photon::mask::Channel: 0 Exposure,
+// 1 Contrast, 2 Saturation, 3-5 white-balance log gains, 6 Highlights,
+// 7 Shadows, 8 Whites, 9 Blacks, 10 Clarity, 11 Dehaze, 12 Sharpness,
+// 13 Overlay) at frame
+// coordinates uv: the detail level where it covers uv, else the whole frame.
+float mask_value(vec2 uv, int channel) {
+    if (ubuf.maskActive < 0.5) return 0.0;
+    if (ubuf.maskDetailActive > 0.5) {
+        vec4 r = ubuf.maskDetailRoi;
+        if (uv.x >= r.x && uv.y >= r.y && uv.x <= r.x + r.z && uv.y <= r.y + r.w) {
+            float s = mask_slot(ubuf.maskDetailSlotsA, ubuf.maskDetailSlotsB, ubuf.maskDetailSlotsC, ubuf.maskDetailSlotsD, channel);
+            return s < 0.0 ? 0.0 : mask_plane(maskDetail, r, ubuf.maskDetailPlanes, ubuf.maskDetailGridSize, uv, s);
+        }
+    }
+    float s = mask_slot(ubuf.maskSlotsA, ubuf.maskSlotsB, ubuf.maskSlotsC, ubuf.maskSlotsD, channel);
+    return s < 0.0 ? 0.0 : mask_plane(maskBase, ubuf.maskBaseRoi, ubuf.maskPlanes, ubuf.maskGridSize, uv, s);
+}
+
+vec3 mask_wb_gain(vec2 uv) {
+    return exp(vec3(mask_value(uv, 3), mask_value(uv, 4), mask_value(uv, 5)));
+}
 
 // Working space: linear Rec.2020 (photon::colorspace, ColorSpace.h).
 const vec3 LUMA_COEFF = vec3(0.2627002, 0.6779981, 0.0593017);
@@ -854,10 +920,29 @@ void main()
     // Only Sharpening uses the mask (like ImageDeveloper's needSharpenMask):
     // skip its ~50 texture reads when Sharpening is 0, unless Alt shows it.
     float finalMask = 1.0;
-    if (ubuf.sharpness != 0.0 || ubuf.showSharpenMask > 0.5) {
+    // Brush masks add their local Sharpness and Dehaze per pixel.
+    float sharpnessAmount = clamp(ubuf.sharpness + mask_value(imgCoord, 12), -100.0, 100.0);
+    float dehazeAmount = clamp(ubuf.dehaze + mask_value(imgCoord, 11), -100.0, 100.0);
+    if (sharpnessAmount != 0.0 || ubuf.showSharpenMask > 0.5) {
         float edgeMask = compute_edge_mask(source, canvasUV, texelSize, ubuf.sharpenMask, ubuf.maskFeather);
         float focusGate = compute_focus_gate(source, canvasUV, texelSize, ubuf.focusDetect);
         finalMask = edgeMask * focusGate;
+    }
+
+    // Visualize spots (display only): log luminance minus its local mean,
+    // on mid grey. Dust and small blemishes stand out as dots.
+    if (ubuf.visualizeSpots > 0.5) {
+        float l = log2(get_luma(max(color, 0.0)) + 1e-4);
+        float mean = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            float a = float(i) * 0.785398;
+            vec2 d = vec2(cos(a), sin(a)) * texelSize;
+            mean += log2(get_luma(srgb_to_linear(texture(source, canvasUV + d * 3.0).rgb)) + 1e-4);
+            mean += log2(get_luma(srgb_to_linear(texture(source, canvasUV + d * 7.0).rgb)) + 1e-4);
+        }
+        float v = clamp(0.5 + 1.5 * (l - mean / 16.0), 0.0, 1.0);
+        fragColor = vec4(vec3(v), 1.0) * ubuf.qt_Opacity;
+        return;
     }
 
     // Alt+drag mask preview: show combined mask as grayscale and return early
@@ -867,7 +952,7 @@ void main()
     }
 
     vec3 preSharp = color;
-    color = apply_local_contrast(color, blurred, ubuf.sharpness / 100.0, 0);
+    color = apply_local_contrast(color, blurred, sharpnessAmount / 100.0, 0);
     // Blend sharpened vs original using combined mask
     color = mix(preSharp, color, finalMask);
     
@@ -875,18 +960,20 @@ void main()
     color = apply_local_contrast(color, blurred, ubuf.structure / 100.0, 1);
 
     // Apply Dehaze
-    color = apply_dehaze(color, ubuf.dehaze / 100.0);
+    color = apply_dehaze(color, dehazeAmount / 100.0);
 
     // Apply Centre Effects
     color = apply_centre_effects(color, ubuf.centre, imgCoord);
 
     // 1. White Balance
-    color = apply_white_balance(color, ubuf.temperature / 100.0, ubuf.tint / 100.0) * ubuf.wbGain;
+    color = apply_white_balance(color, ubuf.temperature / 100.0, ubuf.tint / 100.0) *
+            ubuf.wbGain * mask_wb_gain(imgCoord);
 
     // 2. Exposure (mirrors photon::tone::exposureGain / exposureLuma): the
     //    positive side boosts within the headroom to white, so highlights roll
     //    off smoothly and the slider is continuous and monotone through 0.
-    float exposureAmount = ubuf.exposure;
+    //    Brush masks add their local delta per pixel.
+    float exposureAmount = ubuf.exposure + mask_value(imgCoord, 0);
     float exposure = exp2(exposureAmount > 0.0 ? exposureAmount * 0.85 : exposureAmount);
 
     color *= exposure;
@@ -921,10 +1008,11 @@ void main()
     // 3. Contrast (mirrors photon::tone::contrastLuma): S-curve in stops
     //    around mid-grey, monotone for every slider value.
     color = max(vec3(0.0), color);
-    if (abs(ubuf.contrast - 1.0) > 0.001) {
+    float contrastAmount = ubuf.contrast + mask_value(imgCoord, 1);
+    if (abs(contrastAmount - 1.0) > 0.001) {
         float lumaC = get_luma(color);
         if (lumaC > 1e-6) {
-            float c = clamp((ubuf.contrast - 1.0) * 2.0, -1.0, 1.0);
+            float c = clamp((contrastAmount - 1.0) * 2.0, -1.0, 1.0);
             float s = log2(lumaC / 0.18);
             float u = s / 2.5;
             float target = lumaC * exp2(c * 0.45 * s * exp(-0.5 * u * u));
@@ -990,11 +1078,12 @@ void main()
     }
 
     // 6. Saturation & Vibrance (Global) — perceptual chroma scaling in OKLab
-    if (!isBW && (abs(ubuf.saturation) > 0.001 || abs(ubuf.vibrance) > 0.001)) {
+    float saturationAmount = ubuf.saturation + mask_value(imgCoord, 2);
+    if (!isBW && (abs(saturationAmount) > 0.001 || abs(ubuf.vibrance) > 0.001)) {
         vec3 lab = linear_rgb_to_oklab(max(color, 0.0));
         float hueOk = atan(lab.z, lab.y);
         float chroma = length(lab.yz);
-        chroma *= max(1.0 + (ubuf.saturation / 100.0), 0.0);
+        chroma *= max(1.0 + (saturationAmount / 100.0), 0.0);
         float satNorm = clamp(chroma / 0.32, 0.0, 1.0);
         chroma *= max(1.0 + (ubuf.vibrance / 100.0) * (1.0 - satNorm), 0.0);
         lab.y = chroma * cos(hueOk);
@@ -1081,6 +1170,13 @@ void main()
         } else {
             final_rgb = mix(final_rgb, vec3(1.0), (ubuf.vignetteAmount / 100.0) * vignette_mask);
         }
+    }
+
+    // Brush mask overlay (display only, never exported): the selected
+    // mask's coverage tinted over the photo.
+    if (ubuf.maskOverlay > 0.5) {
+        float cover = clamp(mask_value(imgCoord, 13), 0.0, 1.0);
+        final_rgb = mix(final_rgb, ubuf.maskOverlayColor.rgb, cover * ubuf.maskOverlayColor.a);
     }
 
     float dither_amount = 1.0 / 255.0;

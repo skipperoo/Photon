@@ -19,6 +19,11 @@ QtObject {
     readonly property color accent:     AppState.accentColor
     readonly property color highlight:  isDark ? "#3f3f46" : "#f4f4f5"
     readonly property color destructive: "#DB2F01"
+    // Brush mask overlay on the photo (alpha = strength at full coverage)
+    readonly property color maskOverlay: Qt.rgba(1.0, 0.23, 0.19, 0.45)
+    // Brush cursor on the photo: the ring and a dark halo so it shows on any photo
+    readonly property color brushCursor: "#ffffff"
+    readonly property color brushCursorHalo: Qt.rgba(0, 0, 0, 0.5)
     readonly property color ratingStar: "#eab308"  // ratings, favorite presets
     readonly property color ring:       isDark ? "#d4d4d8" : "#a1a1aa"
     readonly property color card:       isDark ? "#09090b" : "#ffffff"

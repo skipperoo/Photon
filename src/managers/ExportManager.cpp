@@ -22,6 +22,7 @@
 #include "../engine/VideoEncoder.h"
 #include "EditVideoSource.h"
 #include "../engine/ImageDeveloper.h"
+#include "../engine/Spot.h"
 #include "../engine/WhiteBalance.h"
 #include "../engine/ImageDecoder.h"
 #include "../engine/RawEngine.h"
@@ -159,7 +160,7 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
 
   // 1. Sidecar edits.
   QJsonObject state =
-      photon::editstack::currentState(photon::editstack::load(path).entries);
+      photon::editstack::renderState(photon::editstack::load(path).entries);
 
   // 1b. Camera look: the fitted tone curve, so renders match the preview when
   //     the photo's look amount is set.
@@ -248,6 +249,8 @@ void ExportManager::processExport(const QStringList& paths,
       continue;
     }
     source.settings["denoiseSecondPass"] = true;
+    source.settings["fillCacheDir"] = photon::spot::fillCacheDir(path);
+    source.settings["sourcePath"] = path;  // AI mask rasters
     source.settings["outputBits"] = tiff && bitDepth == 16 ? 16 : 8;
     source.settings["outputColorSpace"] = colorSpace;
 

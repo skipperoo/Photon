@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutexLocker>
@@ -38,6 +39,7 @@
 #include "Denoiser.h"
 #include "SceneWhite.h"
 #include "ToneMask.h"
+#include "AiSegmenter.h"
 #include "ColorSpace.h"
 #include "RawDecode.h"
 #include "ToneMath.h"
@@ -524,6 +526,59 @@ RawEngine::RawEngine(QObject* parent)
   m_toneCurveBlue = defaultPts;
   rebuildToneLut();
 
+  // Masks follow the displayed frame (a bake, crop mode, another photo).
+  connect(this, &RawEngine::imageLoaded, this, &RawEngine::updateMaskFrame);
+  connect(&m_guideWatcher,
+          &QFutureWatcher<std::shared_ptr<const photon::mask::Guide>>::finished,
+          this, [this]() {
+            if (m_guidePending) {  // the frame changed meanwhile
+              m_guidePending = false;
+              m_guideStale = true;
+              ensureMaskGuide();
+              return;
+            }
+            m_maskGuide = m_guideWatcher.result();
+            m_maskRenderer.setGuide(m_maskGuide);
+            requestHistogramUpdate();
+          });
+  connect(this, &RawEngine::geometryBakedChanged, this,
+          &RawEngine::updateMaskFrame);
+  // AI masks: a new image (load, bake) settles their source key (lens,
+  // spots) and may bring their input: re-resolve (cached rasters attach,
+  // missing ones start a job).
+  connect(this, &RawEngine::imageLoaded, this, [this]() {
+    if (photon::ai::segment::hasAiComponents(m_masks)) masksEdited();
+  });
+  connect(&m_aiMaskWatcher, &QFutureWatcher<QString>::finished, this, [this]() {
+    m_aiMaskBusy = false;
+    m_aiMaskError = m_aiMaskWatcher.result();
+    // Components still without a raster failed: not retried for this photo.
+    QStringList missing;
+    const QJsonArray masks = resolvedMasks();
+    photon::ai::segment::resolveMasks(masks, aiSourceKey(),
+                                      photon::ai::segment::cacheDir(m_source),
+                                      QImage(), &missing);
+    const QByteArray key = aiSourceKey();
+    for (const QString& at : missing) {
+      const QStringList ij = at.split(QLatin1Char('/'));
+      const QJsonObject c = masks.at(ij.value(0).toInt()).toObject()
+                                .value(QStringLiteral("components")).toArray()
+                                .at(ij.value(1).toInt()).toObject();
+      m_aiMaskFailed.insert(photon::ai::segment::rasterKey(photon::mask::componentFromJson(c), key));
+    }
+    if (!m_aiMaskError.isEmpty())
+      LogManager::instance()->log(
+          QStringLiteral("[ RawEngine.cpp ] - AI mask failed: ") + m_aiMaskError, PHOTON_WARNING);
+    emit aiMaskStateChanged();
+    masksEdited();
+    // The library preview develops from the rasters now cached.
+    if (m_aiMaskError.isEmpty()) m_previewRefreshTimer.start();
+    if (m_aiMaskPending) {
+      m_aiMaskPending = false;
+      ensureAiMasks();
+    }
+  });
+
   // Initialize histogram bins
   for (int i = 0; i < 256; ++i) {
     m_histRed.append(0.0f);
@@ -715,6 +770,10 @@ RawEngine::RawEngine(QObject* parent)
             if (res.success) {
               m_isLoaded = true;
               m_hasDenoisedResult = false;
+              if (!res.spotSources.empty()) storeSpotSources(res.spotSources);
+              // The latest bake: its pixels are the current source key's.
+              m_aiMaskInput = res.aiInput;
+              m_aiMaskInputKey = m_aiMaskInput.isNull() ? QByteArray() : aiSourceKey();
               if (m_geometryWidth > 0 && m_geometryHeight > 0) {
                 m_geometryBaked = true;
               } else {
@@ -780,6 +839,7 @@ RawEngine::~RawEngine() {
   m_denoiseWatcher.disconnect();
 
   m_aiWatcher.disconnect();
+  m_aiMaskWatcher.disconnect();
   m_aiBlendTimer.stop();
   m_aiBlendWatcher.disconnect();
   m_aiBlendWatcher.waitForFinished();
@@ -792,6 +852,7 @@ RawEngine::~RawEngine() {
   m_loadWatcher.waitForFinished();
   m_denoiseWatcher.waitForFinished();
   m_aiWatcher.waitForFinished();
+  m_aiMaskWatcher.waitForFinished();  // a model run finishes (seconds at most)
   m_histogramFuture.waitForFinished();
 
   releaseGpuResources();
@@ -1740,6 +1801,7 @@ void RawEngine::updateToneMask() {
 void RawEngine::startAsyncDenoise(bool final, float zoom,
                                   const QRectF& visibleRoi) {
   if (!m_isLoaded || !m_denoiseEnabled || m_denoiseAmount <= 0.0f) return;
+  if (m_denoiseDeferred) return;
   // A margin around the visible part: lens correction and the blur and
   // sharpen taps sample a little outside it (without one the edges of the
   // view read empty pixels).
@@ -2824,9 +2886,21 @@ void RawEngine::requestHistogramUpdate() {
   // reads every pixel, so a new one is computed in the worker below (not
   // here, on the UI thread) and kept for the next requests.
   std::shared_ptr<const photon::tone::ToneMask> histToneMask;
+  // Brush masks: the histogram source is the unbaked source, the frame the
+  // strokes are stored in.
+  std::vector<photon::mask::Mask> masks;
+  // shortcut: the histogram reads the source without spot removal (spots are
+  // small; their effect on the distribution is negligible), upgrade by reading
+  // the baked buffer if large Fill spots make it visibly differ.
+  if (!m_masks.isEmpty()) masks = photon::mask::parseMasks(resolvedMasks());
+  bool maskTone = false;
+  for (int c : photon::mask::activeChannels(masks))
+    maskTone = maskTone || (c >= photon::mask::Highlights &&
+                            c <= photon::mask::Clarity);
   const bool needToneMask = high != 0.0f || shad != 0.0f || whites != 0.0f ||
                             blacks != 0.0f ||
-                            clarity != 0.0f;  // (Clarity uses it too)
+                            clarity != 0.0f ||  // (Clarity uses it too)
+                            maskTone;
   const std::array<float, 3> maskWb = {
       (1.0f + temp * 0.2f) * (1.0f + tint * 0.25f) * wbGainR,
       (1.0f + temp * 0.05f) * (1.0f - tint * 0.25f) * wbGainG,
@@ -2845,8 +2919,7 @@ void RawEngine::requestHistogramUpdate() {
   std::vector<float> bw_mix = {m_bwMixRed,    m_bwMixOrange, m_bwMixYellow,
                                m_bwMixGreen,  m_bwMixAqua,   m_bwMixBlue,
                                m_bwMixPurple, m_bwMixMagenta};
-
-  m_histogramFuture = QtConcurrent::run([this, src, imageWidth, imageHeight,
+  m_histogramFuture = QtConcurrent::run([this, src, imageWidth, imageHeight, masks,
                                          totalPixels, step, histFineCache,
                                          histCoarseCache, exp, con, high, shad,
                                          whites, sceneWhite, blacks, clarity,
@@ -2865,6 +2938,26 @@ void RawEngine::requestHistogramUpdate() {
       toneMask = std::make_shared<photon::tone::ToneMask>(
           photon::tone::computeToneMask(src, imageWidth, imageHeight, 3,
                                         maskWb.data()));
+    }
+
+    // Local deltas at the histogram's resolution (bilinear per sample).
+    photon::mask::Field maskField;
+    if (!photon::mask::activeChannels(masks).empty()) {
+      const photon::mask::FrameMap map = photon::mask::frameMap(
+          QSize(imageWidth, imageHeight), QJsonObject(), false);
+      const double scale =
+          std::min(1.0, 512.0 / std::max(imageWidth, imageHeight));
+      const photon::mask::Grid grid{
+          QRectF(0, 0, 1, 1), std::max(1, int(std::lround(imageWidth * scale))),
+          std::max(1, int(std::lround(imageHeight * scale)))};
+      // shortcut: the histogram's guide is its own source at 1024 px (the
+      // preview's is 3072); edge-aware and range edges differ slightly in
+      // the histogram only. Upgrade: share the preview guide when unbaked.
+      photon::mask::Guide guide;
+      if (photon::mask::needsGuide(masks))
+        guide = photon::mask::makeGuide(src, imageWidth, imageHeight, 3, 1024);
+      maskField = photon::mask::composite(masks, map, grid, -1, nullptr,
+                                          guide.isEmpty() ? nullptr : &guide);
     }
 
     std::vector<uint32_t> r_bins(256, 0);
@@ -2899,18 +2992,35 @@ void RawEngine::requestHistogramUpdate() {
                               (*histCoarseCache)[base + 1],
                               (*histCoarseCache)[base + 2]};
 
+      // Local adjustments (brush masks) at this pixel.
+      float local[photon::mask::kChannelCount] = {};
+      if (!maskField.isEmpty())
+        maskField.sample((float(i % imageWidth) + 0.5f) / float(imageWidth),
+                         (float(i / imageWidth) + 0.5f) / float(imageHeight),
+                         local);
+      const float pxExp = exp + local[photon::mask::Exposure];
+      const float pxExpMult =
+          local[photon::mask::Exposure] != 0.0f
+              ? std::pow(2.0f, pxExp > 0.0f ? pxExp * 0.85f : pxExp)
+              : exp_mult;
+      const float pxRWb = r_wb * std::exp(local[photon::mask::WbR]);
+      const float pxGWb = g_wb * std::exp(local[photon::mask::WbG]);
+      const float pxBWb = b_wb * std::exp(local[photon::mask::WbB]);
+      const float pxCon = con + local[photon::mask::Contrast];
+
       // 1. WB & Exposure
-      r *= r_wb * exp_mult;
-      g *= g_wb * exp_mult;
-      b *= b_wb * exp_mult;
+      r *= pxRWb * pxExpMult;
+      g *= pxGWb * pxExpMult;
+      b *= pxBWb * pxExpMult;
 
       Vec3fHist color{r, g, b};
 
-      if (exp > 0.0f) {
+      if (pxExp > 0.0f) {
         const float l_tone = photon::colorspace::luma(
             std::max(0.0f, color.r), std::max(0.0f, color.g),
             std::max(0.0f, color.b));
-        const float target = photon::tone::exposureLuma(l_tone / exp_mult, exp);
+        const float target =
+            photon::tone::exposureLuma(l_tone / pxExpMult, pxExp);
         if (target < l_tone) {
           apply_luma_target_hist(color.r, color.g, color.b, l_tone, target);
           const float s = photon::tone::exposureDesaturation(l_tone, target);
@@ -2920,22 +3030,28 @@ void RawEngine::requestHistogramUpdate() {
         }
       }
 
-      Vec3fHist blurredFineTone{blurredFine.r * r_wb * exp_mult,
-                                blurredFine.g * g_wb * exp_mult,
-                                blurredFine.b * b_wb * exp_mult};
-      Vec3fHist blurredCoarseTone{blurredCoarse.r * r_wb * exp_mult,
-                                  blurredCoarse.g * g_wb * exp_mult,
-                                  blurredCoarse.b * b_wb * exp_mult};
+      Vec3fHist blurredFineTone{blurredFine.r * pxRWb * pxExpMult,
+                                blurredFine.g * pxGWb * pxExpMult,
+                                blurredFine.b * pxBWb * pxExpMult};
+      Vec3fHist blurredCoarseTone{blurredCoarse.r * pxRWb * pxExpMult,
+                                  blurredCoarse.g * pxGWb * pxExpMult,
+                                  blurredCoarse.b * pxBWb * pxExpMult};
       photon::tone::ToneMaskSample maskSample;
       if (toneMask) {
         maskSample = toneMask->sample(
             (float(i % imageWidth) + 0.5f) / float(imageWidth),
             (float(i / imageWidth) + 0.5f) / float(imageHeight));
       }
+      auto mixed = [&](float global, photon::mask::Channel c) {
+        return std::clamp(global + local[c], -100.0f, 100.0f) / 100.0f;
+      };
       color = apply_photon001_tone_ranges_hist(
-          color, blurredFineTone, blurredCoarseTone, high / 100.0f,
-          shad / 100.0f, whites / 100.0f, blacks / 100.0f, clarity / 100.0f,
-          statsDetail, toneBandScale, maskSample, exp, hlCenter);
+          color, blurredFineTone, blurredCoarseTone,
+          mixed(high, photon::mask::Highlights),
+          mixed(shad, photon::mask::Shadows), mixed(whites, photon::mask::Whites),
+          mixed(blacks, photon::mask::Blacks),
+          mixed(clarity, photon::mask::Clarity),
+          statsDetail, toneBandScale, maskSample, pxExp, hlCenter);
       r = color.r;
       g = color.g;
       b = color.b;
@@ -2947,9 +3063,9 @@ void RawEngine::requestHistogramUpdate() {
       r = std::max(0.0f, r);
       g = std::max(0.0f, g);
       b = std::max(0.0f, b);
-      if (std::abs(con - 1.0f) > 0.001f) {
+      if (std::abs(pxCon - 1.0f) > 0.001f) {
         const float lumaC = photon::colorspace::luma(r, g, b);
-        const float target = photon::tone::contrastLuma(lumaC, con);
+        const float target = photon::tone::contrastLuma(lumaC, pxCon);
         apply_luma_target_hist(r, g, b, lumaC, target);
       }
 
@@ -3659,6 +3775,8 @@ QImage RawEngine::getProcessedImage(QImage::Format format, bool* busy,
     // finished loading came before it existed (it is built on first paint,
     // possibly on the render thread).
     QMetaObject::invokeMethod(this, &RawEngine::requestHistogramUpdate, Qt::QueuedConnection);
+    // The brush masks' frame is this image's size (same reason).
+    QMetaObject::invokeMethod(this, &RawEngine::updateMaskFrame, Qt::QueuedConnection);
   }
 
   const int width = m_processedImage->width;
@@ -3869,6 +3987,11 @@ static QJsonObject stateToJson(const RawEngine* e) {
   obj["orientationSteps"] = e->orientationSteps();
   obj["flipHorizontal"] = e->flipHorizontal();
   obj["flipVertical"] = e->flipVertical();
+
+  // Brush masks, strokes by id (only when there are masks, so states of
+  // photos without masks stay as they were).
+  if (!e->masksState().isEmpty()) obj["masks"] = e->masksState();
+  if (!e->spotsState().isEmpty()) obj["spots"] = e->spotsState();
 
   return obj;
 }
@@ -4115,6 +4238,9 @@ static void applyJsonToState(RawEngine* e, const QJsonObject& obj) {
     e->setFlipHorizontal(obj["flipHorizontal"].toBool());
   if (obj.contains("flipVertical"))
     e->setFlipVertical(obj["flipVertical"].toBool());
+
+  if (obj.contains("masks")) e->setMasksFromJson(obj["masks"].toArray());
+  if (obj.contains("spots")) e->setSpotsFromJson(obj["spots"].toArray());
 }
 
 static void resetToDefaults(RawEngine* e) {
@@ -4243,16 +4369,38 @@ static void resetToDefaults(RawEngine* e) {
   e->setOrientationSteps(0);
   e->setFlipHorizontal(false);
   e->setFlipVertical(false);
+
+  e->setMasksFromJson(QJsonArray());
+  e->setSpotsFromJson(QJsonArray());
 }
 
 QVariantMap RawEngine::currentSettings() const {
-  return stateToJson(this).toVariantMap();
+  // Masks carry their strokes inline (another photo has its own pool); the
+  // copy dialog leaves them unselected by default.
+  QJsonObject state = stateToJson(this);
+  if (!m_masks.isEmpty()) state[QStringLiteral("masks")] = resolvedMasks();
+  return state.toVariantMap();
 }
 
 void RawEngine::loadEdits() {
   if (m_source.isEmpty()) return;
 
   m_editStack.clear();
+  m_strokePool.clear();
+  m_nextStrokeId = 1;
+  {
+    // Another photo: its spot guide comes with its first bake.
+    QMutexLocker g(&m_spotGuideMutex);
+    m_spotGuide.reset();
+    m_spotGuideSize = QSize();
+  }
+  m_aiMaskInput = QImage();
+  m_aiMaskInputKey.clear();
+  m_aiMaskFailed.clear();
+  if (!m_aiMaskError.isEmpty()) {
+    m_aiMaskError.clear();
+    emit aiMaskStateChanged();
+  }
 
   const photon::editstack::Loaded sidecar = photon::editstack::load(m_source);
   if (sidecar.status == photon::editstack::LoadStatus::Unreadable) {
@@ -4264,6 +4412,16 @@ void RawEngine::loadEdits() {
   }
   // Missing, damaged (moved aside by load()) or empty: start from defaults.
   const QJsonArray& arr = sidecar.entries;
+  {
+    const QJsonObject pool = photon::editstack::strokePool(arr);
+    for (auto it = pool.begin(); it != pool.end(); ++it) {
+      if (!it.value().isObject()) continue;
+      m_strokePool.insert(it.key(), it.value().toObject());
+      bool ok = false;
+      const int n = it.key().mid(1).toInt(&ok);
+      if (ok) m_nextStrokeId = std::max(m_nextStrokeId, n + 1);
+    }
+  }
   if (arr.isEmpty()) {
     resetToDefaults(this);
     m_editIndex = -1;
@@ -4754,8 +4912,12 @@ void RawEngine::applyHistoryIndex(int index) {
   if (index < 0 || index >= int(m_editStack.size()) || index == m_editIndex)
     return;
   m_editIndex = index;
-  applyJsonToState(
-      this, QJsonObject::fromVariantMap(m_editStack[m_editIndex].toMap()));
+  const QJsonObject state =
+      QJsonObject::fromVariantMap(m_editStack[m_editIndex].toMap());
+  applyJsonToState(this, state);
+  // History states are complete: no "masks" means no masks.
+  if (!state.contains(QStringLiteral("masks"))) setMasksFromJson(QJsonArray());
+  if (!state.contains(QStringLiteral("spots"))) setSpotsFromJson(QJsonArray());
   emit canUndoChanged();
   emit canRedoChanged();
   emit historyChanged();
@@ -4826,6 +4988,19 @@ void RawEngine::persistEditStack() {
   QJsonObject marker;
   marker["__index"] = m_editIndex;
   if (legacyRating >= 0) marker["rating"] = legacyRating;
+  // The strokes some state still refers to (the rest are dropped).
+  QJsonObject pool;
+  for (const QJsonValue& state : std::as_const(arr)) {
+    const QJsonArray masks = state.toObject().value(QStringLiteral("masks")).toArray();
+    for (const QJsonValue& mask : masks) {
+      for (const QJsonValue& id :
+           mask.toObject().value(QStringLiteral("strokes")).toArray()) {
+        const auto it = m_strokePool.constFind(id.toString());
+        if (it != m_strokePool.cend()) pool.insert(it.key(), it.value());
+      }
+    }
+  }
+  if (!pool.isEmpty()) marker["__strokes"] = pool;
   arr.append(marker);
 
   photon::editstack::save(m_source, arr);
@@ -4958,6 +5133,8 @@ void RawEngine::resetToOriginal() {
 }
 
 bool RawEngine::isDefault() const {
+  if (!m_masks.isEmpty()) return false;
+  if (!m_spots.isEmpty()) return false;
   if (!qFuzzyIsNull(m_exposure)) return false;
   if (!qFuzzyCompare(m_contrast, 1.0f)) return false;
   if (!qFuzzyIsNull(m_highlights)) return false;
@@ -5222,17 +5399,20 @@ void RawEngine::reloadWithGeometry(bool showLoading) {
   QRectF crop = m_cropRect;
   // Lens correction is baked first (export order: lens, then geometry).
   const bool lensActive = lensCorrectionActive();
-  const bool hasGeom = hasNonDefaultGeometry() || lensActive;
+  const bool hasGeom = needsBake();
   const photon::lensfun::Profile lensProfile = m_lensProfileResolved;
   const float lensDist = m_lensProfileDistortion;
   const float lensCa = m_lensProfileCA;
   const float lensVig = m_lensProfileVignetting;
   m_bakedLensKey = lensBakeKey();
+  const QJsonArray spotsJson = m_spots;
+  const QString lensKey = m_bakedLensKey;
   QFuture<LoadResult> future = QtConcurrent::run([this, path, loadId,
                                                   orientSteps, flipH, flipV,
                                                   straighten, crop, hasGeom,
                                                   lensActive, lensProfile,
-                                                  lensDist, lensCa, lensVig]() {
+                                                  lensDist, lensCa, lensVig,
+                                                  spotsJson, lensKey]() {
     QMutexLocker locker(&m_processorMutex);
     if (loadId != m_currentLoadId) return LoadResult{false, loadId};
 
@@ -5321,6 +5501,49 @@ void RawEngine::reloadWithGeometry(bool showLoading) {
       if (loadId != m_currentLoadId) return LoadResult{false, loadId};
     }
 
+    // Spot removal on the lens-corrected source (the export does the same).
+    std::vector<std::pair<QString, QPointF>> spotSources;
+    if (!spotsJson.isEmpty()) {
+      std::vector<photon::spot::Spot> spots = photon::spot::parseSpots(spotsJson);
+      const bool guideStale = [&] {
+        QMutexLocker g(&m_spotGuideMutex);
+        return !m_spotGuide || m_spotGuideSize != srcImg.size();
+      }();
+      photon::mask::Guide guide;
+      for (int i : photon::spot::resolveSources(srcImg, spots,
+                                                guideStale ? &guide : nullptr))
+        spotSources.emplace_back(spots[size_t(i)].id, spots[size_t(i)].offset);
+      if (guideStale && !guide.isEmpty()) {
+        QMutexLocker g(&m_spotGuideMutex);
+        m_spotGuide = std::make_shared<const photon::mask::Guide>(std::move(guide));
+        m_spotGuideSize = srcImg.size();
+      }
+      // Fill patches by the pixels they read (fillKey): in memory, then in
+      // the folder's .PhotonData (the export reads the same files).
+      const QString fillDir = photon::spot::fillCacheDir(path);
+      std::vector<std::shared_ptr<const photon::spot::FillPatch>> keep;
+      auto fill = [&](const photon::spot::Spot& spot) -> const photon::spot::FillPatch* {
+        const QByteArray key = photon::spot::fillKey(srcImg, spot);
+        auto it = m_fillCache.constFind(key);
+        if (it == m_fillCache.cend())
+          it = m_fillCache.insert(key, std::make_shared<const photon::spot::FillPatch>(
+                                           photon::spot::synthesizeCached(srcImg, spot, fillDir, key)));
+        keep.push_back(it.value());
+        return it.value().get();
+      };
+      photon::spot::apply(srcImg, spots, fill);
+      while (m_fillCache.size() > 64) m_fillCache.erase(m_fillCache.begin());
+      if (loadId != m_currentLoadId) return LoadResult{false, loadId};
+    }
+
+    // The AI masks read this source (lens-corrected, spots healed).
+    QImage aiInput;
+    if (lensActive || !spotsJson.isEmpty())
+      aiInput = photon::ai::segment::prepareInput(
+          reinterpret_cast<const quint16*>(srcImg.constBits()), srcImg.width(),
+          srcImg.height(), 4);
+
+    m_bakeSourceSize = srcImg.size();
     GeometryBakeInfo bakeInfo;
     QImage transformed = applyGeometryTransforms(srcImg, orientSteps, flipH,
                                                  flipV, straighten, crop,
@@ -5343,7 +5566,7 @@ void RawEngine::reloadWithGeometry(bool showLoading) {
     m_geometryWidth = tw;
     m_geometryHeight = th;
 
-    return LoadResult{true, loadId};
+    return LoadResult{true, loadId, std::move(spotSources), std::move(aiInput)};
   });
 
   m_geometryLoadWatcher.setFuture(future);
@@ -5457,4 +5680,893 @@ void RawEngine::unbakeGeometry() {
   emit sourcePixelsChanged();
   emit imageLoaded();
   if (m_denoiseEnabled && m_denoiseAmount > 0.0f) startAsyncDenoise();
+}
+
+// --- Brush masks -------------------------------------------------------------
+
+namespace {
+
+QString maskAdjustLabel(const QString& key) {
+  if (key.isEmpty()) return QStringLiteral("Adjust");
+  return key.left(1).toUpper() + key.mid(1);  // "highlights" -> "Highlights"
+}
+
+bool isMaskAdjustKey(const QString& key) {
+  for (const auto& [k, field] : photon::mask::Adjust::keys())
+    if (key == k) return true;
+  return false;
+}
+
+}  // namespace
+
+QString RawEngine::nextStrokeId() {
+  QString id;
+  do {
+    id = QStringLiteral("s%1").arg(m_nextStrokeId++);
+  } while (m_strokePool.contains(id));
+  return id;
+}
+
+QJsonObject RawEngine::newMaskObject() const {
+  // The first free "Mask N" name and "mN" id.
+  QSet<QString> names, ids;
+  for (const QJsonValue& v : m_masks) {
+    names.insert(v.toObject().value(QStringLiteral("name")).toString());
+    ids.insert(v.toObject().value(QStringLiteral("id")).toString());
+  }
+  int number = int(m_masks.size()) + 1;
+  while (names.contains(QStringLiteral("Mask %1").arg(number))) ++number;
+  int idNumber = 1;
+  while (ids.contains(QStringLiteral("m%1").arg(idNumber))) ++idNumber;
+  QJsonObject mask;
+  mask[QStringLiteral("id")] = QStringLiteral("m%1").arg(idNumber);
+  mask[QStringLiteral("name")] = QStringLiteral("Mask %1").arg(number);
+  mask[QStringLiteral("visible")] = true;
+  mask[QStringLiteral("invert")] = false;
+  mask[QStringLiteral("strokes")] = QJsonArray();
+  mask[QStringLiteral("adjust")] = photon::mask::adjustToJson({});
+  return mask;
+}
+
+QString RawEngine::maskStepLabel(int index, const QString& what) const {
+  const QString name =
+      m_masks.at(index).toObject().value(QStringLiteral("name")).toString();
+  return name + QStringLiteral(": ") + what;
+}
+
+void RawEngine::setMasksFromJson(const QJsonArray& masks) {
+  if (m_strokeMask >= 0) {
+    m_strokeMask = -1;
+    m_maskRenderer.endStroke();
+  }
+  // Inline strokes (a pasted or preset state) go into the pool.
+  QJsonArray out;
+  for (const QJsonValue& v : masks) {
+    QJsonObject mask = v.toObject();
+    QJsonArray ids;
+    for (const QJsonValue& s : mask.value(QStringLiteral("strokes")).toArray()) {
+      if (s.isObject()) {
+        const QString id = nextStrokeId();
+        m_strokePool.insert(id, s.toObject());
+        ids.append(id);
+      } else if (m_strokePool.contains(s.toString())) {
+        ids.append(s);
+      }
+    }
+    mask[QStringLiteral("strokes")] = ids;
+    out.append(mask);
+  }
+  if (out == m_masks) return;
+  m_masks = out;
+  if (m_selectedMask >= int(m_masks.size()))
+    m_selectedMask = int(m_masks.size()) - 1;
+  if (m_selectedMask < 0 && !m_masks.isEmpty()) m_selectedMask = 0;
+  emit selectedMaskChanged();
+  masksEdited();
+}
+
+QJsonArray RawEngine::resolvedMasks() const {
+  QJsonObject pool;
+  for (auto it = m_strokePool.cbegin(); it != m_strokePool.cend(); ++it)
+    pool.insert(it.key(), it.value());
+  QJsonObject state;
+  state[QStringLiteral("masks")] = m_masks;
+  const QJsonArray masks = photon::editstack::resolveStrokes(state, pool)
+                               .value(QStringLiteral("masks"))
+                               .toArray();
+  // AI components: their rasters from memory or the disk cache (cheap).
+  if (!photon::ai::segment::hasAiComponents(masks)) return masks;
+  return photon::ai::segment::resolveMasks(masks, aiSourceKey(),
+                                           photon::ai::segment::cacheDir(m_source));
+}
+
+QByteArray RawEngine::aiSourceKey() const {
+  QJsonObject state;
+  state[QStringLiteral("lensProfileEnabled")] = m_lensProfileEnabled;
+  state[QStringLiteral("lensProfileDistortion")] = double(m_lensProfileDistortion);
+  state[QStringLiteral("lensProfileCA")] = double(m_lensProfileCA);
+  state[QStringLiteral("spots")] = m_spots;
+  return photon::ai::segment::sourceKey(m_source, state);
+}
+
+bool RawEngine::aiMasksAvailable() const {
+  return photon::ai::segment::modelPresent(photon::ai::segment::Kind::Subject) ||
+         photon::ai::segment::modelPresent(photon::ai::segment::Kind::Object);
+}
+
+// Runs the models for AI components without a raster (one job at a time),
+// once the displayed source is settled (no load or bake running).
+void RawEngine::ensureAiMasks() {
+  if (m_source.isEmpty() || !m_isLoaded || m_masks.isEmpty()) return;
+  QJsonObject pool;
+  for (auto it = m_strokePool.cbegin(); it != m_strokePool.cend(); ++it)
+    pool.insert(it.key(), it.value());
+  QJsonObject state;
+  state[QStringLiteral("masks")] = m_masks;
+  const QJsonArray masks = photon::editstack::resolveStrokes(state, pool)
+                               .value(QStringLiteral("masks"))
+                               .toArray();
+  if (!photon::ai::segment::hasAiComponents(masks)) return;
+  if (m_aiMaskWatcher.isRunning()) {
+    m_aiMaskPending = true;
+    return;
+  }
+  if (m_geometryLoadWatcher.isRunning() || m_isLoading) return;  // imageLoaded retries
+  const QByteArray key = aiSourceKey();
+  const QString dir = photon::ai::segment::cacheDir(m_source);
+  QStringList missing;
+  photon::ai::segment::resolveMasks(masks, key, dir, QImage(), &missing);
+  // The missing ones, less what failed already and Object parts without a
+  // click, as one mask for the job.
+  QJsonArray comps;
+  for (const QString& at : missing) {
+    const QStringList ij = at.split(QLatin1Char('/'));
+    const QJsonObject cj = masks.at(ij.value(0).toInt()).toObject()
+                               .value(QStringLiteral("components")).toArray()
+                               .at(ij.value(1).toInt()).toObject();
+    const photon::mask::Component c = photon::mask::componentFromJson(cj);
+    const bool hasClick = std::find(c.labels.begin(), c.labels.end(), 1) != c.labels.end();
+    if (m_aiMaskFailed.contains(photon::ai::segment::rasterKey(c, key)) ||
+        (c.type == photon::mask::Component::Object && !hasClick))
+      continue;
+    comps.append(cj);
+  }
+  if (comps.isEmpty()) return;
+  const QJsonArray todo{QJsonObject{{QStringLiteral("components"), comps}}};
+  // The model input: the last bake's (lens or spots change the pixels), or
+  // the decoded source when nothing does; otherwise the bake brings it.
+  QImage input;
+  if (!m_aiMaskInput.isNull() && m_aiMaskInputKey == key) {
+    input = m_aiMaskInput;
+  } else if (lensCorrectionActive() || !m_spots.isEmpty()) {
+    return;
+  }
+  m_aiMaskBusy = true;
+  m_aiMaskError.clear();
+  emit aiMaskStateChanged();
+  m_aiMaskWatcher.setFuture(QtConcurrent::run([this, todo, key, dir, input]() -> QString {
+    QImage in = input;
+    if (in.isNull()) {
+      QMutexLocker locker(&m_processorMutex);
+      int w = 0, h = 0;
+      const ushort* src = activeRgbSource(w, h);
+      if (!src) return QStringLiteral("the photo is not loaded");
+      in = photon::ai::segment::prepareInput(src, w, h, 3);
+    }
+    QString error;
+    photon::ai::segment::resolveMasks(todo, key, dir, in, nullptr, &error);
+    return error;
+  }));
+}
+
+void RawEngine::masksEdited(bool histogram) {
+  m_maskRenderer.setMasks(photon::mask::parseMasks(resolvedMasks()));
+  m_maskRenderer.setOverlayMask(m_maskOverlay ? m_selectedMask : -1);
+  emit masksChanged();
+  if (histogram) requestHistogramUpdate();
+  ensureMaskGuide();
+  ensureAiMasks();
+}
+
+void RawEngine::ensureMaskGuide() {
+  // parseMasks reads the flags and components (stroke ids are skipped).
+  if (!photon::mask::needsGuide(photon::mask::parseMasks(m_masks))) return;
+  if (!m_guideStale && m_maskGuide) return;
+  if (m_guideWatcher.isRunning()) {
+    m_guidePending = true;
+    return;
+  }
+  m_guideStale = false;
+  m_guideWatcher.setFuture(QtConcurrent::run(
+      [this]() -> std::shared_ptr<const photon::mask::Guide> {
+        QMutexLocker locker(&m_processorMutex);
+        // The displayed frame (see updateMaskFrame / getProcessedImage).
+        if (m_geometryBaked && !m_geometryBuffer.empty() &&
+            m_geometryWidth > 0 && m_geometryHeight > 0) {
+          return std::make_shared<const photon::mask::Guide>(
+              photon::mask::makeGuide(
+                  reinterpret_cast<const quint16*>(m_geometryBuffer.data()),
+                  m_geometryWidth, m_geometryHeight, 4));
+        }
+        int w = 0, h = 0;
+        const ushort* src = activeRgbSource(w, h);
+        if (!src) return nullptr;
+        return std::make_shared<const photon::mask::Guide>(
+            photon::mask::makeGuide(src, w, h, 3));
+      }));
+}
+
+void RawEngine::editMask(int index,
+                         const std::function<void(QJsonObject&)>& change,
+                         const QString& stepLabel) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  QJsonObject mask = m_masks.at(index).toObject();
+  change(mask);
+  m_masks.replace(index, mask);
+  masksEdited();
+  if (!stepLabel.isEmpty()) {
+    m_pendingStepLabel = maskStepLabel(index, stepLabel);
+    commitEdit();
+  }
+}
+
+void RawEngine::setMaskEdgeAware(int index, bool on) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  if (m_masks.at(index).toObject().value(QStringLiteral("edgeAware")).toBool() == on)
+    return;
+  editMask(index, [on](QJsonObject& m) { m[QStringLiteral("edgeAware")] = on; },
+           on ? QStringLiteral("Edge-aware on") : QStringLiteral("Edge-aware off"));
+}
+
+namespace {
+QString componentLabel(const QString& type) {
+  if (type == QLatin1String("radial")) return QStringLiteral("Radial gradient");
+  if (type == QLatin1String("color")) return QStringLiteral("Color range");
+  if (type == QLatin1String("luma")) return QStringLiteral("Luminance range");
+  if (type == QLatin1String("subject")) return QStringLiteral("Subject");
+  if (type == QLatin1String("object")) return QStringLiteral("Object");
+  return QStringLiteral("Linear gradient");
+}
+}  // namespace
+
+int RawEngine::addMaskComponent(int index, const QString& type) {
+  if (m_source.isEmpty()) return -1;
+  if (index < 0 || index >= int(m_masks.size())) {
+    m_masks.append(newMaskObject());
+    index = int(m_masks.size()) - 1;
+    m_selectedMask = index;
+    emit selectedMaskChanged();
+  }
+  const photon::mask::FrameMap& map = m_maskRenderer.frame();
+  photon::mask::Component c;
+  c.type = type == QLatin1String("radial")  ? photon::mask::Component::Radial
+           : type == QLatin1String("color") ? photon::mask::Component::ColorRange
+           : type == QLatin1String("luma")  ? photon::mask::Component::LumaRange
+           : type == QLatin1String("subject") ? photon::mask::Component::Subject
+           : type == QLatin1String("object")  ? photon::mask::Component::Object
+                                            : photon::mask::Component::Linear;
+  // Defaults placed on the visible frame (stored in source coordinates).
+  if (!map.frameSize.isEmpty()) {
+    c.p0 = map.toSource(QPointF(0.5, 0.35));
+    c.p1 = map.toSource(QPointF(0.5, 0.65));
+    c.center = map.toSource(QPointF(0.5, 0.5));
+  }
+  const QVariantMap g = sampleMaskGuide(QPointF(0.5, 0.5));
+  if (!g.isEmpty()) {
+    c.a = g.value(QStringLiteral("a")).toFloat();
+    c.b = g.value(QStringLiteral("b")).toFloat();
+    const float l = g.value(QStringLiteral("logLuma")).toFloat();
+    c.lo = l - 1.0f;
+    c.hi = l + 1.0f;
+  }
+  int added = -1;
+  editMask(index, [&](QJsonObject& m) {
+    QJsonArray comps = m.value(QStringLiteral("components")).toArray();
+    comps.append(photon::mask::componentToJson(c));
+    added = int(comps.size()) - 1;
+    m[QStringLiteral("components")] = comps;
+  }, componentLabel(type));
+  return added;
+}
+
+bool RawEngine::addMaskObjectPoint(int index, int component,
+                                   const QPointF& framePoint, bool positive) {
+  if (index < 0 || index >= int(m_masks.size())) return false;
+  QJsonArray comps =
+      m_masks.at(index).toObject().value(QStringLiteral("components")).toArray();
+  if (component < 0 || component >= comps.size()) return false;
+  photon::mask::Component c = photon::mask::componentFromJson(comps.at(component).toObject());
+  if (c.type != photon::mask::Component::Object) return false;
+  const photon::mask::FrameMap& map = m_maskRenderer.frame();
+  if (map.frameSize.isEmpty()) return false;
+  const QPointF p = map.toSource(framePoint);
+  if (p.x() < 0.0 || p.y() < 0.0 || p.x() > 1.0 || p.y() > 1.0) return false;
+  c.points.push_back(p);
+  c.labels.push_back(positive ? 1 : 0);
+  comps.replace(component, photon::mask::componentToJson(c));
+  editMask(index, [&](QJsonObject& m) { m[QStringLiteral("components")] = comps; },
+           positive ? QStringLiteral("Object click") : QStringLiteral("Object exclusion"));
+  return true;
+}
+
+void RawEngine::setMaskComponent(int index, int component,
+                                 const QVariantMap& values) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  QJsonArray comps =
+      m_masks.at(index).toObject().value(QStringLiteral("components")).toArray();
+  if (component < 0 || component >= comps.size()) return;
+  QJsonObject c = comps.at(component).toObject();
+  for (auto it = values.cbegin(); it != values.cend(); ++it) {
+    if (it.key() == QLatin1String("type")) continue;
+    c[it.key()] = QJsonValue::fromVariant(it.value());
+  }
+  // Normalized through the model (clamps, drops unknown keys).
+  c = photon::mask::componentToJson(photon::mask::componentFromJson(c));
+  comps.replace(component, c);
+  editMask(index, [&](QJsonObject& m) {
+    m[QStringLiteral("components")] = comps;
+  }, QString());
+}
+
+void RawEngine::commitMaskComponent(int index, int component) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  const QJsonArray comps =
+      m_masks.at(index).toObject().value(QStringLiteral("components")).toArray();
+  if (component < 0 || component >= comps.size()) return;
+  m_pendingStepLabel = maskStepLabel(
+      index, componentLabel(comps.at(component).toObject().value(QStringLiteral("type")).toString()));
+  commitEdit();
+}
+
+void RawEngine::removeMaskComponent(int index, int component) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  QJsonArray comps =
+      m_masks.at(index).toObject().value(QStringLiteral("components")).toArray();
+  if (component < 0 || component >= comps.size()) return;
+  const QString label =
+      componentLabel(comps.at(component).toObject().value(QStringLiteral("type")).toString()) +
+      QStringLiteral(" removed");
+  comps.removeAt(component);
+  editMask(index, [&](QJsonObject& m) {
+    m[QStringLiteral("components")] = comps;
+  }, label);
+}
+
+QVariantMap RawEngine::sampleMaskGuide(const QPointF& framePoint) const {
+  QVariantMap out;
+  if (!m_maskGuide || m_maskGuide->isEmpty()) return out;
+  float g[3];
+  m_maskGuide->sample(framePoint.x(), framePoint.y(), g);
+  out[QStringLiteral("logLuma")] = g[0];
+  out[QStringLiteral("a")] = g[1];
+  out[QStringLiteral("b")] = g[2];
+  return out;
+}
+
+void RawEngine::updateMaskFrame() {
+  int w = 0;
+  int h = 0;
+  {
+    // Busy: a load holds the source (and may be freeing it); its imageLoaded
+    // runs this again.
+    std::unique_lock<QMutex> locker(m_processorMutex, std::try_to_lock);
+    if (locker.owns_lock() && activeRgbSource(w, h) && w > 0 && h > 0)
+      m_maskSourceSize = QSize(w, h);
+  }
+  // The baked frame: geometry applied to the bake's source; otherwise the
+  // source itself (no geometry, or crop mode showing the unbaked image).
+  if (m_geometryBaked && !m_bakeSourceSize.isEmpty()) {
+    QJsonObject g;
+    g[QStringLiteral("orientationSteps")] = m_orientationSteps;
+    g[QStringLiteral("flipHorizontal")] = m_flipHorizontal;
+    g[QStringLiteral("flipVertical")] = m_flipVertical;
+    g[QStringLiteral("straightenAngle")] = m_straightenAngle;
+    g[QStringLiteral("cropRect")] = QJsonObject{
+        {QStringLiteral("x"), m_cropRect.x()},
+        {QStringLiteral("y"), m_cropRect.y()},
+        {QStringLiteral("w"), m_cropRect.width()},
+        {QStringLiteral("h"), m_cropRect.height()}};
+    m_maskRenderer.setFrame(photon::mask::frameMap(m_bakeSourceSize, g));
+    m_guideStale = true;
+  } else if (!m_maskSourceSize.isEmpty()) {
+    m_guideStale = true;
+    m_maskRenderer.setFrame(
+        photon::mask::frameMap(m_maskSourceSize, QJsonObject(), false));
+  } else {
+    return;
+  }
+  emit maskFrameChanged();
+  if (m_guideWatcher.isRunning()) m_guidePending = true;
+  ensureMaskGuide();
+}
+
+QVariantList RawEngine::masks() const {
+  QVariantList out;
+  for (const QJsonValue& v : m_masks) {
+    const QJsonObject m = v.toObject();
+    QVariantMap row;
+    row[QStringLiteral("id")] = m.value(QStringLiteral("id")).toString();
+    row[QStringLiteral("name")] = m.value(QStringLiteral("name")).toString();
+    row[QStringLiteral("visible")] =
+        m.value(QStringLiteral("visible")).toBool(true);
+    row[QStringLiteral("invert")] =
+        m.value(QStringLiteral("invert")).toBool(false);
+    row[QStringLiteral("strokes")] =
+        m.value(QStringLiteral("strokes")).toArray().size();
+    row[QStringLiteral("edgeAware")] =
+        m.value(QStringLiteral("edgeAware")).toBool(false);
+    QVariantList components;
+    for (const QJsonValue& c : m.value(QStringLiteral("components")).toArray())
+      components.append(photon::mask::componentToJson(
+                            photon::mask::componentFromJson(c.toObject()))
+                            .toVariantMap());
+    row[QStringLiteral("components")] = components;
+    row[QStringLiteral("adjust")] = photon::mask::adjustToJson(
+        photon::mask::adjustFromJson(m.value(QStringLiteral("adjust")).toObject()))
+                                        .toVariantMap();
+    out.append(row);
+  }
+  return out;
+}
+
+void RawEngine::setSelectedMask(int index) {
+  if (index < -1 || index >= int(m_masks.size())) return;
+  if (index == m_selectedMask) return;
+  m_selectedMask = index;
+  emit selectedMaskChanged();
+  m_maskRenderer.setOverlayMask(m_maskOverlay ? m_selectedMask : -1);
+}
+
+void RawEngine::setMaskOverlay(bool shown) {
+  if (shown == m_maskOverlay) return;
+  m_maskOverlay = shown;
+  m_maskRenderer.setOverlayMask(m_maskOverlay ? m_selectedMask : -1);
+}
+
+int RawEngine::addMask() {
+  if (m_source.isEmpty()) return -1;
+  m_masks.append(newMaskObject());
+  m_selectedMask = int(m_masks.size()) - 1;
+  emit selectedMaskChanged();
+  masksEdited(false);
+  m_pendingStepLabel = maskStepLabel(m_selectedMask, QStringLiteral("New"));
+  commitEdit();
+  return m_selectedMask;
+}
+
+void RawEngine::deleteMask(int index) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  const QString label = maskStepLabel(index, QStringLiteral("Delete"));
+  m_masks.removeAt(index);
+  if (m_selectedMask >= int(m_masks.size()))
+    m_selectedMask = int(m_masks.size()) - 1;
+  emit selectedMaskChanged();
+  masksEdited();
+  m_pendingStepLabel = label;
+  commitEdit();
+}
+
+bool RawEngine::removeLastMaskStroke(int index) {
+  if (index < 0 || index >= int(m_masks.size()) || m_strokeMask >= 0) return false;
+  QJsonObject mask = m_masks.at(index).toObject();
+  QJsonArray strokes = mask.value(QStringLiteral("strokes")).toArray();
+  if (strokes.isEmpty()) return false;
+  strokes.removeLast();  // the pool entry stays: history steps still use it
+  mask[QStringLiteral("strokes")] = strokes;
+  m_masks.replace(index, mask);
+  masksEdited();
+  m_pendingStepLabel = maskStepLabel(index, QStringLiteral("Remove stroke"));
+  commitEdit();
+  return true;
+}
+
+int RawEngine::duplicateMask(int index) {
+  if (index < 0 || index >= int(m_masks.size())) return -1;
+  const QJsonObject original = m_masks.at(index).toObject();
+  QJsonObject copy = newMaskObject();  // a free id
+  const QString id = copy.value(QStringLiteral("id")).toString();
+  copy = original;
+  copy[QStringLiteral("id")] = id;
+  copy[QStringLiteral("name")] =
+      original.value(QStringLiteral("name")).toString() + QStringLiteral(" copy");
+  m_masks.insert(index + 1, copy);  // strokes are shared pool ids (immutable)
+  m_selectedMask = index + 1;
+  emit selectedMaskChanged();
+  masksEdited();
+  m_pendingStepLabel = maskStepLabel(index + 1, QStringLiteral("Duplicate"));
+  commitEdit();
+  return m_selectedMask;
+}
+
+void RawEngine::renameMask(int index, const QString& name) {
+  const QString trimmed = name.trimmed();
+  if (index < 0 || index >= int(m_masks.size()) || trimmed.isEmpty()) return;
+  QJsonObject mask = m_masks.at(index).toObject();
+  if (mask.value(QStringLiteral("name")).toString() == trimmed) return;
+  mask[QStringLiteral("name")] = trimmed;
+  m_masks.replace(index, mask);
+  emit masksChanged();
+  m_pendingStepLabel = maskStepLabel(index, QStringLiteral("Rename"));
+  commitEdit();
+}
+
+void RawEngine::setMaskVisible(int index, bool visible) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  QJsonObject mask = m_masks.at(index).toObject();
+  if (mask.value(QStringLiteral("visible")).toBool(true) == visible) return;
+  mask[QStringLiteral("visible")] = visible;
+  m_masks.replace(index, mask);
+  masksEdited();
+  m_pendingStepLabel =
+      maskStepLabel(index, visible ? QStringLiteral("Show") : QStringLiteral("Hide"));
+  commitEdit();
+}
+
+void RawEngine::setMaskInvert(int index, bool invert) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  QJsonObject mask = m_masks.at(index).toObject();
+  if (mask.value(QStringLiteral("invert")).toBool(false) == invert) return;
+  mask[QStringLiteral("invert")] = invert;
+  m_masks.replace(index, mask);
+  masksEdited();
+  m_pendingStepLabel = maskStepLabel(index, QStringLiteral("Invert"));
+  commitEdit();
+}
+
+void RawEngine::setMaskAdjust(int index, const QString& key, double value) {
+  if (index < 0 || index >= int(m_masks.size()) || !isMaskAdjustKey(key))
+    return;
+  QJsonObject mask = m_masks.at(index).toObject();
+  QJsonObject adjust = mask.value(QStringLiteral("adjust")).toObject();
+  if (adjust.value(key).toDouble() == value) return;
+  adjust[key] = value;
+  mask[QStringLiteral("adjust")] = adjust;
+  m_masks.replace(index, mask);
+  masksEdited();
+}
+
+void RawEngine::commitMaskAdjust(int index, const QString& key) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  m_pendingStepLabel = maskStepLabel(index, maskAdjustLabel(key));
+  commitEdit();
+}
+
+void RawEngine::resetMaskAdjust(int index) {
+  if (index < 0 || index >= int(m_masks.size())) return;
+  QJsonObject mask = m_masks.at(index).toObject();
+  mask[QStringLiteral("adjust")] = photon::mask::adjustToJson({});
+  m_masks.replace(index, mask);
+  masksEdited();
+  m_pendingStepLabel = maskStepLabel(index, QStringLiteral("Reset"));
+  commitEdit();
+}
+
+double RawEngine::maskRadiusInFrame(double radius) const {
+  const photon::mask::FrameMap& map =
+      const_cast<RawEngine*>(this)->m_maskRenderer.frame();
+  if (map.frameSize.width() <= 0.0) return 0.0;
+  return map.radiusPixels(float(radius)) / map.frameSize.width();
+}
+
+bool RawEngine::beginMaskStroke(const QPointF& framePoint, float radius,
+                                float feather, float flow, bool erase,
+                                float pressure) {
+  if (m_source.isEmpty() || !m_isLoaded) return false;
+  if (m_maskRenderer.frame().frameSize.isEmpty()) return false;
+  if (m_selectedMask < 0 || m_selectedMask >= int(m_masks.size())) {
+    if (erase) return false;  // nothing to erase from
+    // The first stroke creates the mask (one history step with the stroke).
+    m_masks.append(newMaskObject());
+    m_selectedMask = int(m_masks.size()) - 1;
+    emit selectedMaskChanged();
+    masksEdited(false);
+  }
+  m_stroke = photon::mask::Stroke{};
+  m_stroke.erase = erase;
+  m_stroke.radius = std::max(radius, 1e-4f);
+  m_stroke.feather = std::clamp(feather, 0.0f, 1.0f);
+  m_stroke.flow = std::clamp(flow, 0.0f, 1.0f);
+  m_strokeMask = m_selectedMask;
+  m_maskRenderer.setOverlayMask(m_selectedMask);
+  m_maskRenderer.beginStroke(m_strokeMask, m_stroke);
+  addMaskStrokePoint(framePoint, pressure);
+  return true;
+}
+
+void RawEngine::addMaskStrokePoint(const QPointF& framePoint, float pressure) {
+  pressure = std::clamp(pressure, 0.0f, 1.0f);
+  if (m_strokeMask < 0) return;
+  const QPointF p = m_maskRenderer.frame().toSource(framePoint);
+  if (!m_stroke.points.empty()) {
+    // Skip points closer than a tenth of the radius (source pixels).
+    const QSizeF s = m_maskRenderer.frame().sourceSize;
+    const QPointF& last = m_stroke.points.back();
+    const double dx = (p.x() - last.x()) * s.width();
+    const double dy = (p.y() - last.y()) * s.height();
+    const double minStep =
+        0.1 * m_maskRenderer.frame().radiusPixels(m_stroke.radius);
+    if (dx * dx + dy * dy < minStep * minStep) return;
+  }
+  m_stroke.points.push_back(p);
+  m_stroke.pressure.push_back(pressure);
+  m_maskRenderer.addStrokePoint(p, pressure);
+}
+
+void RawEngine::endMaskStroke() {
+  if (m_strokeMask < 0) return;
+  const int index = m_strokeMask;
+  m_strokeMask = -1;
+  m_maskRenderer.endStroke();
+  if (index >= int(m_masks.size()) || m_stroke.points.empty()) {
+    masksEdited();
+    return;
+  }
+  // Simplify in source pixels (normalized x and y have different scales).
+  const QSizeF s = m_maskRenderer.frame().sourceSize;
+  std::vector<QPointF> px;
+  px.reserve(m_stroke.points.size());
+  for (const QPointF& p : m_stroke.points)
+    px.emplace_back(p.x() * s.width(), p.y() * s.height());
+  std::vector<size_t> kept = photon::mask::simplifyIndices(
+      px, 0.05 * m_maskRenderer.frame().radiusPixels(m_stroke.radius));
+  // Pressure is kept only if the stroke used it (a mouse sends 1), with the
+  // points where it changes by more than 0.05.
+  bool usedPressure = false;
+  float minPressure = 1.0f;
+  for (float p : m_stroke.pressure) {
+    usedPressure = usedPressure || p < 0.999f;
+    minPressure = std::min(minPressure, p);
+  }
+  LogManager::instance()->log(
+      QString("[ RawEngine.cpp ] - endMaskStroke: %1 points, min pressure %2")
+          .arg(m_stroke.points.size())
+          .arg(minPressure, 0, 'f', 3),
+      PHOTON_DEBUG);
+  if (usedPressure) {
+    std::vector<bool> keep(m_stroke.points.size(), false);
+    for (size_t i : kept) keep[i] = true;
+    float last = m_stroke.pressure.front();
+    for (size_t i = 1; i < m_stroke.pressure.size(); ++i) {
+      if (std::abs(m_stroke.pressure[i] - last) > 0.05f) {
+        keep[i] = true;
+        last = m_stroke.pressure[i];
+      }
+    }
+    kept.clear();
+    for (size_t i = 0; i < keep.size(); ++i)
+      if (keep[i]) kept.push_back(i);
+  }
+  std::vector<QPointF> points;
+  std::vector<float> pressure;
+  for (size_t i : kept) {
+    points.push_back(m_stroke.points[i]);
+    if (usedPressure) pressure.push_back(m_stroke.pressure[i]);
+  }
+  m_stroke.points = std::move(points);
+  m_stroke.pressure = std::move(pressure);
+
+  const QString id = nextStrokeId();
+  m_strokePool.insert(id, photon::mask::strokeToJson(m_stroke));
+  QJsonObject mask = m_masks.at(index).toObject();
+  QJsonArray strokes = mask.value(QStringLiteral("strokes")).toArray();
+  strokes.append(id);
+  mask[QStringLiteral("strokes")] = strokes;
+  m_masks.replace(index, mask);
+  masksEdited();
+  m_pendingStepLabel = maskStepLabel(
+      index, m_stroke.erase ? QStringLiteral("Erase") : QStringLiteral("Brush"));
+  commitEdit();
+}
+
+// --- Spot removal ---------------------------------------------------------------
+
+QVariantList RawEngine::spots() const {
+  QVariantList out;
+  for (const QJsonValue& v : m_spots) out.append(v.toObject().toVariantMap());
+  return out;
+}
+
+void RawEngine::setSelectedSpot(int index) {
+  if (index < -1 || index >= int(m_spots.size())) index = -1;
+  if (index == m_selectedSpot) return;
+  m_selectedSpot = index;
+  emit selectedSpotChanged();
+}
+
+QString RawEngine::nextSpotId() const {
+  QSet<QString> ids;
+  for (const QJsonValue& v : m_spots) ids.insert(v.toObject().value(QStringLiteral("id")).toString());
+  int n = 1;
+  while (ids.contains(QStringLiteral("p%1").arg(n))) ++n;
+  return QStringLiteral("p%1").arg(n);
+}
+
+void RawEngine::setSpotsFromJson(const QJsonArray& spots) {
+  // Normalized through the model (pasted or older states).
+  QJsonArray out;
+  for (const photon::spot::Spot& sp : photon::spot::parseSpots(spots))
+    out.append(photon::spot::spotToJson(sp));
+  if (out == m_spots) return;
+  const bool bakeChange = m_spots.isEmpty() != out.isEmpty() || out != m_spots;
+  m_spots = out;
+  if (m_selectedSpot >= int(m_spots.size())) {
+    m_selectedSpot = int(m_spots.size()) - 1;
+    emit selectedSpotChanged();
+  }
+  emit spotsChanged();
+  if (bakeChange) refreshBake();
+}
+
+void RawEngine::spotsEdited(const QString& stepLabel) {
+  emit spotsChanged();
+  refreshBake();
+  if (!stepLabel.isEmpty()) {
+    m_pendingStepLabel = stepLabel;
+    commitEdit();
+  }
+}
+
+int RawEngine::addSpot(const QVariantList& points, double radius, const QString& mode,
+                      double feather, double opacity) {
+  if (points.isEmpty() || points.size() % 2 != 0) return -1;
+  photon::spot::Spot sp;
+  sp.id = nextSpotId();
+  sp.mode = mode == QLatin1String("clone")  ? photon::spot::Spot::Clone
+            : mode == QLatin1String("fill") ? photon::spot::Spot::Fill
+                                            : photon::spot::Spot::Heal;
+  sp.radius = float(std::clamp(radius, 1e-4, 0.5));
+  sp.feather = float(std::clamp(feather, 0.0, 1.0));
+  sp.opacity = float(std::clamp(opacity, 0.0, 1.0));
+  for (qsizetype i = 0; i + 1 < points.size(); i += 2)
+    sp.points.emplace_back(std::clamp(points[i].toDouble(), 0.0, 1.0),
+                           std::clamp(points[i + 1].toDouble(), 0.0, 1.0));
+  // A painted spot keeps every few points (the target is a stroke).
+  if (sp.points.size() > 2) {
+    std::vector<QPointF> kept = {sp.points.front()};
+    for (size_t i = 1; i + 1 < sp.points.size(); ++i)
+      if (std::hypot(sp.points[i].x() - kept.back().x(),
+                     sp.points[i].y() - kept.back().y()) > sp.radius * 0.25)
+        kept.push_back(sp.points[i]);
+    kept.push_back(sp.points.back());
+    sp.points = kept;
+  }
+  m_spots.append(photon::spot::spotToJson(sp));
+  m_selectedSpot = int(m_spots.size()) - 1;
+  emit selectedSpotChanged();
+  spotsEdited(QStringLiteral("Spot removal: add"));
+  LogManager::instance()->log(
+      QStringLiteral("[ RawEngine.cpp ] - addSpot: %1 (%2, %3 points)")
+          .arg(sp.id, mode)
+          .arg(sp.points.size()),
+      PHOTON_DEBUG);
+  return m_selectedSpot;
+}
+
+void RawEngine::storeSpotSources(const std::vector<std::pair<QString, QPointF>>& sources) {
+  auto patch = [&](QJsonArray& arr) {
+    bool changed = false;
+    for (qsizetype i = 0; i < arr.size(); ++i) {
+      QJsonObject o = arr[i].toObject();
+      if (o.contains(QStringLiteral("dx"))) continue;
+      for (const auto& [id, off] : sources)
+        if (o.value(QStringLiteral("id")).toString() == id) {
+          photon::spot::Spot sp = photon::spot::spotFromJson(o);
+          sp.offset = off;
+          sp.hasSource = true;
+          arr.replace(i, photon::spot::spotToJson(sp));
+          changed = true;
+        }
+    }
+    return changed;
+  };
+  if (!patch(m_spots)) return;
+  if (m_editIndex >= 0 && m_editIndex < int(m_editStack.size())) {
+    QVariantMap state = m_editStack[m_editIndex].toMap();
+    QJsonArray arr = QJsonArray::fromVariantList(state.value(QStringLiteral("spots")).toList());
+    if (patch(arr)) {
+      state[QStringLiteral("spots")] = arr.toVariantList();
+      m_editStack[m_editIndex] = state;
+      persistEditStack();
+    }
+  }
+  emit spotsChanged();
+}
+
+void RawEngine::moveSpot(int index, double dx, double dy, bool commit) {
+  if (index < 0 || index >= int(m_spots.size())) return;
+  photon::spot::Spot sp = photon::spot::spotFromJson(m_spots[index].toObject());
+  if (dx != 0.0 || dy != 0.0) {
+    for (QPointF& p : sp.points) p += QPointF(dx, dy);
+    // A moved target with an automatic source searches again.
+    if (sp.autoSource) sp.hasSource = false;
+    m_spots.replace(index, photon::spot::spotToJson(sp));
+    emit spotsChanged();
+  }
+  if (commit) spotsEdited(QStringLiteral("Spot removal: move"));
+}
+
+void RawEngine::setSpotSource(int index, double sx, double sy, bool commit) {
+  if (index < 0 || index >= int(m_spots.size())) return;
+  photon::spot::Spot sp = photon::spot::spotFromJson(m_spots[index].toObject());
+  if (!sp.points.empty() && sx >= 0.0) {
+    sp.offset = QPointF(sx, sy) - sp.points.front();
+    sp.hasSource = true;
+    sp.autoSource = false;
+    m_spots.replace(index, photon::spot::spotToJson(sp));
+    emit spotsChanged();
+  }
+  if (commit) spotsEdited(QStringLiteral("Spot removal: source"));
+}
+
+void RawEngine::setSpotParam(int index, const QString& key, double value, bool commit) {
+  if (index < 0 || index >= int(m_spots.size())) return;
+  photon::spot::Spot sp = photon::spot::spotFromJson(m_spots[index].toObject());
+  if (key == QLatin1String("radius")) sp.radius = float(std::clamp(value, 1e-4, 0.5));
+  else if (key == QLatin1String("feather")) sp.feather = float(std::clamp(value, 0.0, 1.0));
+  else if (key == QLatin1String("opacity")) sp.opacity = float(std::clamp(value, 0.0, 1.0));
+  else return;
+  m_spots.replace(index, photon::spot::spotToJson(sp));
+  emit spotsChanged();
+  if (commit) spotsEdited(QStringLiteral("Spot removal: ") + key);
+}
+
+void RawEngine::setSpotMode(int index, const QString& mode) {
+  if (index < 0 || index >= int(m_spots.size())) return;
+  QJsonObject o = m_spots[index].toObject();
+  photon::spot::Spot sp = photon::spot::spotFromJson(o);
+  sp.mode = mode == QLatin1String("clone")  ? photon::spot::Spot::Clone
+            : mode == QLatin1String("fill") ? photon::spot::Spot::Fill
+                                            : photon::spot::Spot::Heal;
+  m_spots.replace(index, photon::spot::spotToJson(sp));
+  spotsEdited(QStringLiteral("Spot removal: ") + mode);
+}
+
+void RawEngine::nextSpotSource(int index) {
+  if (index < 0 || index >= int(m_spots.size())) return;
+  std::shared_ptr<const photon::mask::Guide> guide;
+  QSize size;
+  {
+    QMutexLocker g(&m_spotGuideMutex);
+    guide = m_spotGuide;
+    size = m_spotGuideSize;
+  }
+  if (!guide) return;
+  const std::vector<photon::spot::Spot> all = photon::spot::parseSpots(m_spots);
+  photon::spot::Spot sp = photon::spot::spotFromJson(m_spots[index].toObject());
+  std::vector<photon::spot::Spot> others;
+  for (const photon::spot::Spot& o : all)
+    if (o.id != sp.id) others.push_back(o);
+  const std::vector<QPointF> found = photon::spot::findSources(*guide, size, sp, others, 8);
+  if (found.empty()) return;
+  // The candidate after the current one (the nearest to it, then the next).
+  size_t current = 0;
+  double best = 1e30;
+  for (size_t i = 0; i < found.size(); ++i) {
+    const double d = std::hypot(found[i].x() - sp.offset.x(), found[i].y() - sp.offset.y());
+    if (d < best) {
+      best = d;
+      current = i;
+    }
+  }
+  sp.offset = found[(current + 1) % found.size()];
+  sp.hasSource = true;
+  sp.autoSource = true;
+  m_spots.replace(index, photon::spot::spotToJson(sp));
+  spotsEdited(QStringLiteral("Spot removal: next source"));
+}
+
+void RawEngine::removeSpot(int index) {
+  if (index < 0 || index >= int(m_spots.size())) return;
+  m_spots.removeAt(index);
+  if (m_selectedSpot >= int(m_spots.size())) m_selectedSpot = int(m_spots.size()) - 1;
+  emit selectedSpotChanged();
+  spotsEdited(QStringLiteral("Spot removal: delete"));
+}
+
+void RawEngine::clearSpots() {
+  if (m_spots.isEmpty()) return;
+  m_spots = QJsonArray();
+  m_selectedSpot = -1;
+  emit selectedSpotChanged();
+  spotsEdited(QStringLiteral("Spot removal: clear"));
 }

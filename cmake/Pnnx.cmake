@@ -1,0 +1,37 @@
+# The pinned pnnx converter (ONNX/TorchScript -> ncnn) for the host, used by
+# the AI model modules at configure time.
+#   photon_fetch_pnnx(<work dir> <out var>): downloads and verifies it once
+#   into <work dir>, sets <out var> to the executable.
+set(PHOTON_PNNX_VERSION "20261020")
+
+function(photon_fetch_pnnx work out)
+  if(CMAKE_HOST_WIN32)
+    set(_pkg "pnnx-${PHOTON_PNNX_VERSION}-windows")
+    set(_sha "e4f91348a399a0060a6e7dd323d40427e1cbdcab67469cf1904b5d09b23606c5")
+    set(_exe "pnnx.exe")
+  elseif(CMAKE_HOST_APPLE)
+    set(_pkg "pnnx-${PHOTON_PNNX_VERSION}-macos")
+    set(_sha "03ed124a4d9351c3bcadbd7bdef1f59851746bfcf80bd87b01aa766abb2766f7")
+    set(_exe "pnnx")
+  else()
+    set(_pkg "pnnx-${PHOTON_PNNX_VERSION}-linux")
+    set(_sha "6cfff631178e02e62542e72bf14e0045dfce62095bbc1f633176e9c0778ab8a6")
+    set(_exe "pnnx")
+  endif()
+  set(_pnnx "${work}/${_pkg}/${_exe}")
+  if(NOT EXISTS "${_pnnx}")
+    file(MAKE_DIRECTORY "${work}")
+    message(STATUS "[ Pnnx.cmake ] - downloading pnnx converter ${_pkg}")
+    file(DOWNLOAD "https://github.com/pnnx/pnnx/releases/download/${PHOTON_PNNX_VERSION}/${_pkg}.zip"
+         "${work}/${_pkg}.zip" EXPECTED_HASH "SHA256=${_sha}" STATUS _st TLS_VERIFY ON)
+    list(GET _st 0 _code)
+    if(NOT _code EQUAL 0)
+      message(FATAL_ERROR "[ Pnnx.cmake ] - pnnx download failed: ${_st}")
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${work}/${_pkg}.zip" DESTINATION "${work}")
+    if(NOT CMAKE_HOST_WIN32)
+      file(CHMOD "${_pnnx}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    endif()
+  endif()
+  set(${out} "${_pnnx}" PARENT_SCOPE)
+endfunction()

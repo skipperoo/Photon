@@ -1,4 +1,7 @@
 #include "ImageDeveloper.h"
+#include "Mask.h"
+#include "Spot.h"
+#include "AiSegmenter.h"
 
 #include "AgxToneMap.h"
 
@@ -1307,6 +1310,12 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
   // Grain) are relative to the cropped frame. Export follows the same order.
   std::vector<ushort> preparedPixels;
   float prepEnd = 0.2f;  // progress at the end of source preparation
+  // Brush masks: strokes live in the lens-corrected, uncropped source; the
+  // geometry below maps them to the frame (photon::mask::frameMap).
+  std::vector<photon::mask::Mask> masks =
+      photon::mask::parseMasks(obj["masks"].toArray());
+  photon::mask::FrameMap maskMap =
+      photon::mask::frameMap(QSize(width, height), obj);
   {
     QImage work(width, height, QImage::Format_RGBX64);
     {
@@ -1395,6 +1404,54 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
     }
     stage("lens");
 
+    // Spot removal on the lens-corrected source, as the preview bake does.
+    // Spots saved before their source was searched get it here (the same
+    // deterministic search); fills are synthesized on the spot.
+    {
+      std::vector<photon::spot::Spot> spots =
+          photon::spot::parseSpots(obj["spots"].toArray());
+      if (!spots.empty()) {
+        photon::spot::resolveSources(work, spots);
+        // The preview's fills, from the folder's cache when they match.
+        const QString fillDir = obj["fillCacheDir"].toString();
+        std::vector<photon::spot::FillPatch> fills;
+        fills.reserve(spots.size());
+        photon::spot::apply(work, spots, [&](const photon::spot::Spot& spot) {
+          fills.push_back(photon::spot::synthesizeCached(work, spot, fillDir));
+          return &fills.back();
+        });
+        if (work.format() != QImage::Format_RGBX64)
+          work = work.convertToFormat(QImage::Format_RGBX64);
+      }
+    }
+    stage("spots");
+
+    // AI masks (Subject, Object): their rasters by source, as the editor
+    // computed them; run the model on this source when one is missing
+    // (unless the caller forbids it: library previews).
+    const QJsonArray masksJson = obj["masks"].toArray();
+    const QString sourcePath = obj["sourcePath"].toString();
+    if (!sourcePath.isEmpty() && photon::ai::segment::hasAiComponents(masksJson)) {
+      namespace seg = photon::ai::segment;
+      const QByteArray key = seg::sourceKey(sourcePath, obj);
+      const QString dir = seg::cacheDir(sourcePath);
+      QStringList missing;
+      QJsonArray resolved = seg::resolveMasks(masksJson, key, dir, QImage(), &missing);
+      if (!missing.isEmpty() && obj["aiMaskCompute"].toBool(true)) {
+        QString error;
+        resolved = seg::resolveMasks(
+            masksJson, key, dir,
+            seg::prepareInput(reinterpret_cast<const quint16*>(work.constBits()),
+                              work.width(), work.height(), 4),
+            nullptr, &error);
+        if (!error.isEmpty())
+          LogManager::instance()->log(
+              QString("[ ImageDeveloper.cpp ] - AI mask: %1").arg(error), PHOTON_WARNING);
+      }
+      masks = photon::mask::parseMasks(resolved);
+    }
+    stage("aimasks");
+
     work = applyGeometry(work, obj);
     if (work.format() != QImage::Format_RGBX64) {
       work = work.convertToFormat(QImage::Format_RGBX64);
@@ -1404,6 +1461,17 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
     const int pw = work.width();
     const int ph = work.height();
     if (pw <= 0 || ph <= 0) return QImage();
+    if (maskMap.frameSize != QSizeF(pw, ph)) {
+      LogManager::instance()->log(
+          QString("[ ImageDeveloper.cpp ] - mask frame %1x%2 differs from the "
+                  "geometry output %3x%4")
+              .arg(maskMap.frameSize.width())
+              .arg(maskMap.frameSize.height())
+              .arg(pw)
+              .arg(ph),
+          PHOTON_WARNING);
+      maskMap.frameSize = QSizeF(pw, ph);
+    }
     preparedPixels.resize(size_t(pw) * size_t(ph) * 3);
     for (int y = 0; y < ph; ++y) {
       const QRgba64* row = reinterpret_cast<const QRgba64*>(work.constScanLine(y));
@@ -1420,10 +1488,63 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
   }
   if (progress) progress(prepEnd);
 
+  // Local deltas per frame pixel (empty without masks that change anything).
+  // At most kMaskExportCells cells (memory: 4 bytes per channel and cell),
+  // sampled bilinearly above that; one cell per pixel below.
+  constexpr double kMaskExportCells = 12.0e6;
+  photon::mask::Field maskField;
+  if (!photon::mask::activeChannels(masks).empty()) {
+    const double cellScale =
+        std::min(1.0, std::sqrt(kMaskExportCells / (double(width) * height)));
+    // Edge-aware and range masks read the prepared frame (as the preview's
+    // guide reads the displayed one).
+    photon::mask::Guide guide;
+    if (photon::mask::needsGuide(masks))
+      guide = photon::mask::makeGuide(src, width, height, 3);
+    maskField = photon::mask::composite(
+        masks, maskMap,
+        photon::mask::Grid{QRectF(0, 0, 1, 1),
+                           std::max(1, int(std::lround(width * cellScale))),
+                           std::max(1, int(std::lround(height * cellScale)))},
+        -1, nullptr, guide.isEmpty() ? nullptr : &guide);
+  }
+  stage("masks");
+  const bool haveMasks = !maskField.isEmpty();
+  // Channels some visible mask changes (gates below widen with them).
+  auto maskHas = [&](photon::mask::Channel c) {
+    return haveMasks && maskField.slot(c) >= 0;
+  };
+  const bool maskFullRes = haveMasks && maskField.grid.width == width &&
+                           maskField.grid.height == height;
+  auto maskValues = [&](int x, int y, float* out) {
+    if (maskFullRes)
+      maskField.valuesAt(x, y, out);
+    else
+      maskField.sample((x + 0.5f) / width, (y + 0.5f) / height, out);
+  };
+  // The white balance and exposure of one pixel, with its local deltas.
+  struct PixelTone {
+    float rWb, gWb, bWb, expMult, ev;
+  };
+  auto pixelTone = [&](const float* local) {
+    if (!local) return PixelTone{r_wb, g_wb, b_wb, exp_mult, exp};
+    const float ev = exp + local[photon::mask::Exposure];
+    return PixelTone{
+        r_wb * std::exp(local[photon::mask::WbR]),
+        g_wb * std::exp(local[photon::mask::WbG]),
+        b_wb * std::exp(local[photon::mask::WbB]),
+        local[photon::mask::Exposure] != 0.0f
+            ? std::pow(2.0f, ev > 0.0f ? ev * 0.85f : ev)
+            : exp_mult,
+        ev};
+  };
+
   // Sharpen mask inputs (Scharr edge mask + focus gate) on the prepared
   // source's linear luma, like compute_edge_mask / compute_focus_gate.
+  const bool anySharpness =
+      fxSharpness != 0.0f || maskHas(photon::mask::Sharpness);
   const bool needSharpenMask =
-      fxSharpness != 0.0f && (fxSharpenMask > 0.0f || fxFocusDetect > 0.0f);
+      anySharpness && (fxSharpenMask > 0.0f || fxFocusDetect > 0.0f);
   std::vector<float> fxLuma;
   std::vector<float> fxEdgeRaw;
   if (needSharpenMask) {
@@ -1459,7 +1580,10 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
   // 0 EV - exactly what the preview computes (RawEngine::updateToneMask).
   photon::tone::ToneMask toneMask;
   if (high != 0.0f || shad != 0.0f || whites != 0.0f || blacks != 0.0f ||
-      clarity != 0.0f) {  // (Clarity works against the tone mask too)
+      clarity != 0.0f ||  // (Clarity works against the tone mask too)
+      maskHas(photon::mask::Highlights) || maskHas(photon::mask::Shadows) ||
+      maskHas(photon::mask::Whites) || maskHas(photon::mask::Blacks) ||
+      maskHas(photon::mask::Clarity)) {
     const float wbMul[3] = {r_wb, g_wb, b_wb};
     toneMask = photon::tone::computeToneMask(src, width, height, 3, wbMul);
   }
@@ -1470,17 +1594,20 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
   // exposure (the GPU log pass), blurred in log with the GPU taps, so the
   // export matches the preview (blurring linear RGB first biased it dark).
   std::vector<float> fineLogImg, coarseLogImg;
-  if (shad > 0.0f) {
+  if (shad > 0.0f || maskHas(photon::mask::Shadows)) {
     std::vector<float> logImg(size_t(width) * size_t(height));
     std::vector<int> logRows(height);
     std::iota(logRows.begin(), logRows.end(), 0);
     QtConcurrent::blockingMap(logRows, [&](int y) {
+      float local[photon::mask::kChannelCount];
       for (int x = 0; x < width; ++x) {
         const size_t i = size_t(y) * width + x;
+        if (haveMasks) maskValues(x, y, local);
+        const PixelTone t = pixelTone(haveMasks ? local : nullptr);
         const Vec3fCpp pass = photon001_wb_exposure_cpp(
             Vec3fCpp{linearLut[src[i * 3]], linearLut[src[i * 3 + 1]],
                      linearLut[src[i * 3 + 2]]},
-            r_wb, g_wb, b_wb, exp_mult, exp);
+            t.rWb, t.gWb, t.bWb, t.expMult, t.ev);
         logImg[i] =
             photon001_encode_log_luma_cpp(photon001_working_luma_linear_cpp(pass));
       }
@@ -1520,8 +1647,11 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
         progress(prepEnd + (1.0f - prepEnd) * float(done) / float(height));
     }
     uchar* scanline = output.scanLine(y);
+    float local[photon::mask::kChannelCount] = {};
     for (int x = 0; x < width; ++x) {
       int i = y * width + x;
+      if (haveMasks) maskValues(x, y, local);
+      const PixelTone tone = pixelTone(haveMasks ? local : nullptr);
       // 0. Initial sRGB to Linear (Since RawEngine develops with default gamma)
       float r = linearLut[src[i * 3]];
       float g = linearLut[src[i * 3 + 1]];
@@ -1537,12 +1667,18 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
       // 0.5 Local contrast effects before white balance (shader order):
       // Sharpness (gated by edge mask x focus gate), Structure, Dehaze, Centrè.
       Vec3fCpp color{r, g, b};
-      if (fxSharpness != 0.0f || fxStructure != 0.0f) {
+      // Brush masks: this pixel's local amounts (slider units).
+      auto mixed = [&](float global, photon::mask::Channel c) {
+        return haveMasks ? std::clamp(global + local[c], -100.0f, 100.0f)
+                         : global;
+      };
+      const float pxSharpness = mixed(fxSharpness, photon::mask::Sharpness);
+      if (pxSharpness != 0.0f || fxStructure != 0.0f) {
         const Vec3fCpp blurred{
             mix_local(blurredFine.r, blurredCoarse.r, 0.35f),
             mix_local(blurredFine.g, blurredCoarse.g, 0.35f),
             mix_local(blurredFine.b, blurredCoarse.b, 0.35f)};
-        if (fxSharpness != 0.0f) {
+        if (pxSharpness != 0.0f) {
           float finalMask = 1.0f;
           if (needSharpenMask) {
             float edgeMask = 1.0f;
@@ -1573,28 +1709,35 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
             finalMask = edgeMask * focusGate;
           }
           const Vec3fCpp sharpened = fx_local_contrast_cpp(
-              color, blurred, fxSharpness / 100.0f, 0);
+              color, blurred, pxSharpness / 100.0f, 0);
           color = Vec3fCpp{mix_local(color.r, sharpened.r, finalMask),
                            mix_local(color.g, sharpened.g, finalMask),
                            mix_local(color.b, sharpened.b, finalMask)};
         }
         color = fx_local_contrast_cpp(color, blurred, fxStructure / 100.0f, 1);
       }
-      color = fx_dehaze_cpp(color, fxDehaze / 100.0f);
+      color = fx_dehaze_cpp(color,
+                            mixed(fxDehaze, photon::mask::Dehaze) / 100.0f);
       color = fx_centre_cpp(color, fxCentre, u, v);
 
       // 1. WB & Exposure (gain + highlight roll-off, shared ToneMath)
-      color = photon001_wb_exposure_cpp(color, r_wb, g_wb, b_wb, exp_mult, exp);
+      color = photon001_wb_exposure_cpp(color, tone.rWb, tone.gWb, tone.bWb,
+                                        tone.expMult, tone.ev);
       // The tone math reads the pixel before the local-contrast effects,
       // like the GPU log pass.
       const Vec3fCpp tonePass = photon001_wb_exposure_cpp(
-          Vec3fCpp{r, g, b}, r_wb, g_wb, b_wb, exp_mult, exp);
+          Vec3fCpp{r, g, b}, tone.rWb, tone.gWb, tone.bWb, tone.expMult,
+          tone.ev);
       const bool haveDetail = !fineLogImg.empty();
       color = apply_photon001_tone_ranges_cpp(
           color, tonePass, haveDetail ? fineLogImg[size_t(i)] : NAN,
-          haveDetail ? coarseLogImg[size_t(i)] : NAN, high / 100.0f,
-          shad / 100.0f, whites / 100.0f, blacks / 100.0f, clarity / 100.0f,
-          sceneStats, toneBandScale, toneMask.sample(u, v), exp, hlCenter);
+          haveDetail ? coarseLogImg[size_t(i)] : NAN,
+          mixed(high, photon::mask::Highlights) / 100.0f,
+          mixed(shad, photon::mask::Shadows) / 100.0f,
+          mixed(whites, photon::mask::Whites) / 100.0f,
+          mixed(blacks, photon::mask::Blacks) / 100.0f,
+          mixed(clarity, photon::mask::Clarity) / 100.0f,
+          sceneStats, toneBandScale, toneMask.sample(u, v), tone.ev, hlCenter);
 
       // Calibration (scene-linear, before the tone curve)
       photon::calibration::apply(calib, color.r, color.g, color.b);
@@ -1603,9 +1746,10 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
       r = std::max(0.0f, color.r);
       g = std::max(0.0f, color.g);
       b = std::max(0.0f, color.b);
-      if (std::abs(con - 1.0f) > 0.001f) {
+      const float pxCon = con + local[photon::mask::Contrast];
+      if (std::abs(pxCon - 1.0f) > 0.001f) {
         const float lumaC = get_luma_cpp(r, g, b);
-        const float target = photon::tone::contrastLuma(lumaC, con);
+        const float target = photon::tone::contrastLuma(lumaC, pxCon);
         apply_luma_target_cpp(r, g, b, lumaC, target);
       }
 
@@ -1710,14 +1854,15 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
       }
 
       // 7. Saturation & Vibrance (Global) — perceptual chroma scaling in OKLab
+      const float pxSat = sat_global + local[photon::mask::Saturation];
       if (!bw_enabled &&
-          (std::abs(sat_global) > 0.001f || std::abs(vib_global) > 0.001f)) {
+          (std::abs(pxSat) > 0.001f || std::abs(vib_global) > 0.001f)) {
         OklabCpp lab = linear_rgb_to_oklab_cpp(std::max(0.0f, r),
                                                 std::max(0.0f, g),
                                                 std::max(0.0f, b));
         const float hueOk = std::atan2(lab.b, lab.a);
         float chroma = std::sqrt(lab.a * lab.a + lab.b * lab.b);
-        chroma *= std::max(1.0f + (sat_global / 100.0f), 0.0f);
+        chroma *= std::max(1.0f + (pxSat / 100.0f), 0.0f);
         const float satNorm = std::clamp(chroma / 0.32f, 0.0f, 1.0f);
         chroma *=
             std::max(1.0f + (vib_global / 100.0f) * (1.0f - satNorm), 0.0f);

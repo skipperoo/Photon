@@ -148,6 +148,14 @@ T.Dialog {
             ]
         },
         {
+            // Tied to one photo's content: unselected unless picked.
+            "label": "Local adjustments",
+            "items": [
+                { "key": "masks", "label": "Brush masks", "defaultOff": true },
+                { "key": "spots", "label": "Spot removal", "defaultOff": true }
+            ]
+        },
+        {
             "label": "Detail",
             "items": [
                 { "key": "sharpness", "label": "Sharpness" },
@@ -236,9 +244,20 @@ T.Dialog {
         var next = {}
         var keys = allSettingKeys()
         for (var i = 0; i < keys.length; i++) {
-            next[keys[i]] = selectAll
+            next[keys[i]] = selectAll && !itemDefaultOff(keys[i])
         }
         selectedState = next
+    }
+
+    function itemDefaultOff(key) {
+        for (var s = 0; s < sectionDefinitions.length; s++) {
+            var items = sectionDefinitions[s].items
+            for (var j = 0; j < items.length; j++) {
+                if (items[j].key === key)
+                    return items[j].defaultOff === true
+            }
+        }
+        return false
     }
 
     function openForSettings(settings) {

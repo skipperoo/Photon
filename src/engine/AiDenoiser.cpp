@@ -62,16 +62,6 @@ constexpr float kLinearGainMaxDeviation = 0.3f;
 
 int modelIndex(Model m) { return m == Model::Bayer ? 0 : 1; }
 
-// Folders searched for the model files, in order.
-QStringList modelSearchDirs() {
-  QStringList dirs;
-  const QString env = qEnvironmentVariable("PHOTON_AI_MODEL_DIR");
-  if (!env.isEmpty()) dirs << env;
-  const QString app = QCoreApplication::applicationDirPath();
-  dirs << app + QStringLiteral("/models") << app + QStringLiteral("/../models")
-       << app + QStringLiteral("/../share/photon/models");
-  return dirs;
-}
 #endif
 
 void log(const QString& msg, LogLevel level = PHOTON_INFO) {
@@ -733,9 +723,49 @@ class Engine {
     return runOn(n.useGpu ? *n.gpu : *n.cpu, m, in, out);
   }
 
+  // The Vulkan device for other ncnn models (segmentation), following the
+  // same preference, environment override and crash marker as AI denoise:
+  // -1 for the CPU. `release` frees the caller's GPU nets; it runs before the
+  // shared instance is destroyed at exit.
+  int gpuForOtherModels(const std::function<void()>& release, QString* name) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_shutdown) return -1;
+    const QString forced =
+        qEnvironmentVariable("PHOTON_AI_DENOISE_DEVICE").toLower();
+    if (forced == QLatin1String("cpu") ||
+        (forced.isEmpty() &&
+         m_preference.compare(QLatin1String("CPU"), Qt::CaseInsensitive) == 0))
+      return -1;
+    if (QFileInfo::exists(gpuCrashMarker())) return -1;
+    {
+      QFile f(gpuCrashMarker());
+      if (f.open(QIODevice::WriteOnly)) f.write("ncnn GPU init in progress\n");
+    }
+    ensureGpuInstanceLocked();
+    QFile::remove(gpuCrashMarker());
+    const QString wanted =
+        m_preference.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0 ||
+                m_preference.isEmpty() || forced == QLatin1String("gpu")
+            ? QString()
+            : m_preference;
+    const int best = bestGpu(wanted);
+    if (best < 0) return -1;
+    // Auto: a discrete GPU only. An integrated one ran the segmentation
+    // models 2x slower than the CPU (UHD 630: ISNet 3.3 s vs 1.5 s), after
+    // ~6 s of pipeline compilation.
+    if (wanted.isEmpty() && forced != QLatin1String("gpu") &&
+        ncnn::get_gpu_info(best).type() != 0)
+      return -1;
+    if (release) m_releaseHooks.push_back(release);
+    if (name) *name = QString::fromUtf8(ncnn::get_gpu_info(best).device_name());
+    return best;
+  }
+
   void shutdown() {
     std::lock_guard<std::mutex> lock(m_mutex);
     releaseNets();
+    for (const auto& release : m_releaseHooks) release();
+    m_releaseHooks.clear();
     if (m_gpuInstanceCreated) {
       ncnn::destroy_gpu_instance();
       m_gpuInstanceCreated = false;
@@ -956,7 +986,7 @@ class Engine {
     QFile::remove(marker);  // survived: the GPU path is safe to try again
   }
 
-  void tryGpuUnguarded(bool forceGpu, const QString& wantedName) {
+  void ensureGpuInstanceLocked() {
     if (!m_gpuInstanceCreated) {
       ncnn::create_gpu_instance();
       m_gpuInstanceCreated = true;
@@ -971,6 +1001,10 @@ class Engine {
       exitHookInstalled = true;
       std::atexit([]() { Engine::instance().shutdown(); });
     }
+  }
+
+  // The discrete GPU first, then an integrated one; or the named device.
+  static int bestGpu(const QString& wantedName) {
     const int count = ncnn::get_gpu_count();
     int best = -1;
     int bestRank = 99;
@@ -989,6 +1023,12 @@ class Engine {
         best = i;
       }
     }
+    return best;
+  }
+
+  void tryGpuUnguarded(bool forceGpu, const QString& wantedName) {
+    ensureGpuInstanceLocked();
+    const int best = bestGpu(wantedName);
     if (best < 0) {
       log(QStringLiteral("no usable Vulkan GPU for AI denoise; using the CPU"));
       return;
@@ -1069,6 +1109,7 @@ class Engine {
   bool m_gpuInstanceCreated = false;
   QString m_gpuName;
   ModelNet m_nets[2];
+  std::vector<std::function<void()>> m_releaseHooks;
 };
 
 // 3x3 least-squares fit y = M x over the sample pairs (row-major M).
@@ -1529,6 +1570,9 @@ QString modelFingerprint(Model model) {
   return Engine::instance().fingerprint(model);
 }
 void shutdown() { Engine::instance().shutdown(); }
+int gpuForOtherModels(const std::function<void()>& release, QString* name) {
+  return Engine::instance().gpuForOtherModels(release, name);
+}
 void setDevicePreference(const QString& preference, bool userChanged) {
   Engine::instance().setDevicePreference(preference, userChanged);
 }
@@ -1690,6 +1734,7 @@ QString deviceDescription(Model) { return QString(); }
 QString modelFingerprint(Model) { return QString(); }
 void shutdown() {}
 void setDevicePreference(const QString&, bool) {}
+int gpuForOtherModels(const std::function<void()>&, QString*) { return -1; }
 bool modelForRaw(const QString&, Model&) { return false; }
 bool isSupportedRaw(const QString&) { return false; }
 
@@ -1763,6 +1808,16 @@ bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
                 float(std::clamp(lumaPct, 0.0, 100.0) / 100.0),
                 float(std::clamp(colorPct, 0.0, 100.0) / 100.0));
   return true;
+}
+
+QStringList modelSearchDirs() {
+  QStringList dirs;
+  const QString env = qEnvironmentVariable("PHOTON_AI_MODEL_DIR");
+  if (!env.isEmpty()) dirs << env;
+  const QString app = QCoreApplication::applicationDirPath();
+  dirs << app + QStringLiteral("/models") << app + QStringLiteral("/../models")
+       << app + QStringLiteral("/../share/photon/models");
+  return dirs;
 }
 
 }  // namespace photon::ai

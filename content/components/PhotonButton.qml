@@ -36,6 +36,8 @@ Button {
             font: fontType
             color: {
                 if (control.variantDestructive) return "#ffffff"
+                // Ghost buttons sit on the panel: panel text, dimmed when off.
+                if (control.variantGhost) return control.enabled ? Theme.foreground : Theme.mutedFg
                 if (control.variantOutline) return Theme.foreground
                 return Theme.primaryFg
             }
@@ -54,7 +56,8 @@ Button {
         border.width: control.variantOutline ? 1 : 0
         border.color: Theme.border
             color: {
-                if (control.variantGhost) return "transparent"
+                if (control.variantGhost)
+                    return control.enabled && (control.down || control.hovered) ? Theme.highlight : "transparent"
                 if (!control.enabled) return Theme.mutedFg
                 if (control.variantDestructive) {
                 return control.down ? Qt.darker(Theme.destructive, 1.2) :

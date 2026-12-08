@@ -22,7 +22,12 @@ add_executable(tst_RawEngine
     ../src/engine/Denoiser.h
     ../src/engine/AiDenoiser.cpp
     ../src/engine/AiDenoiser.h
+    ../src/engine/AiSegmenter.cpp
+    ../src/engine/AiSegmenter.h
     ../src/engine/ToneMask.cpp
+    ../src/engine/Mask.cpp
+    ../src/engine/MaskRenderer.cpp
+    ../src/engine/Spot.cpp
     ../src/engine/ToneMask.h
  ../src/engine/GpuSearcher.cpp
  ../src/engine/GpuSearcher.h
@@ -147,7 +152,12 @@ add_executable(tst_AppStateManager
  ../src/engine/Denoiser.h
  ../src/engine/AiDenoiser.cpp
  ../src/engine/AiDenoiser.h
+ ../src/engine/AiSegmenter.cpp
+ ../src/engine/AiSegmenter.h
  ../src/engine/ToneMask.cpp
+ ../src/engine/Mask.cpp
+ ../src/engine/MaskRenderer.cpp
+    ../src/engine/Spot.cpp
  ../src/engine/ToneMask.h
  ../src/engine/GpuSearcher.cpp
  ../src/engine/GpuSearcher.h
@@ -296,3 +306,58 @@ add_test(NAME tst_PresetManager COMMAND tst_PresetManager)
 add_test(NAME tst_AppStateManager COMMAND tst_AppStateManager)
 add_test(NAME tst_ImageDecoder COMMAND tst_ImageDecoder)
 add_test(NAME tst_RemoteHttp COMMAND tst_RemoteHttp)
+add_test(NAME tst_Mask COMMAND tst_Mask)
+
+add_executable(tst_Mask
+    auto/tst_Mask.cpp
+    ../src/engine/Mask.cpp
+    ../src/engine/Mask.h
+    ../src/engine/MaskRenderer.cpp
+    ../src/engine/Spot.cpp
+    ../src/engine/MaskRenderer.h
+    ../src/managers/LogManager.cpp
+    ../src/managers/LogManager.h
+)
+target_link_libraries(tst_Mask PRIVATE Qt6::Test Qt6::Gui Qt6::Concurrent)
+target_include_directories(tst_Mask PRIVATE ../src)
+
+add_test(NAME tst_AiSegmenter COMMAND tst_AiSegmenter)
+# The AI-model checks run when the configure step staged the models.
+set_tests_properties(tst_AiSegmenter PROPERTIES
+    ENVIRONMENT "PHOTON_AI_MODEL_DIR=${CMAKE_BINARY_DIR}/models")
+
+add_executable(tst_AiSegmenter
+    auto/tst_AiSegmenter.cpp
+    ../src/engine/AiSegmenter.cpp
+    ../src/engine/AiSegmenter.h
+    ../src/engine/AiDenoiser.cpp
+    ../src/engine/AiDenoiser.h
+    ../src/engine/Denoiser.cpp
+    ../src/engine/Denoiser.h
+    ../src/engine/GpuSearcher.cpp
+    ../src/engine/GpuSearcher.h
+    ../src/engine/GpuChromaFilter.cpp
+    ../src/engine/GpuChromaFilter.h
+    ../src/engine/VulkanComputeContext.cpp
+    ../src/engine/VulkanComputeContext.h
+    ../src/engine/Mask.cpp
+    ../src/engine/Mask.h
+    ../src/managers/LogManager.cpp
+    ../src/managers/LogManager.h
+)
+if(WIN32)
+    target_link_libraries(tst_AiSegmenter PRIVATE ${LibRaw_LIBRARIES})
+    target_include_directories(tst_AiSegmenter PRIVATE ${LibRaw_INCLUDE_DIR})
+endif()
+target_link_libraries(tst_AiSegmenter PRIVATE Qt6::Test Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent
+                      Vulkan::Vulkan ${LIBRAW_LIBRARIES})
+target_include_directories(tst_AiSegmenter PRIVATE ../src ../src/engine ${CMAKE_BINARY_DIR} ${LIBRAW_INCLUDE_DIRS})
+if(TARGET ncnn)
+    target_link_libraries(tst_AiSegmenter PRIVATE ncnn)
+    target_compile_definitions(tst_AiSegmenter PRIVATE PHOTON_HAS_AI_DENOISE=1)
+endif()
+if(NOT MSVC)
+    target_compile_options(tst_AiSegmenter PRIVATE -mavx2 -mfma)
+else()
+    target_compile_options(tst_AiSegmenter PRIVATE /arch:AVX2)
+endif()

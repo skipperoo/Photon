@@ -111,6 +111,8 @@ qt_add_executable(Photon
     src/engine/DenoiseChroma.h
     src/engine/AiDenoiser.cpp
     src/engine/AiDenoiser.h
+    src/engine/AiSegmenter.cpp
+    src/engine/AiSegmenter.h
     src/engine/GpuSearcher.cpp
     src/engine/GpuSearcher.h
     src/engine/GpuChromaFilter.cpp
@@ -137,7 +139,15 @@ qt_add_executable(Photon
     src/engine/FileNames.h
     src/engine/ToneMask.cpp
     src/engine/ToneMask.h
+    src/engine/Mask.cpp
+    src/engine/Mask.h
+    src/engine/MaskRenderer.cpp
+        src/engine/Spot.cpp
+    src/engine/MaskRenderer.h
+        src/engine/Spot.h
     src/components/ToneMaskProvider.h
+    src/components/MaskTexture.cpp
+    src/components/MaskTexture.h
     src/engine/VulkanComputeContext.cpp
     src/engine/VulkanComputeContext.h
     src/engine/patch_search.comp
@@ -229,8 +239,18 @@ qt_add_qml_module(Photon
         src/engine/Denoiser.h
         src/engine/AiDenoiser.cpp
         src/engine/AiDenoiser.h
+        src/engine/AiSegmenter.cpp
+        src/engine/AiSegmenter.h
         src/engine/ToneMask.cpp
         src/engine/ToneMask.h
+        src/engine/Mask.cpp
+        src/engine/Mask.h
+        src/engine/MaskRenderer.cpp
+        src/engine/Spot.cpp
+        src/engine/MaskRenderer.h
+        src/engine/Spot.h
+        src/components/MaskTexture.cpp
+        src/components/MaskTexture.h
         src/engine/GpuSearcher.cpp
         src/engine/GpuSearcher.h
         src/engine/GpuChromaFilter.cpp
@@ -303,6 +323,11 @@ qt_add_qml_module(Photon
         content/components/PhotoContextMenu.qml
         content/components/MetadataPanel.qml
         content/components/ExportPanel.qml
+        content/components/MasksPanel.qml
+        content/components/MaskOverlay.qml
+        content/components/MaskHandles.qml
+        content/components/RetouchPanel.qml
+        content/components/SpotOverlay.qml
         content/theme/Theme.qml
     RESOURCES
         assets/fonts/InstrumentSans-SemiBold.ttf
@@ -323,6 +348,8 @@ qt_add_qml_module(Photon
         assets/icons/info.svg
         assets/icons/settings.svg
         assets/icons/crop.svg
+        assets/icons/brush.svg
+        assets/icons/bandage.svg
         assets/icons/telescope.svg
         assets/icons/bookmark.svg
         assets/icons/library.svg
@@ -480,6 +507,7 @@ if(PHOTON_ENABLE_AI_DENOISE)
     target_link_libraries(Photon PRIVATE ncnn)
     target_compile_definitions(Photon PRIVATE PHOTON_HAS_AI_DENOISE=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiDenoiseModel.cmake)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiMaskModels.cmake)
 endif()
 
 install(TARGETS Photon

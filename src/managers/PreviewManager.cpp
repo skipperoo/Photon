@@ -192,7 +192,7 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
 
   // 1. Load Sidecar Edits
   QJsonObject lastState =
-      photon::editstack::currentState(photon::editstack::load(rawPath).entries);
+      photon::editstack::renderState(photon::editstack::load(rawPath).entries);
 
   // Camera look, like the export.
   photon::cameralook::applyToSettings(rawPath, lastState);
@@ -201,6 +201,9 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
   QImage result;
   lastState["denoiseSecondPass"] =
       ::AppStateManager::instance()->previewDenoiseFull();
+  // AI masks from the editor's cached rasters (never run a model here).
+  lastState["sourcePath"] = rawPath;
+  lastState["aiMaskCompute"] = false;
   QRhi* rhi = skipGpu ? nullptr : m_rhi;
   QQuickWindow* win = skipGpu ? nullptr : m_window;
 

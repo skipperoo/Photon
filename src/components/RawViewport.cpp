@@ -378,6 +378,35 @@ RawViewport::RawViewport(QQuickItem* parent) : QQuickItem(parent) {
     m_textureDirty = true;
     update();
   });
+  connect(&m_engine, &RawEngine::masksChanged, this,
+          &RawViewport::masksChanged);
+  connect(&m_engine, &RawEngine::aiMaskStateChanged, this,
+          &RawViewport::aiMaskStateChanged);
+  connect(&m_engine, &RawEngine::masksChanged, this,
+          &RawViewport::scheduleMaskDetail);
+  connect(&m_engine, &RawEngine::spotsChanged, this, &RawViewport::spotsChanged);
+  connect(&m_engine, &RawEngine::selectedSpotChanged, this,
+          &RawViewport::selectedSpotChanged);
+  connect(&m_engine, &RawEngine::selectedMaskChanged, this,
+          &RawViewport::selectedMaskChanged);
+  m_maskDetailTimer.setSingleShot(true);
+  m_maskDetailTimer.setInterval(60);
+  connect(&m_maskDetailTimer, &QTimer::timeout, this,
+          &RawViewport::updateMaskDetail);
+  connect(this, &RawViewport::imageRectChanged, this,
+          &RawViewport::scheduleMaskDetail);
+  connect(this, &RawViewport::imageRectChanged, this,
+          &RawViewport::brushScaleChanged);
+  connect(&m_engine, &RawEngine::maskFrameChanged, this,
+          &RawViewport::brushScaleChanged);
+  connect(&m_engine, &RawEngine::maskFrameChanged, this,
+          &RawViewport::scheduleMaskDetail);
+  connect(&m_engine, &RawEngine::imageLoaded, this,
+          &RawViewport::scheduleMaskDetail);
+  connect(this, &QQuickItem::widthChanged, this,
+          &RawViewport::scheduleMaskDetail);
+  connect(this, &QQuickItem::heightChanged, this,
+          &RawViewport::scheduleMaskDetail);
   connect(&m_engine, &RawEngine::toneMaskChanged, this,
           &RawViewport::toneMaskChanged);
   connect(&m_engine, &RawEngine::denoisingFinished, this,
@@ -1766,3 +1795,154 @@ QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
 }
 
 void RawViewport::releaseResources() { m_engine.releaseGpuResources(); }
+
+// --- Brush masks -------------------------------------------------------------
+
+QPointF RawViewport::viewToFrame(qreal x, qreal y) const {
+  if (m_imageRect.width() <= 0.0 || m_imageRect.height() <= 0.0)
+    return QPointF(-1, -1);
+  return QPointF((x - m_imageRect.x()) / m_imageRect.width(),
+                 (y - m_imageRect.y()) / m_imageRect.height());
+}
+
+bool RawViewport::addMaskObjectPoint(int index, int component, qreal x, qreal y,
+                                     bool positive) {
+  return m_engine.addMaskObjectPoint(index, component, viewToFrame(x, y), positive);
+}
+
+QVariantMap RawViewport::sampleMaskGuideAt(qreal x, qreal y) const {
+  return m_engine.sampleMaskGuide(viewToFrame(x, y));
+}
+
+QPointF RawViewport::sourceToView(qreal sx, qreal sy) const {
+  const QPointF f =
+      const_cast<RawEngine&>(m_engine).maskRenderer()->frame().toFrame(QPointF(sx, sy));
+  return QPointF(m_imageRect.x() + f.x() * m_imageRect.width(),
+                 m_imageRect.y() + f.y() * m_imageRect.height());
+}
+
+QPointF RawViewport::viewToSource(qreal x, qreal y) const {
+  return const_cast<RawEngine&>(m_engine).maskRenderer()->frame().toSource(
+      viewToFrame(x, y));
+}
+
+QVariantMap RawViewport::radialHandles(int index, int component) const {
+  QVariantMap out;
+  const QVariantList masks = m_engine.masks();
+  if (index < 0 || index >= masks.size()) return out;
+  const QVariantList comps =
+      masks.at(index).toMap().value(QStringLiteral("components")).toList();
+  if (component < 0 || component >= comps.size()) return out;
+  const photon::mask::Component c = photon::mask::componentFromJson(
+      QJsonObject::fromVariantMap(comps.at(component).toMap()));
+  const QSizeF s = const_cast<RawEngine&>(m_engine).maskRenderer()->frame().sourceSize;
+  if (s.isEmpty()) return out;
+  const double L = std::max(s.width(), s.height());
+  const double th = c.angle * M_PI / 180.0;
+  const QPointF cp(c.center.x() * s.width(), c.center.y() * s.height());
+  const QPointF xp = cp + QPointF(std::cos(th), std::sin(th)) * c.radiusX * L;
+  const QPointF yp = cp + QPointF(-std::sin(th), std::cos(th)) * c.radiusY * L;
+  auto view = [&](const QPointF& px) {
+    return sourceToView(px.x() / s.width(), px.y() / s.height());
+  };
+  const QPointF vc = view(cp), vx = view(xp), vy = view(yp);
+  out[QStringLiteral("cx")] = vc.x();
+  out[QStringLiteral("cy")] = vc.y();
+  out[QStringLiteral("xx")] = vx.x();
+  out[QStringLiteral("xy")] = vx.y();
+  out[QStringLiteral("yx")] = vy.x();
+  out[QStringLiteral("yy")] = vy.y();
+  return out;
+}
+
+void RawViewport::setRadialHandles(int index, int component, qreal cx, qreal cy,
+                                   qreal xx, qreal xy, qreal yx, qreal yy) {
+  const QSizeF s = m_engine.maskRenderer()->frame().sourceSize;
+  if (s.isEmpty()) return;
+  const double L = std::max(s.width(), s.height());
+  auto px = [&](qreal x, qreal y) {
+    const QPointF n = viewToSource(x, y);
+    return QPointF(n.x() * s.width(), n.y() * s.height());
+  };
+  const QPointF c = px(cx, cy), xh = px(xx, xy), yh = px(yx, yy);
+  const QPointF ex = xh - c, ey = yh - c;
+  QVariantMap v;
+  v[QStringLiteral("cx")] = c.x() / s.width();
+  v[QStringLiteral("cy")] = c.y() / s.height();
+  v[QStringLiteral("rx")] = std::max(1e-3, std::hypot(ex.x(), ex.y()) / L);
+  v[QStringLiteral("ry")] = std::max(1e-3, std::hypot(ey.x(), ey.y()) / L);
+  v[QStringLiteral("angle")] = std::atan2(ex.y(), ex.x()) * 180.0 / M_PI;
+  m_engine.setMaskComponent(index, component, v);
+}
+
+bool RawViewport::beginMaskStroke(qreal x, qreal y, qreal radius,
+                                  qreal feather, qreal flow, bool erase,
+                                  qreal pressure) {
+  const bool ok = m_engine.beginMaskStroke(viewToFrame(x, y), float(radius),
+                                           float(feather), float(flow), erase,
+                                           float(pressure));
+  if (ok) emit maskPaintingChanged();
+  return ok;
+}
+
+void RawViewport::addMaskStrokePoint(qreal x, qreal y, qreal pressure) {
+  m_engine.addMaskStrokePoint(viewToFrame(x, y), float(pressure));
+}
+
+void RawViewport::endMaskStroke() {
+  if (!m_engine.maskPainting()) return;
+  m_engine.endMaskStroke();
+  emit maskPaintingChanged();
+}
+
+qreal RawViewport::brushScale() const {
+  return m_engine.maskRadiusInFrame(1.0) * m_imageRect.width();
+}
+
+void RawViewport::scheduleMaskDetail() {
+  if (!m_maskDetailTimer.isActive()) m_maskDetailTimer.start();
+}
+
+void RawViewport::updateMaskDetail() {
+  MaskRenderer* renderer = m_engine.maskRenderer();
+  const QSizeF frame = renderer->frame().frameSize;
+  const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+  photon::mask::Grid grid;  // empty: base level only
+  if (!m_engine.masks().isEmpty() && frame.width() > 0.0 &&
+      m_imageRect.width() > 0.0) {
+    // Screen pixels per frame pixel, and the base level's cells per frame
+    // pixel: the detail level is needed only when the screen is finer.
+    const double screen = m_imageRect.width() * dpr / frame.width();
+    const double base = std::min(
+        1.0, MaskRenderer::kBaseLongEdge / std::max(frame.width(), frame.height()));
+    if (screen > base * 1.25) {
+      const QRectF visible = visibleImageRect();
+      const double density = std::min(screen, 1.0);  // cells per frame pixel
+      // Keep the current detail level while the view stays inside it at a
+      // similar resolution.
+      const photon::mask::Grid& current = renderer->detailGrid();
+      if (!current.isEmpty() && current.roi.contains(visible)) {
+        const double currentDensity =
+            current.width / (current.roi.width() * frame.width());
+        if (currentDensity > density * 0.8 && currentDensity < density * 1.25)
+          return;
+      }
+      QRectF roi = visible;
+      // A margin around the view, so a short pan stays inside it.
+      roi.adjust(-0.25 * roi.width(), -0.25 * roi.height(),
+                 0.25 * roi.width(), 0.25 * roi.height());
+      roi = roi.intersected(QRectF(0, 0, 1, 1));
+      double w = roi.width() * frame.width() * density;
+      double h = roi.height() * frame.height() * density;
+      constexpr double kMaxCells = 12.0e6;
+      if (w * h > kMaxCells) {
+        const double k = std::sqrt(kMaxCells / (w * h));
+        w *= k;
+        h *= k;
+      }
+      grid = photon::mask::Grid{roi, std::max(1, int(std::lround(w))),
+                                std::max(1, int(std::lround(h)))};
+    }
+  }
+  renderer->setDetailGrid(grid);
+}

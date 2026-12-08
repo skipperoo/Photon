@@ -154,6 +154,17 @@ Status obtainProduct(const QString& path, Product& out, bool computeIfMissing,
 // Release GPU resources (call once at application exit).
 void shutdown();
 
+// Folders searched for the AI model files, in order (PHOTON_AI_MODEL_DIR,
+// then next to the executable).
+QStringList modelSearchDirs();
+
+// The Vulkan device other ncnn models (segmentation) should use, per the
+// same Settings choice, PHOTON_AI_DENOISE_DEVICE and GPU crash marker as AI
+// denoise; -1 for the CPU. In Auto only a discrete GPU (integrated ones are
+// slower than the CPU for these models). The instance is shared: `release` (free the
+// caller's GPU nets) runs before it is destroyed. Requires ncnn.
+int gpuForOtherModels(const std::function<void()>& release, QString* name);
+
 // Device for AI denoise: "Auto" (fastest correct device), "CPU", or a GPU by
 // its Vulkan device name. Applied lazily (next tile). `userChanged` clears a
 // leftover GPU crash marker so an explicit choice is retried.

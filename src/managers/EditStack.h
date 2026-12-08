@@ -92,7 +92,10 @@ inline Loaded load(const QString& imagePath) {
 
 // Writes a photo's sidecar atomically: the old file stays intact until the
 // new one is complete (a crash or full disk never leaves it half written).
-inline bool save(const QString& imagePath, const QJsonArray& entries) {
+inline void internStrokes(QJsonArray& arr);
+
+inline bool save(const QString& imagePath, QJsonArray entries) {
+  internStrokes(entries);
   const QString path = sidecarPath(imagePath);
   if (path.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath()))
     return false;
@@ -136,14 +139,102 @@ inline QJsonObject currentState(const QJsonArray& arr) {
   return i >= 0 ? arr.at(i).toObject() : QJsonObject();
 }
 
+// Brush-mask strokes are stored once, in a pool in the marker
+// ({"__index": i, "__strokes": {"<id>": stroke, ...}}); each state's
+// "masks" refers to them by id ("strokes": ["s1", "s2"]), so the full-state
+// history does not copy every stroke into every step.
+inline QJsonObject strokePool(const QJsonArray& arr) {
+  if (arr.isEmpty()) return QJsonObject();
+  const QJsonObject last = arr.last().toObject();
+  return isMarker(last) ? last.value(QStringLiteral("__strokes")).toObject()
+                        : QJsonObject();
+}
+
+// `state` with each mask's stroke ids replaced by the strokes from `pool`
+// (ids missing from the pool are dropped; inline strokes stay).
+inline QJsonObject resolveStrokes(QJsonObject state, const QJsonObject& pool) {
+  const QJsonArray masks = state.value(QStringLiteral("masks")).toArray();
+  if (masks.isEmpty()) return state;
+  QJsonArray resolved;
+  for (const QJsonValue& m : masks) {
+    QJsonObject mask = m.toObject();
+    QJsonArray strokes;
+    for (const QJsonValue& s : mask.value(QStringLiteral("strokes")).toArray()) {
+      if (s.isObject()) {
+        strokes.append(s);
+      } else {
+        const QJsonValue stroke = pool.value(s.toString());
+        if (stroke.isObject()) strokes.append(stroke);
+      }
+    }
+    mask[QStringLiteral("strokes")] = strokes;
+    resolved.append(mask);
+  }
+  state[QStringLiteral("masks")] = resolved;
+  return state;
+}
+
+// The current state with its strokes resolved: what renderers (export,
+// previews) need.
+inline QJsonObject renderState(const QJsonArray& arr) {
+  return resolveStrokes(currentState(arr), strokePool(arr));
+}
+
 // The current state without history metadata (__step, __delta, ...), for
-// copying settings to other photos.
+// copying settings to other photos: masks carry their strokes inline.
 inline QJsonObject currentSettings(const QJsonArray& arr) {
-  QJsonObject state = currentState(arr);
+  QJsonObject state = renderState(arr);
   for (const QString& key : state.keys()) {
     if (key.startsWith(QStringLiteral("__"))) state.remove(key);
   }
   return state;
+}
+
+// Moves inline strokes (pasted settings) of every state into the marker's
+// pool as new ids, adding a marker if there is none.
+inline void internStrokes(QJsonArray& arr) {
+  bool any = false;
+  for (const QJsonValue& e : arr) {
+    for (const QJsonValue& m :
+         e.toObject().value(QStringLiteral("masks")).toArray())
+      for (const QJsonValue& s : m.toObject().value(QStringLiteral("strokes")).toArray())
+        any = any || s.isObject();
+  }
+  if (!any) return;
+  const bool hasMarker = !arr.isEmpty() && isMarker(arr.last().toObject());
+  QJsonObject marker = hasMarker ? arr.last().toObject() : QJsonObject();
+  if (!hasMarker) marker[QStringLiteral("__index")] = int(arr.size()) - 1;
+  QJsonObject pool = marker.value(QStringLiteral("__strokes")).toObject();
+  int next = 1;
+  auto newId = [&]() {
+    while (pool.contains(QStringLiteral("s%1").arg(next))) ++next;
+    return QStringLiteral("s%1").arg(next);
+  };
+  const int states = hasMarker ? int(arr.size()) - 1 : int(arr.size());
+  for (int i = 0; i < states; ++i) {
+    QJsonObject state = arr[i].toObject();
+    QJsonArray masks = state.value(QStringLiteral("masks")).toArray();
+    if (masks.isEmpty()) continue;
+    for (int m = 0; m < masks.size(); ++m) {
+      QJsonObject mask = masks[m].toObject();
+      QJsonArray strokes = mask.value(QStringLiteral("strokes")).toArray();
+      for (int k = 0; k < strokes.size(); ++k) {
+        if (!strokes[k].isObject()) continue;
+        const QString id = newId();
+        pool.insert(id, strokes[k]);
+        strokes[k] = id;
+      }
+      mask[QStringLiteral("strokes")] = strokes;
+      masks[m] = mask;
+    }
+    state[QStringLiteral("masks")] = masks;
+    arr[i] = state;
+  }
+  marker[QStringLiteral("__strokes")] = pool;
+  if (hasMarker)
+    arr[arr.size() - 1] = marker;
+  else
+    arr.append(marker);
 }
 
 // Replace the current state in place, keeping the history and the marker.

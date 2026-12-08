@@ -334,6 +334,21 @@ class RawViewport : public QQuickItem {
   Q_PROPERTY(bool isDefault READ isDefault NOTIFY isDefaultChanged)
   Q_PROPERTY(bool geometryBaked READ geometryBaked NOTIFY geometryBakedChanged)
   Q_PROPERTY(QPointF pan READ pan WRITE setPan NOTIFY panChanged)
+  // Brush masks (RawEngine): the UI model, the selected mask and whether a
+  // stroke is being painted.
+  Q_PROPERTY(QVariantList spots READ spots NOTIFY spotsChanged)
+  Q_PROPERTY(int selectedSpot READ selectedSpot WRITE setSelectedSpot NOTIFY
+                 selectedSpotChanged)
+  Q_PROPERTY(QVariantList masks READ masks NOTIFY masksChanged)
+  Q_PROPERTY(int selectedMask READ selectedMask WRITE setSelectedMask NOTIFY
+                 selectedMaskChanged)
+  Q_PROPERTY(bool maskPainting READ maskPainting NOTIFY maskPaintingChanged)
+  // AI masks (RawEngine): models installed, a model running, last failure.
+  Q_PROPERTY(bool aiMasksAvailable READ aiMasksAvailable CONSTANT)
+  Q_PROPERTY(bool aiMaskBusy READ aiMaskBusy NOTIFY aiMaskStateChanged)
+  Q_PROPERTY(QString aiMaskError READ aiMaskError NOTIFY aiMaskStateChanged)
+  // Screen pixels per unit of brush radius (MaskOverlay's cursor).
+  Q_PROPERTY(qreal brushScale READ brushScale NOTIFY brushScaleChanged)
   QML_ELEMENT
 
  public:
@@ -751,6 +766,97 @@ class RawViewport : public QQuickItem {
   QPointF pan() const { return m_panOffset; }
   void setPan(const QPointF& offset);
 
+  // --- Brush masks ---
+  MaskRenderer* maskRenderer() { return m_engine.maskRenderer(); }
+  QVariantList masks() const { return m_engine.masks(); }
+  int selectedMask() const { return m_engine.selectedMask(); }
+  void setSelectedMask(int index) { m_engine.setSelectedMask(index); }
+  bool maskPainting() const { return m_engine.maskPainting(); }
+  Q_INVOKABLE void setMaskOverlay(bool shown) { m_engine.setMaskOverlay(shown); }
+  Q_INVOKABLE void setDenoiseDeferred(bool deferred) { m_engine.setDenoiseDeferred(deferred); }
+  Q_INVOKABLE int addMask() { return m_engine.addMask(); }
+  Q_INVOKABLE void deleteMask(int index) { m_engine.deleteMask(index); }
+  Q_INVOKABLE bool removeLastMaskStroke(int index) { return m_engine.removeLastMaskStroke(index); }
+  Q_INVOKABLE int duplicateMask(int index) { return m_engine.duplicateMask(index); }
+  Q_INVOKABLE void setMaskEdgeAware(int index, bool on) { m_engine.setMaskEdgeAware(index, on); }
+  Q_INVOKABLE int addMaskComponent(int index, const QString& type) {
+    return m_engine.addMaskComponent(index, type);
+  }
+  // A click on an Object component at view point (x, y).
+  Q_INVOKABLE bool addMaskObjectPoint(int index, int component, qreal x, qreal y,
+                                      bool positive);
+  bool aiMasksAvailable() const { return m_engine.aiMasksAvailable(); }
+  bool aiMaskBusy() const { return m_engine.aiMaskBusy(); }
+  QString aiMaskError() const { return m_engine.aiMaskError(); }
+  Q_INVOKABLE void setMaskComponent(int index, int component, const QVariantMap& values) {
+    m_engine.setMaskComponent(index, component, values);
+  }
+  Q_INVOKABLE void commitMaskComponent(int index, int component) {
+    m_engine.commitMaskComponent(index, component);
+  }
+  Q_INVOKABLE void removeMaskComponent(int index, int component) {
+    m_engine.removeMaskComponent(index, component);
+  }
+  // The guide (log luminance, OKLab a/b) under a viewport point.
+  Q_INVOKABLE QVariantMap sampleMaskGuideAt(qreal x, qreal y) const;
+  // Normalized source coordinates (strokes, gradients) <-> viewport pixels.
+  Q_INVOKABLE QPointF sourceToView(qreal sx, qreal sy) const;
+  Q_INVOKABLE QPointF viewToSource(qreal x, qreal y) const;
+  // A radial component's handles in viewport pixels: centre, the end of its
+  // x axis and of its y axis ({cx, cy, xx, xy, yx, yy}) ...
+  Q_INVOKABLE QVariantMap radialHandles(int index, int component) const;
+  // ... and the component from moved handles (live; commit on release).
+  Q_INVOKABLE void setRadialHandles(int index, int component, qreal cx, qreal cy,
+                                    qreal xx, qreal xy, qreal yx, qreal yy);
+  Q_INVOKABLE void renameMask(int index, const QString& name) {
+    m_engine.renameMask(index, name);
+  }
+  Q_INVOKABLE void setMaskVisible(int index, bool visible) {
+    m_engine.setMaskVisible(index, visible);
+  }
+  Q_INVOKABLE void setMaskInvert(int index, bool invert) {
+    m_engine.setMaskInvert(index, invert);
+  }
+  Q_INVOKABLE void setMaskAdjust(int index, const QString& key, double value) {
+    m_engine.setMaskAdjust(index, key, value);
+  }
+  Q_INVOKABLE void commitMaskAdjust(int index, const QString& key) {
+    m_engine.commitMaskAdjust(index, key);
+  }
+  Q_INVOKABLE void resetMaskAdjust(int index) { m_engine.resetMaskAdjust(index); }
+  // Painting at (x, y) in viewport coordinates. radius: fraction of the
+  // source's long edge.
+  // pressure: stylus pressure 0..1 (1 for a mouse).
+  Q_INVOKABLE bool beginMaskStroke(qreal x, qreal y, qreal radius,
+                                   qreal feather, qreal flow, bool erase,
+                                   qreal pressure = 1.0);
+  Q_INVOKABLE void addMaskStrokePoint(qreal x, qreal y, qreal pressure = 1.0);
+  Q_INVOKABLE void endMaskStroke();
+  // A brush radius (fraction of the source's long edge) in viewport pixels.
+  qreal brushScale() const;
+
+  // --- Spot removal (normalized source coordinates) ---
+  QVariantList spots() const { return m_engine.spots(); }
+  int selectedSpot() const { return m_engine.selectedSpot(); }
+  void setSelectedSpot(int index) { m_engine.setSelectedSpot(index); }
+  Q_INVOKABLE int addSpot(const QVariantList& points, qreal radius, const QString& mode,
+                          qreal feather = 0.5, qreal opacity = 1.0) {
+    return m_engine.addSpot(points, radius, mode, feather, opacity);
+  }
+  Q_INVOKABLE void moveSpot(int index, qreal dx, qreal dy, bool commit) {
+    m_engine.moveSpot(index, dx, dy, commit);
+  }
+  Q_INVOKABLE void setSpotSource(int index, qreal sx, qreal sy, bool commit) {
+    m_engine.setSpotSource(index, sx, sy, commit);
+  }
+  Q_INVOKABLE void setSpotParam(int index, const QString& key, qreal value, bool commit) {
+    m_engine.setSpotParam(index, key, value, commit);
+  }
+  Q_INVOKABLE void setSpotMode(int index, const QString& mode) { m_engine.setSpotMode(index, mode); }
+  Q_INVOKABLE void nextSpotSource(int index) { m_engine.nextSpotSource(index); }
+  Q_INVOKABLE void removeSpot(int index) { m_engine.removeSpot(index); }
+  Q_INVOKABLE void clearSpots() { m_engine.clearSpots(); }
+
  signals:
   void sourceChanged();
   void exposureChanged();
@@ -911,6 +1017,13 @@ class RawViewport : public QQuickItem {
   void isDefaultChanged();
   void geometryBakedChanged();
   void panChanged();
+  void masksChanged();
+  void aiMaskStateChanged();
+  void selectedMaskChanged();
+  void spotsChanged();
+  void selectedSpotChanged();
+  void maskPaintingChanged();
+  void brushScaleChanged();
 
  protected:
   QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override;
@@ -939,4 +1052,10 @@ class RawViewport : public QQuickItem {
   int m_bufferHeight = 0;
 
   QRectF calculateTargetRect();
+  // The detail level of the mask field follows the visible part of the
+  // frame at screen resolution (MaskRenderer), after the view settles.
+  void scheduleMaskDetail();
+  void updateMaskDetail();
+  QPointF viewToFrame(qreal x, qreal y) const;
+  QTimer m_maskDetailTimer;
 };

@@ -46,19 +46,23 @@ Rule (see `AGENTS.md`): any pipeline change must be applied to all three, with t
 | 11 | Vignette | |
 | 12 | Dither + output | |
 
+**Brush masks (local adjustments):** stages 1, 2, 3, 6 and 0.5 (Sharpness, Dehaze) add the mask field's per-pixel amounts (`mask_value(uv, channel)`, two levels: base ≤ 1024 px + a detail ROI, rasterized by `MaskRenderer` on a worker), and so does the Photon001 log pass (exposure, WB) and the delta pass (exposure, Highlights/Shadows/Whites/Blacks/Clarity). Mixed amounts are clamped to the slider range. Display-only extras in this pass: the selected mask's overlay (channel 13) before dither, and Visualize spots (Retouch, an early exit: log luminance minus its local mean).
+
 Early exits: `isPreview` (embedded/preview JPG) and `showOriginal` (before/after toggle — Phase 40.3 replaces this with modes).
 
 ### Develop source (preview, export, previews)
 
 Before any edit stage, the develop source is LibRaw's 16-bit sRGB mem image (or the decoded bitmap). With **AI denoise** (Settings engine "ai", Bayer RAW) the source is the two-slider blend of plain, AI product and AI + colour-pass product (`Y = lerp(Yp, Yai, NR)`, `C = lerp(lerp(Cp, Cai, NR), Ccol, Color)`), where the products are the cached RawNIND result (Bayer model on the raw mosaic for Bayer sensors; linear model on the linear Rec.2020 develop source for X-Trans, Foveon, linear DNGs) and its chroma BM3D + guided-filter pass in exactly LibRaw's output space/orientation (`photon::ai`, see `features.md`). The engine blends it into `m_processedImage` in place (texture, histogram and geometry bake all see it); `ExportManager` / `PreviewManager` blend it into their mem image (`applyToDevelopSource`). Scene white is measured on the plain source in every path.
 
-**Bake (preview):** when the photo has geometry or lens correction is active, a worker bakes `geometry(lens(source))` into the RGBA64 geometry buffer (`RawEngine::reloadWithGeometry`): lens correction with `photon::lensfun::applyProfile` (the export's function), then orientation / flip / straighten / crop. The decoded image is reused while current (re-decoded only when dropped: crop mode, half/full-size switch). Lens slider changes re-bake 250 ms after they settle; a re-bake keeps the current image on screen (no loading state). Classic preview denoise runs on the baked buffer (the export denoises before lens and geometry). `imageRect` always describes the whole image; a partial (zoomed) denoise texture covers a padded (+4 %) sub-rectangle of it.
+**Bake (preview):** when the photo has geometry, lens correction is active or it has spots, a worker bakes `geometry(spots(lens(source)))` into the RGBA64 geometry buffer (`RawEngine::reloadWithGeometry`): lens correction with `photon::lensfun::applyProfile` (the export's function), then spot removal (`photon::spot::apply`; spots without a source get it searched here and stored back into the current history state; Fill patches cached in memory and in the folder's `.PhotonData/cache/fills`), then the AI masks' input is captured (`photon::ai::segment::prepareInput`, when lens or spots changed the pixels), then orientation / flip / straighten / crop. The decoded image is reused while current (re-decoded only when dropped: crop mode, half/full-size switch). Lens slider changes re-bake 250 ms after they settle; a re-bake keeps the current image on screen (no loading state). Classic preview denoise runs on the baked buffer (the export denoises before lens and geometry). `imageRect` always describes the whole image; a partial (zoomed) denoise texture covers a padded (+4 %) sub-rectangle of it.
 
 ### CPU export order (`ImageDeveloper.cpp`)
 
 0. Scene white (`photon::computeSceneWhite`, same as the preview's load-time value) + Photon001 scene stats, on the unmodified source
 0a. Classic denoise (BM3D, pre-edit, like the preview) unless the source is AI-denoised
 0b. Lens corrections (16-bit; vignetting gain in linear light, like the shader)
+0b′. Spot removal (`photon::spot::apply`, the preview bake's function; sources searched if missing, Fill read from the folder's fill cache or synthesized)
+0b″. AI mask rasters (Subject, Object) by source key from memory or `.PhotonData/cache/aimasks`, else the model on this source (`prepareInput`); library previews read the cache only
 0c. Geometry: orientation / flip / straighten / crop (identical to the preview bake) — the pipeline below runs on the cropped frame
 1. sRGB16 → linear (LUT)
 2. Two-scale Gaussian precompute; Scharr edge mask (sharpen mask) on linear luma
@@ -101,7 +105,8 @@ Before any edit stage, the develop source is LibRaw's 16-bit sRGB mem image (or 
 | Editable slider values (post-release) | UI only (click-to-edit number labels) | DONE (`7bc48f4`) |
 | Export parity (post-release) | export: scene white, pre-edit denoise, linear lens vignetting, geometry before the pipeline, + Sharpness/Structure/Dehaze/Centrè/Grain/Vignette | DONE (`8d9156e`) |
 | AI denoise (post-release) | develop source (before every stage): cached RawNIND product blended by Amount, all three paths | DONE (`8d9156e`) |
-| Local masks / adjustments | per-pixel stage | future TBD |
+| Brush masks, gradients, range masks | per-pixel mask field added in the log, delta and final passes / the export's per-pixel loop / the histogram (strokes in lens-corrected source coordinates, mapped to the frame) | DONE |
+| Spot removal (heal, clone, fill) | develop source, after lens correction and before geometry (preview bake + export) | DONE |
 | Tone-slider rewrite (filmic LUT + edge-aware HL/SHD) | replaces Photon001 delta for those ranges | future TBD |
 
 ## 3. Data model
@@ -112,6 +117,7 @@ Before any edit stage, the develop source is LibRaw's 16-bit sRGB mem image (or 
 - AI denoise products are cached per photo in `.PhotonData/denoise/<file>.ai-<key>.pdn` and the colour pass in `<file>.aic-<key>.pdn` (key = model fingerprint + algorithm/colour version + develop decode version + file size/mtime; lossless 16-bit, MED-predicted, deflated strips; ~63 MB each per 24 MP). Camera looks are cached in `.PhotonData/cache/looks` with the decode version. Settings ▸ Clear Cache deletes `.PhotonData/cache` and `.PhotonData/denoise`.
 - Classic denoise and the AI colour pass run in the denoise domain (source × RAW base-exposure gain, sRGB curve, unclipped) at σ derived from the noise measured on the image (`Denoiser::estimateNoiseSigma`).. The edit stack stores `denoiseAmount` / `denoiseColor`; the engine is a global setting (`denoise/engine`, `denoise/aiDevice`).
 - Sidecar format: states, then an optional `{"__index": i}` marker selecting the current state; always read through `photon::editstack` (`src/managers/EditStack.h`).
+- Masks: a state's `masks` array refers to strokes by id; the stroke bodies live once in the marker's `__strokes` pool (`internStrokes` moves inline strokes there on save; `currentSettings` resolves them for copy/export). Spots: a state's `spots` array (source coordinates, radius, mode, `dx`/`dy` source offset once searched).
 
 ## 4. Change history
 
@@ -152,3 +158,5 @@ Before any edit stage, the develop source is LibRaw's 16-bit sRGB mem image (or 
 | 2026-11-30 | White balance picker (sets Temperature/Tint from a clicked neutral; no stage change) and the camera's as-shot temperature as the Kelvin anchor (`photon::raw::asShotKelvin`; `whiteBalanceKelvin` key, older edits keep their multipliers); library previews apply RAW Kelvin edits | WB from the photo; real camera temperature | branch `feature/wb-picker` |
 | 2026-11-30 | Audit fixes: GPU NLM stand-in removed (it returned the centre pixel and dropped the lens vignetting/TCA); preview lens correction baked on the CPU like the export (exact at any zoom; shader only in crop mode); `imageRect` = whole image with partial denoise textures placed by their real region; sharpen mask skipped at Sharpness 0; viewport textures via a half-float LUT; histogram tone mask and AI blend off the UI thread | correct lens correction when zoomed, faster preview | branch `fix/audit` |
 | 2026-11-21 | Camera look gate: a fit no worse than the current rendering is accepted (was ≥ 30 % better); photos without a usable look cached; stage order unchanged | Camera Look works on photos whose exposure already matches the camera | branch `fix/camera-look-gate` |
+| 2026-12-08 | Brush masks with gradients, colour/luminance ranges and edge-aware refinement (per-pixel field in log, delta, final pass; export; histogram); spot removal (heal / clone / content-aware fill) on the develop source between lens correction and geometry | local adjustments and retouching | `develop` |
+| 2026-12-08 | AI masks (Subject: ISNet; Object: EfficientViT-SAM clicks) as mask components, rasters by source key shared by preview, export and library previews; relative colour range, edge-aware classifier, fill disk cache | select subjects and objects | `develop` |

@@ -615,3 +615,62 @@ Short entries for features that predate this document; details live in `TASKS.md
 - Refresh: `PreviewManager::previewReady` → `ThumbnailProvider::onPreviewReady` drops the cached thumbnail and emits `thumbnailChanged(path)`. The Library and filmstrip delegates bump a per-photo revision appended to the URL (`image://thumbnail/<path>?rev=N`, stripped by `ThumbnailImageProvider`), keep the old image while loading (`retainWhileLoading`) and skip QML's pixmap cache (the provider caches).
 - Batch edits: `AppStateManager::updateSelected` (paste settings, rotate, flip) queues a preview refresh for every photo it changes. `PreviewManager::refreshPreview` now keeps an ordered queue of pending paths, each once (it kept only the latest, so a batch paste refreshed one photo).
 - Files: `src/managers/ThumbnailProvider.{h,cpp}`, `ThumbnailImageProvider.cpp`, `PreviewManager.{h,cpp}`, `AppStateManager.cpp`, `src/main.cpp`, `content/views/LibraryView.qml`, `AppContent.qml`, `tests/auto/tst_RawEngine.cpp` (`testThumbnailShowsEdit`).
+
+---
+
+## Brush masks, gradients and range masks (2026-12-08)
+
+- Purpose: local adjustments. Each mask carries its own Temperature, Tint, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Clarity, Dehaze, Saturation and Sharpness, applied only where the mask covers the photo.
+- Coverage, in order: brush strokes (max coverage per cell; flow × stylus pressure, read from the window's tablet events by `KeyTracker.penPressure`; feather = smoothstep falloff from `1 − feather` of the radius), then components combined with Add `m + (1 − m)k`, Subtract `m(1 − k)` or Intersect `mk`:
+  - Linear: full at p0, none at p1, smoothstep between.
+  - Radial: an ellipse (radii as fractions of the long edge, angle). The feather fades inside the edge. `inside = false` inverts the part.
+  - Color range: OKLab a/b distance to a picked colour, relative to the target's chroma (`d = |ab − target| / max(|target|, 0.02)`), full within `range` (default 0.5), fading to `range × (1 + feather)`. An absolute distance selected the whole of a muted photo.
+  - Subject, Object: an AI raster (see "AI masks" below).
+  - Luminance range: a log2 luminance window `[lo, hi]` with a soft edge of `feather × 2` stops.
+- Invert applies last.
+- Edge-aware: a two-region classifier on the guide. Features are (log2 luma, 20·a, 20·b). Box means weighted by the coverage `p` (inside) and by `1 − p` (outside) come from a 2048-cell whole-frame grid (radius = half the largest brush radius). Each covered cell takes `side = smoothstep(0.25, 0.75, dOut / (dIn + dOut))`, limited by `min(1, 4m)`, and moves toward it by a confidence `both · sep / (sep + 0.05)`. Both regions must hold more than 2 % of the window. The guided filter it replaces leaked across textured edges at any ε. Timing: 3072×2048 in 0.3 s (plain 30–45 ms), 8640×5760 in 0.6–0.8 s.
+- Guide: log2 luma plus OKLab a/b of the develop source (no WB or tone), box-averaged to a 3072 px long edge. The preview builds it from the baked frame, the export from its prepared source, and the histogram builds its own at 1024 (`shortcut:` comment).
+- Field: 14 channels, see `photon::mask::Channel`. The preview uses two levels, a base grid of at most 1024 px plus a detail ROI of the visible area. Each level has one job running and one pending; coverages are shared by an MD5 key. Export renders up to 12 M cells and samples bilinearly above that.
+- Coordinates: strokes and components live in the lens-corrected, uncropped source (normalized). Radius is a fraction of the long edge. `frameMap` maps them through orientation, flip, straighten and crop.
+- Sidecar: masks hold stroke ids; bodies live in the marker's `__strokes` pool. Pressure is stored as `p` with 3 decimals, and only when some point is below 0.999.
+- UI: Masks tab (K) with the mask list (visibility, duplicate, delete), brush (size, feather, flow, erase/Alt), overlay (O), Invert, Edge-aware, "Add to mask" (Linear, Radial, Color range, Luminance range, Subject, Object) with on-photo handles and a colour/luminance picker. A linear gradient has a middle handle that moves it without turning it. `[ ]` change the size, `Shift+[ ]` the feather. Ctrl+Z in the Masks tab removes the newest stroke first, then undoes. The panels scroll by drag (touch and remote mode).
+- Copy settings: "Local adjustments ▸ Brush masks", off by default.
+- Files: `src/engine/Mask.{h,cpp}`, `MaskRenderer.{h,cpp}`, `src/components/MaskTexture.{h,cpp}`, `RawViewport.{h,cpp}`, `RawViewport.frag`, `Photon001Log.frag`, `Photon001Delta.frag`, `src/engine/ImageDeveloper.cpp`, `RawEngine.{h,cpp}`, `src/managers/EditStack.h`, `content/components/MasksPanel.qml`, `MaskOverlay.qml`, `MaskHandles.qml`, `content/views/AppContent.qml`, `tests/auto/tst_Mask.cpp`, `tst_RawEngine.cpp`.
+
+## Spot removal: heal, clone, content-aware fill (2026-12-08)
+
+- Purpose: remove dust, blemishes and small distractions.
+- Interaction: a click makes a round spot; a drag paints a longer one.
+- Applied on the 16-bit develop source after lens correction and before geometry: in the preview bake worker and in `ImageDeveloper` (step 0b′), both through `photon::spot::apply`, the spots in order.
+- Heal: in linear light, the healed patch is `S · exp(m)`. `m` is the membrane (harmonic) interpolation of `log(I) − log(S)` from the target's one-pixel boundary, solved coarse-to-fine with Gauss-Seidel: 400 sweeps at the coarsest level, 40 on mid levels, 10 on levels above 64 K cells. The source's texture takes the surroundings' tone with no seam. Blended by the feathered coverage × opacity.
+- Clone: the source as is.
+- Source search (`findSources`, deterministic): on the guide, candidates within max(8 r, 64 px) on an r/4 lattice, refined to single guide pixels. Score = context ring match (Δlog-luma² + 400·Δab², ring width max(r/2, 6 px)) + 2 × the texture-energy mismatch + a slight preference for near offsets. Excluded: off-photo, overlapping the dilated target or another spot. Rings and interiors above 1500 cells are subsampled.
+  - The bake searches sources and stores them back into the current history state, so the export uses the same source. `/` steps to the next-best distinct minimum, at least r away.
+  - A moved target with an automatic source is searched again; a dragged source stays.
+- Fill (content-aware): Wexler-style completion. 7×7 patches, PatchMatch (propagation plus random search, seed from the spot) and mean voting, coarse to fine from a membrane fill. The finest level ends with each pixel taken from its centred patch's best match, which keeps texture sharp.
+  - Working area: the spot plus a margin of max(64 px, spot size), capped at 1.5 M cells (`shortcut:` above that it upsamples).
+  - Patches are cached by the pixels they read (`fillKey`: MD5 of the fill version, the spot and the working area's 16-bit pixels): in memory (64 per open photo), then on disk in `<folder>/.PhotonData/cache/fills` ("PHFL" files, 512 MB per folder, least recently used pruned). The export reads the same files, so it does not synthesize again.
+- Visualize spots (V): display only. Log luminance minus the mean of 16 taps at 3 and 7 px, on mid grey.
+- Sidecar: `spots` array `{id, mode, r, feather, opacity, pts, dx, dy, auto}`; `dx`/`dy` are present once a source exists.
+- UI: Retouch tab (H, bandage icon). Heal / Clone / Fill, Size, Feather, Opacity (the selected spot or the defaults), Next source, Delete, Clear all. `[ ]` change the size, Esc deselects, Delete removes.
+- Copy settings: "Local adjustments ▸ Spot removal", off by default.
+- Not shown in crop mode (the unbaked view).
+- Denoise waits while the Retouch tab is open (each spot edit re-bakes) and runs once on leaving it.
+- Timing (8640×5760): guide plus search 0.13 s; heal at r = 1 % 33 ms, at r = 5 % 0.29 s; fill at r = 1 % 0.45 s, at r = 4 % 2.5 s. Each spot edit re-bakes the full frame.
+- Files: `src/engine/Spot.{h,cpp}`, `RawEngine.{h,cpp}`, `ImageDeveloper.cpp`, `src/components/RawViewport.{h,cpp,frag}`, `content/components/RetouchPanel.qml`, `SpotOverlay.qml`, `SettingsSelectionDialog.qml`, `content/views/AppContent.qml`, `assets/icons/bandage.svg` (Lucide, ISC), `tests/auto/tst_Mask.cpp` (`testHealSeamless`, `testCloneCopiesSource`, `testSpotOrder`, `testFindSourcesMatchesTexture`, `testFillDeterministic`), `tst_RawEngine.cpp` (`testSpotSourceStored`).
+
+## AI masks: Subject and Object (2026-12-08)
+
+- Purpose: select the photo's main subject, or any object by clicking it, as parts of a brush mask (combined with Add / Subtract / Intersect like the other components).
+- Models (Apache-2.0, converted to ncnn at configure time by `cmake/AiMaskModels.cmake`, never in git):
+  - Subject: ISNet (DIS) general-use weights, as published by rembg. Input: 1024×1024 (stretched), `v / max(v) − 0.5`. Output: the first sigmoid map, used as a probability (no min-max stretch, so a photo without a clear subject stays soft).
+  - Object: EfficientViT-SAM-L0. The encoder reads the long side at 512, padded bottom-right, with ImageNet mean/std on 0..255, and gives a 256×64×64 embedding (cached for the last input). The decoder takes 16 prompt slots: clicks in 1024 prompt space, labels 1 / 0, padding −1. Of its 4 masks (256×256 over the padded prompt space), the best predicted IoU wins. Coverage = `sigmoid(3 · logit)`: SAM's cut at 0 with a soft edge and no background haze.
+  - BiRefNet-lite was tried for Subject and dropped: its Swin windows and deformable convolutions do not convert to ncnn.
+- Input: the develop source before geometry, after lens correction and spots. `prepareInput` box-averages the stored values to a 1024 long edge, then converts Rec.2020 → sRGB, 8-bit (53 ms at 45 MP). The preview bake captures it whenever lens or spots change the pixels; otherwise it comes from the decoded source.
+- Key: a raster's key is MD5(algorithm version, model id, the component's prompt, `sourceKey`). `sourceKey` = file path, size and mtime, decode version, lens geometry (enabled, distortion, CA) and spots. Tonal edits, vignetting and denoise do not change it, so the editor, the export (`sourcePath` in its settings) and the library preview (cache only, `aiMaskCompute = false`) share one raster.
+- Rasters: 8-bit, at the input's size, in normalized source coordinates (like strokes). They are held in memory (`photon::mask::registerAiRaster`, 32 most recent) and on disk in `<folder>/.PhotonData/cache/aimasks/<key>.mask` ("PHAM" files). Resolved masks carry a transient `aiKey`, never saved; `componentFromJson` keeps it and the rasterizer samples the raster bilinearly through the frame → source map. A component without its raster adds nothing.
+- Engine: one job at a time on a worker, started by `RawEngine::ensureAiMasks` after an edit or a new image. It waits while a load or bake runs, skips failed keys for the session and re-resolves the masks when done. Object parts need at least one positive click. The SAM decoder runs on the CPU with custom layers for pnnx's `torch.eq` (constant written as param 0 at configure time), `torch.logical_not` and `Tensor.to`; ArgMax and Gather are never run.
+- Device: the shared AI GPU (`photon::ai::gpuForOtherModels`, honouring the Settings device, `PHOTON_AI_DENOISE_DEVICE` and the crash marker). In Auto only a discrete GPU is used: a UHD 630 ran ISNet in 3.3 s warm (plus ~6 s pipeline compilation) against 1.5 s on the CPU. GPU nets use fp32 arithmetic, and the SAM encoder also uses fp32 storage (fp16 overflowed). A non-finite GPU output falls back to the CPU.
+- Timing (i7 CPU, 8 threads): ISNet 1.5–2 s, SAM encoder 0.6–1.3 s, each click 0.12–0.15 s.
+- UI: "Subject" and "Object" in "Add to mask" (only when the models are installed). The Object card has Add clicks / Done, an Exclude switch (or Alt+click), the click count and a busy / error line. Clicks show on the photo (filled = part of it, hollow red = not), and Ctrl+Z removes the last one.
+- Files: `src/engine/AiSegmenter.{h,cpp}`, `Mask.{h,cpp}`, `AiDenoiser.{h,cpp}` (`modelSearchDirs`, `gpuForOtherModels`), `RawEngine.{h,cpp}`, `ImageDeveloper.cpp`, `src/managers/ExportManager.cpp`, `PreviewManager.cpp`, `src/components/RawViewport.{h,cpp}`, `content/components/MasksPanel.qml`, `MaskHandles.qml`, `MaskOverlay.qml`, `content/views/AppContent.qml`, `cmake/AiMaskModels.cmake`, `cmake/Pnnx.cmake`, `cmake/aimask/`, `tests/auto/tst_AiSegmenter.cpp`.

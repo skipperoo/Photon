@@ -14,6 +14,8 @@
 #                                  rawnind_{bayer,linear}.ncnn.{param,bin} from
 #                                  a folder (offline builds)
 
+include(${CMAKE_CURRENT_LIST_DIR}/Pnnx.cmake)
+
 option(PHOTON_BUNDLE_AI_MODEL "Download, convert and bundle the RawNIND model" ON)
 if(PHOTON_BUNDLE_AI_MODEL AND CMAKE_VERSION VERSION_LESS "3.19")
   message(WARNING "[ AiDenoiseModel.cmake ] - CMake >= 3.19 is needed to fetch the "
@@ -30,7 +32,6 @@ set(_rawnind_variants bayer linear)
 set(_dtmodel_url
     "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/rawdenoise-nind.dtmodel")
 set(_dtmodel_sha256 "d71b5f1e727c85a359e6f74dca9e2016c9d8fc3e2f7ac3e9b347d80ceca969af")
-set(_pnnx_version "20261020")
 # Per variant: ONNX file in the archive, its hash, the pnnx input shape and the
 # expected converter output (pnnx is deterministic for these models).
 set(_bayer_onnx_sha256 "da27509dab6a2915da67e988acd86cf71f9d5bbc8d1aa0ed32933578a887b901")
@@ -92,21 +93,6 @@ elseif(PHOTON_BUNDLE_AI_MODEL)
   if(_staged)
     message(STATUS "[ AiDenoiseModel.cmake ] - RawNIND models already staged in ${PHOTON_AI_MODEL_DIR}")
   else()
-    # Host converter build.
-    if(CMAKE_HOST_WIN32)
-      set(_pnnx_pkg "pnnx-${_pnnx_version}-windows")
-      set(_pnnx_sha256 "e4f91348a399a0060a6e7dd323d40427e1cbdcab67469cf1904b5d09b23606c5")
-      set(_pnnx_exe "pnnx.exe")
-    elseif(CMAKE_HOST_APPLE)
-      set(_pnnx_pkg "pnnx-${_pnnx_version}-macos")
-      set(_pnnx_sha256 "03ed124a4d9351c3bcadbd7bdef1f59851746bfcf80bd87b01aa766abb2766f7")
-      set(_pnnx_exe "pnnx")
-    else()
-      set(_pnnx_pkg "pnnx-${_pnnx_version}-linux")
-      set(_pnnx_sha256 "6cfff631178e02e62542e72bf14e0045dfce62095bbc1f633176e9c0778ab8a6")
-      set(_pnnx_exe "pnnx")
-    endif()
-
     set(_work "${CMAKE_BINARY_DIR}/_ai_model_work")
     file(MAKE_DIRECTORY "${_work}" "${PHOTON_AI_MODEL_DIR}")
 
@@ -121,19 +107,7 @@ elseif(PHOTON_BUNDLE_AI_MODEL)
     file(ARCHIVE_EXTRACT INPUT "${_work}/rawdenoise-nind.dtmodel"
          DESTINATION "${_work}/dtmodel" PATTERNS "*.onnx")
 
-    message(STATUS "[ AiDenoiseModel.cmake ] - downloading pnnx converter ${_pnnx_pkg}")
-    file(DOWNLOAD "https://github.com/pnnx/pnnx/releases/download/${_pnnx_version}/${_pnnx_pkg}.zip"
-         "${_work}/${_pnnx_pkg}.zip"
-         EXPECTED_HASH "SHA256=${_pnnx_sha256}" STATUS _st TLS_VERIFY ON)
-    list(GET _st 0 _code)
-    if(NOT _code EQUAL 0)
-      message(FATAL_ERROR "[ AiDenoiseModel.cmake ] - pnnx download failed: ${_st}")
-    endif()
-    file(ARCHIVE_EXTRACT INPUT "${_work}/${_pnnx_pkg}.zip" DESTINATION "${_work}")
-    set(_pnnx "${_work}/${_pnnx_pkg}/${_pnnx_exe}")
-    if(NOT CMAKE_HOST_WIN32)
-      file(CHMOD "${_pnnx}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-    endif()
+    photon_fetch_pnnx("${_work}" _pnnx)
 
     # pnnx writes its outputs next to the input model.
     foreach(v IN LISTS _rawnind_variants)

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "components/RawViewport.h"
+#include "components/MaskTexture.h"
 #include "managers/AppStateManager.h"
 #include "managers/CrashReporter.h"
 #include "managers/EditVideoController.h"
@@ -297,6 +298,7 @@ int main(int argc, char* argv[]) {
   qmlRegisterSingletonInstance("Main", 1, 0, "HdrMerge", hdrMerge);
   qmlRegisterType<RawViewport>("Main", 1, 0, "RawViewport");
   qmlRegisterType<EditVideoPreview>("Main", 1, 0, "EditVideoPreview");
+  qmlRegisterType<MaskTexture>("Main", 1, 0, "MaskTexture");
   engine.rootContext()->setContextProperty("thumbnailProvider", thumbProvider);
   qmlRegisterType<FileScanner>("Main", 1, 0, "FileScanner");
 

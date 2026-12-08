@@ -5,6 +5,7 @@
 #include <QFutureWatcher>
 #include <QImage>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
@@ -12,6 +13,7 @@
 #include <QtConcurrent>
 #include <QtQuick/QQuickWindow>
 #include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -20,6 +22,9 @@
 #include "CameraLook.h"
 #include "DevelopProfile.h"
 #include "LensFun.h"
+#include "Mask.h"
+#include "MaskRenderer.h"
+#include "Spot.h"
 
 class QRhi;
 namespace photon {
@@ -256,6 +261,22 @@ class RawEngine : public QObject {
   // Edge-aware tone mask texture ("image://tonemask/<version>", ToneMask.h).
   Q_PROPERTY(int toneMaskVersion READ toneMaskVersion NOTIFY toneMaskChanged)
   Q_PROPERTY(QSize toneMaskSize READ toneMaskSize NOTIFY toneMaskChanged)
+  // Brush masks (Mask.h): the UI model, one map per mask (id, name, visible,
+  // invert, strokes, adjust {exposure, temperature, tint, contrast,
+  // saturation}), and the mask the brush paints into.
+  Q_PROPERTY(QVariantList masks READ masks NOTIFY masksChanged)
+  Q_PROPERTY(int selectedMask READ selectedMask WRITE setSelectedMask NOTIFY
+                 selectedMaskChanged)
+  // AI masks (AiSegmenter.h): the models are installed, a model is running,
+  // the last failure ("" when none).
+  Q_PROPERTY(bool aiMasksAvailable READ aiMasksAvailable CONSTANT)
+  Q_PROPERTY(bool aiMaskBusy READ aiMaskBusy NOTIFY aiMaskStateChanged)
+  Q_PROPERTY(QString aiMaskError READ aiMaskError NOTIFY aiMaskStateChanged)
+  // Spot removal (Spot.h): one map per spot {id, mode, radius, feather,
+  // opacity, points [x, y, ...], hasSource, dx, dy}, source coordinates.
+  Q_PROPERTY(QVariantList spots READ spots NOTIFY spotsChanged)
+  Q_PROPERTY(int selectedSpot READ selectedSpot WRITE setSelectedSpot NOTIFY
+                 selectedSpotChanged)
   Q_PROPERTY(bool lensProfileEnabled READ lensProfileEnabled WRITE
                  setLensProfileEnabled NOTIFY lensProfileEnabledChanged)
   Q_PROPERTY(float lensProfileDistortion READ lensProfileDistortion WRITE
@@ -634,6 +655,83 @@ class RawEngine : public QObject {
   int toneMaskVersion() const { return m_toneMaskVersion; }
   QSize toneMaskSize() const { return m_toneMaskSize; }
 
+  // --- Brush masks ---
+  MaskRenderer* maskRenderer() { return &m_maskRenderer; }
+  QVariantList masks() const;
+  int selectedMask() const { return m_selectedMask; }
+  void setSelectedMask(int index);
+  // The Masks tab is open: the selected mask's coverage is rendered too (the
+  // overlay channel), so the overlay shows without a re-render.
+  void setMaskOverlay(bool shown);
+  // Adds an empty mask, selects it and returns its index (one history step).
+  int addMask();
+  void deleteMask(int index);
+  // Removes the mask's newest stroke (Ctrl+Z in brush mode); false if none.
+  bool removeLastMaskStroke(int index);
+  // A copy after the original (same strokes and sliders), selected.
+  int duplicateMask(int index);
+  void setMaskEdgeAware(int index, bool on);
+  // Gradient, range and AI parts: type "linear", "radial", "color", "luma",
+  // "subject" or "object" (no clicks yet). index -1 creates a mask. Returns
+  // the component's index.
+  int addMaskComponent(int index, const QString& type);
+  // A click on an Object component (frame point): part of the object
+  // (positive) or not. One history step; false if it is not an Object or the
+  // point is off the photo.
+  bool addMaskObjectPoint(int index, int component, const QPointF& framePoint,
+                          bool positive);
+  bool aiMasksAvailable() const;
+  bool aiMaskBusy() const { return m_aiMaskBusy; }
+  QString aiMaskError() const { return m_aiMaskError; }
+  // Live while dragging a handle or a slider (no history step) ...
+  void setMaskComponent(int index, int component, const QVariantMap& values);
+  // ... and one step when it is released.
+  void commitMaskComponent(int index, int component);
+  void removeMaskComponent(int index, int component);
+  // The guide at a frame point: {logLuma, a, b} (empty without a guide).
+  QVariantMap sampleMaskGuide(const QPointF& framePoint) const;
+  void renameMask(int index, const QString& name);
+  void setMaskVisible(int index, bool visible);
+  void setMaskInvert(int index, bool invert);
+  // A local slider while it moves (no history step), then its commit.
+  void setMaskAdjust(int index, const QString& key, double value);
+  void commitMaskAdjust(int index, const QString& key);
+  void resetMaskAdjust(int index);
+  // Painting into the selected mask; points are normalized coordinates of
+  // the displayed frame. radius: fraction of the source's long edge.
+  bool beginMaskStroke(const QPointF& framePoint, float radius, float feather,
+                       float flow, bool erase, float pressure = 1.0f);
+  void addMaskStrokePoint(const QPointF& framePoint, float pressure = 1.0f);
+  void endMaskStroke();
+  bool maskPainting() const { return m_strokeMask >= 0; }
+  // A source-relative radius as a fraction of the displayed frame's width.
+  double maskRadiusInFrame(double radius) const;
+  // Edit-state form (strokes by id; see photon::editstack). The setter takes
+  // ids or inline strokes (a pasted state) and keeps the selection.
+  QJsonArray masksState() const { return m_masks; }
+  void setMasksFromJson(const QJsonArray& masks);
+
+  // --- Spot removal ---
+  QVariantList spots() const;
+  int selectedSpot() const { return m_selectedSpot; }
+  void setSelectedSpot(int index);
+  // A spot over `points` (normalized source coordinates; one point for a
+  // click), mode "heal", "clone" or "fill". The source is searched in the
+  // next bake. Returns its index (selected; one history step).
+  int addSpot(const QVariantList& points, double radius, const QString& mode,
+              double feather = 0.5, double opacity = 1.0);
+  // Live while dragging (commit = false), one history step on release.
+  void moveSpot(int index, double dx, double dy, bool commit);
+  void setSpotSource(int index, double sx, double sy, bool commit);
+  void setSpotParam(int index, const QString& key, double value, bool commit);
+  void setSpotMode(int index, const QString& mode);
+  // The next-best automatic source ("/").
+  void nextSpotSource(int index);
+  void removeSpot(int index);
+  void clearSpots();
+  QJsonArray spotsState() const { return m_spots; }
+  void setSpotsFromJson(const QJsonArray& spots);
+
   bool lensProfileEnabled() const { return m_lensProfileEnabled; }
   void setLensProfileEnabled(bool enabled);
   float lensProfileDistortion() const { return m_lensProfileDistortion; }
@@ -725,6 +823,9 @@ class RawEngine : public QObject {
 
   // Asynchronous load
   void loadRawFileAsync(const QString& path);
+  // While set, the live (classic) denoise does not start: each spot edit
+  // re-bakes the photo and would restart it. The caller runs it on release.
+  void setDenoiseDeferred(bool deferred) { m_denoiseDeferred = deferred; }
   Q_INVOKABLE void startAsyncDenoise(bool final = false, float zoom = 1.0f,
                                      const QRectF& roi = QRectF(0, 0, 1, 1));
   Q_INVOKABLE void clearDenoisedResult();
@@ -773,7 +874,9 @@ class RawEngine : public QObject {
   // The develop source needs baking: geometry, or lens correction (applied
   // on the CPU like the export, so it is exact at any zoom; the shader only
   // corrects live in crop mode, where the unbaked image is shown).
-  bool needsBake() const { return hasNonDefaultGeometry() || lensCorrectionActive(); }
+  bool needsBake() const {
+    return hasNonDefaultGeometry() || lensCorrectionActive() || !m_spots.isEmpty();
+  }
 
   // Geometry pipeline: bake lens correction, then orient/flip/straighten/crop
   // into the pixel buffer. showLoading: report it as loading (the embedded
@@ -913,6 +1016,13 @@ class RawEngine : public QObject {
   void toneCurveSplitHighlightsChanged();
   void toneLutVersionChanged();
   void toneMaskChanged();
+  void masksChanged();
+  void aiMaskStateChanged();
+  // The brush masks' frame (photo size, geometry) changed.
+  void maskFrameChanged();
+  void selectedMaskChanged();
+  void spotsChanged();
+  void selectedSpotChanged();
   void toneCurveActiveChanged();
   void histogramChanged();
   void metadataChanged();
@@ -950,6 +1060,12 @@ class RawEngine : public QObject {
   struct LoadResult {
     bool success;
     int id;
+    // Spot sources the bake searched: (spot id, offset).
+    std::vector<std::pair<QString, QPointF>> spotSources = {};
+    // The AI masks' input (photon::ai::segment::prepareInput) of the bake's
+    // lens-corrected, spot-healed source; null without lens or spots (the
+    // decoded source is the same pixels).
+    QImage aiInput = {};
   };
 
   void clearProcessedImage();
@@ -1189,6 +1305,7 @@ class RawEngine : public QObject {
   QRectF m_denoisedRoi{0, 0, 1, 1};
   mutable QMutex m_processorMutex;
   std::atomic<bool> m_abortDenoise{false};
+  bool m_denoiseDeferred = false;  // the Spot removal tool is open
   std::atomic<int> m_currentLoadId{0};
   // Bumped whenever the displayed source changes geometry (bake/unbake,
   // crop/rotate apply). A denoise result from an older generation is stale.
@@ -1248,6 +1365,62 @@ class RawEngine : public QObject {
   int m_toneMaskRetries = 0;
   int m_toneMaskVersion = 0;
   QSize m_toneMaskSize{3, 1};
+
+  // Brush masks: the current masks (strokes by id), the stroke pool shared by
+  // every history state (saved in the sidecar marker, see
+  // photon::editstack::strokePool) and the preview renderer.
+  QJsonArray resolvedMasks() const;  // strokes inline
+  void masksEdited(bool histogram = true);  // renderer + UI after a change
+  void updateMaskFrame();
+  QString nextStrokeId();
+  QJsonObject newMaskObject() const;
+  QString maskStepLabel(int index, const QString& what) const;
+  QJsonArray m_masks;
+  QJsonArray m_spots;
+  int m_selectedSpot = -1;
+  // Spot edits: a re-bake (the spots are in the develop source).
+  void spotsEdited(const QString& stepLabel);
+  QString nextSpotId() const;
+  // Sources the bake searched: into the spots and the current history state
+  // (not a new step: the search completes the step that added the spot).
+  void storeSpotSources(const std::vector<std::pair<QString, QPointF>>& sources);
+  // The bake's source guide (before any spot) for "next source"; its own
+  // mutex (the bake holds m_processorMutex for seconds).
+  mutable QMutex m_spotGuideMutex;
+  std::shared_ptr<const photon::mask::Guide> m_spotGuide;
+  QSize m_spotGuideSize;
+  // Fill patches by spot and source state (bake worker only).
+  QHash<QByteArray, std::shared_ptr<const photon::spot::FillPatch>> m_fillCache;
+  QHash<QString, QJsonObject> m_strokePool;
+  int m_nextStrokeId = 1;
+  int m_selectedMask = -1;
+  bool m_maskOverlay = false;
+  QSize m_maskSourceSize;   // the lens-corrected, uncropped source
+  QSize m_bakeSourceSize;   // its size in the last bake
+  MaskRenderer m_maskRenderer;
+  // The guide of edge-aware and range masks (the displayed frame), built on
+  // a worker when a mask needs it.
+  std::shared_ptr<const photon::mask::Guide> m_maskGuide;
+  QFutureWatcher<std::shared_ptr<const photon::mask::Guide>> m_guideWatcher;
+  bool m_guideStale = true;
+  bool m_guidePending = false;
+  void ensureMaskGuide();
+  // AI masks: rasters by source key (lens geometry, spots, the file); the
+  // last bake's model input and its key; the job computing missing rasters;
+  // keys that failed (not retried for this photo).
+  QByteArray aiSourceKey() const;
+  void ensureAiMasks();
+  QImage m_aiMaskInput;
+  QByteArray m_aiMaskInputKey;
+  QFutureWatcher<QString> m_aiMaskWatcher;
+  bool m_aiMaskBusy = false;
+  bool m_aiMaskPending = false;
+  QString m_aiMaskError;
+  QSet<QString> m_aiMaskFailed;
+  void editMask(int index, const std::function<void(QJsonObject&)>& change,
+                const QString& stepLabel);
+  int m_strokeMask = -1;
+  photon::mask::Stroke m_stroke;  // the stroke being painted
 
   // Histogram: cached edge-aware tone mask of its source (ToneMask.h).
   // The histogram's tone mask and what it was made from: the source

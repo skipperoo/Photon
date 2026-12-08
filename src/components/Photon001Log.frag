@@ -4,6 +4,8 @@ layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 
 layout(binding = 1) uniform sampler2D source;
+layout(binding = 2) uniform sampler2D maskBase;
+layout(binding = 3) uniform sampler2D maskDetail;
 
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
@@ -14,7 +16,68 @@ layout(std140, binding = 0) uniform buf {
     vec3 wbGain;
     vec4 imageRect;
     vec2 viewportSize;
+    // Brush masks (MaskTexture levels 0 = whole frame, 1 = detail)
+    float maskActive;
+    float maskDetailActive;
+    float maskPlanes;
+    float maskDetailPlanes;
+    vec2 maskGridSize;      // cells of one plane
+    vec2 maskDetailGridSize;
+    vec4 maskBaseRoi;
+    vec4 maskDetailRoi;
+    vec4 maskSlotsA;        // texture slot of mask channels 0-3 (-1: none)
+    vec4 maskSlotsB;        // channels 4-7
+    vec4 maskSlotsC;        // channels 8-11
+    vec4 maskSlotsD;        // channels 12-15
+    vec4 maskDetailSlotsA;
+    vec4 maskDetailSlotsB;
+    vec4 maskDetailSlotsC;
+    vec4 maskDetailSlotsD;
 } ubuf;
+
+// Brush masks: local slider deltas (photon::mask::Field, MaskTexture). Each
+// level is an RGBA16F atlas of `planes` side by side covering `roi` (frame
+// coordinates); a channel's slot is its index in the stored channels.
+float mask_plane(sampler2D tex, vec4 roi, float planes, vec2 grid, vec2 uv, float slot) {
+    vec2 size = vec2(max(grid.x, 1.0) * max(planes, 1.0), max(grid.y, 1.0));
+    float w = max(grid.x, 1.0);
+    vec2 g = (uv - roi.xy) / max(roi.zw, vec2(1e-6));
+    float plane = floor(slot / 4.0);
+    float x = clamp(g.x * w, 0.5, w - 0.5) + plane * w;
+    float y = clamp(g.y * size.y, 0.5, size.y - 0.5);
+    vec4 t = texture(tex, vec2(x, y) / size);
+    float c = slot - plane * 4.0;
+    return c < 0.5 ? t.x : (c < 1.5 ? t.y : (c < 2.5 ? t.z : t.w));
+}
+
+float mask_slot(vec4 a, vec4 b, vec4 c, vec4 d, int channel) {
+    if (channel < 4) return a[channel];
+    if (channel < 8) return b[channel - 4];
+    if (channel < 12) return c[channel - 8];
+    return d[channel - 12];
+}
+
+// The local delta of `channel` (photon::mask::Channel: 0 Exposure,
+// 1 Contrast, 2 Saturation, 3-5 white-balance log gains, 6 Highlights,
+// 7 Shadows, 8 Whites, 9 Blacks, 10 Clarity, 11 Dehaze, 12 Sharpness,
+// 13 Overlay) at frame
+// coordinates uv: the detail level where it covers uv, else the whole frame.
+float mask_value(vec2 uv, int channel) {
+    if (ubuf.maskActive < 0.5) return 0.0;
+    if (ubuf.maskDetailActive > 0.5) {
+        vec4 r = ubuf.maskDetailRoi;
+        if (uv.x >= r.x && uv.y >= r.y && uv.x <= r.x + r.z && uv.y <= r.y + r.w) {
+            float s = mask_slot(ubuf.maskDetailSlotsA, ubuf.maskDetailSlotsB, ubuf.maskDetailSlotsC, ubuf.maskDetailSlotsD, channel);
+            return s < 0.0 ? 0.0 : mask_plane(maskDetail, r, ubuf.maskDetailPlanes, ubuf.maskDetailGridSize, uv, s);
+        }
+    }
+    float s = mask_slot(ubuf.maskSlotsA, ubuf.maskSlotsB, ubuf.maskSlotsC, ubuf.maskSlotsD, channel);
+    return s < 0.0 ? 0.0 : mask_plane(maskBase, ubuf.maskBaseRoi, ubuf.maskPlanes, ubuf.maskGridSize, uv, s);
+}
+
+vec3 mask_wb_gain(vec2 uv) {
+    return exp(vec3(mask_value(uv, 3), mask_value(uv, 4), mask_value(uv, 5)));
+}
 
 const float PHOTON001_FLARE_LINEAR = 0.000244140625; // 2^-12
 const float PHOTON001_EPS = 0.00000190734;
@@ -88,13 +151,17 @@ void main() {
         return;
     }
 
+    // Frame coordinates of this pixel (brush masks).
+    vec2 imgUV = (pixelPos - ubuf.imageRect.xy) / max(ubuf.imageRect.zw, vec2(1.0));
     vec3 color = srgb_to_linear(texture(source, qt_TexCoord0).rgb);
-    color = apply_white_balance(color, ubuf.temperature / 100.0, ubuf.tint / 100.0) * ubuf.wbGain;
-    float gain = exposure_gain(ubuf.exposure);
+    color = apply_white_balance(color, ubuf.temperature / 100.0, ubuf.tint / 100.0) *
+            ubuf.wbGain * mask_wb_gain(imgUV);
+    float ev = ubuf.exposure + mask_value(imgUV, 0);
+    float gain = exposure_gain(ev);
     color *= gain;
-    if (ubuf.exposure > 0.0) {
+    if (ev > 0.0) {
         float luma = dot(max(color, vec3(0.0)), vec3(0.2627002, 0.6779981, 0.0593017));  // Rec.2020
-        float target = exposure_luma(luma / gain, ubuf.exposure);
+        float target = exposure_luma(luma / gain, ev);
         if (target < luma) {
             color *= target / max(luma, 1e-4);
             // photon::tone::exposureDesaturation (film-like shoulder)

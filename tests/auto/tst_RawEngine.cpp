@@ -36,6 +36,7 @@ extern "C" {
 #include "AppStateManager.h"
 #include "BitmapTestUtils.h"
 #include "ExportManager.h"
+#include "PreviewManager.h"
 #include "FileScanner.h"
 #include "ImageDeveloper.h"
 #include "LensFun.h"
@@ -134,6 +135,7 @@ class TestRawEngine : public QObject {
   void testExportNeverOverwrites();
   void testTextureImageMatchesQtConversion();
   void testExportReportsFailures();
+  void testThumbnailShowsEdit();
 };
 
 namespace {
@@ -4457,6 +4459,70 @@ void TestRawEngine::testThumbnailWithoutUsablePreview() {
   const QString arw = QCoreApplication::applicationDirPath() +
                       QStringLiteral("/../../testphoton/_DSC9111.ARW");
   if (QFileInfo::exists(arw)) QVERIFY(!RawEngine::extractThumbnail(arw).isNull());
+}
+
+// The Library shows an edited photo as edited: its thumbnail is the edited
+// preview while that preview is newer than the edits, else the embedded one.
+void TestRawEngine::testThumbnailShowsEdit() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const int w = 64, h = 48;
+  std::vector<uint8_t> red(size_t(w) * h * 3, 0);
+  for (size_t i = 0; i < red.size(); i += 3) red[i] = 220;
+  const QString edited = dir.filePath("edited.jpg");
+  const QString plain = dir.filePath("plain.jpg");
+  QVERIFY(BitmapTestUtils::writeJpegFile(edited, w, h, red));
+  QVERIFY(BitmapTestUtils::writeJpegFile(plain, w, h, red));
+
+  photon::PreviewManager previews;
+  QJsonArray entries;
+  entries.append(QJsonObject{{"exposure", 1.0}});
+  QVERIFY(photon::editstack::save(edited, entries));
+  QVERIFY(photon::editstack::save(plain, QJsonArray()));
+  QFile::remove(photon::editstack::sidecarPath(plain));
+  // The rendered preview of the edit: blue, so it is told apart.
+  const QString previewPath = QDir::toNativeSeparators(
+      dir.filePath(".PhotonData/cache/previews/edited.jpg.preview.jpg"));
+  QVERIFY(QDir().mkpath(QFileInfo(previewPath).absolutePath()));
+  QImage blue(w, h, QImage::Format_RGB32);
+  blue.fill(QColor(20, 40, 220));
+  QVERIFY(blue.save(previewPath, "JPG", 95));
+  const QDateTime later = QDateTime::currentDateTime().addSecs(5);
+  {
+    QFile f(previewPath);
+    QVERIFY(f.open(QIODevice::ReadWrite));
+    QVERIFY(f.setFileTime(later, QFileDevice::FileModificationTime));
+  }
+
+  ThumbnailProvider provider;
+  auto isBlue = [](const QImage& img) {
+    const QColor c = img.pixelColor(img.width() / 2, img.height() / 2);
+    return c.blue() > 150 && c.red() < 100;
+  };
+  const QImage editedThumb = provider.getThumbnail(edited);
+  QVERIFY(!editedThumb.isNull());
+  QVERIFY(isBlue(editedThumb));
+  QVERIFY(!isBlue(provider.getThumbnail(plain)));  // no edits: embedded
+
+  // Edits newer than the preview: the embedded thumbnail until it is redone.
+  {
+    QFile f(photon::editstack::sidecarPath(edited));
+    QVERIFY(f.open(QIODevice::ReadWrite));
+    QVERIFY(f.setFileTime(later.addSecs(5), QFileDevice::FileModificationTime));
+  }
+  QVERIFY(!isBlue(provider.getThumbnail(edited)));
+
+  // A new preview: the Library is told to reload that thumbnail.
+  QSignalSpy changed(&provider, &ThumbnailProvider::thumbnailChanged);
+  {
+    QFile f(previewPath);
+    QVERIFY(f.open(QIODevice::ReadWrite));
+    QVERIFY(f.setFileTime(later.addSecs(10), QFileDevice::FileModificationTime));
+  }
+  provider.onPreviewReady(edited, previewPath);
+  QCOMPARE(changed.count(), 1);
+  QCOMPARE(changed.first().first().toString(), edited);
+  QVERIFY(isBlue(provider.getThumbnail(edited)));
 }
 
 QTEST_MAIN(TestRawEngine)

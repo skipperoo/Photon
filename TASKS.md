@@ -734,6 +734,7 @@ Status legend: `TODO` · `IN PROGRESS` · `AWAITING VISUAL CONFIRMATION` · `DON
 | 40.17 | AI denoise for non-Bayer RAWs (RawNIND linear model: X-Trans, Foveon, linear DNGs); shorter AI status text | DONE | `7fe9e38` |
 | 40.18 | Edit video export (MP4): preview dialog (playable; aspect, resolution, label style/shape/position, slider line on/off, edits shown one by one, the rest as Tweaks); before/after slider ending (rest right, eased sweeps back left and right at twice the speed); house dropdowns style-free; 5 aspect ratios with blurred extension; FFmpeg/libx264 | DONE | `e0f75cb` |
 | 40.19 | Preset library: one-level folders (menu + drag), favorites (pinned section + favorites-only filter), project presets in `<folder>/.PhotonData/presets`, import/export (.json / .zip) | DONE | `0c5d843` |
+| 40.27 | Library thumbnails show the edit: the Library grid and the filmstrip use the edited preview (rendered with the full edit) while it is newer than the file and the sidecar; per-photo revision reloads; batch edits queue every preview | DONE | (this commit) |
 | 40.24 | Camera look gate fix: accept a fit that is not worse than the current rendering (the 30 % gate rejected real S-curves when the base exposure already matched the camera, e.g. _DSC9128 / 8808 / 8711); photos without a usable look cached (no refit per slider move or export) and named in the panel; look cache version 3 | DONE | (this commit) |
 | 40.26 | Quit with a remote session: no segfault (remote server/session owned in `main`, destroyed before the QML engine and the Vulkan instance); the device is told "Photon was closed" (goodbye + closing handshake, ≤ 1 s) | DONE | (this commit) |
 | 40.25 | Remote toolbox: separate Ctrl / Alt / Shift toggles (combinable, pill shows the combination); Alt from the toolbox drives the sharpening mask preview (KeyTracker reads pointer modifiers); Develop selects the first photo when nothing is selected | DONE | (this commit) |
@@ -741,6 +742,10 @@ Status legend: `TODO` · `IN PROGRESS` · `AWAITING VISUAL CONFIRMATION` · `DON
 | 40.22 | Remote H.264 stream (StreamEncoder: NVENC/AMF/QSV/VideoToolbox/x264, WebCodecs client, 2 in flight, sharp JPEG still on settle); AgX camera look (own curve fitted on AgX's output); home-screen icon inline; photos-per-row cap | DONE | `0f9f364` |
 | 40.21 | Remote QoL: Upload from the device into the open folder (sanitized, sandboxed, photo types only; progress, cancel, history); Library photos per row (slider, Ctrl/touchpad wheel); Crop Apply/Cancel buttons; yellow favorite star | DONE | `25a5dcc` |
 | 40.20 | Remote mode: the UI rendered offscreen (QQuickRenderControl, a fresh AppContent per window) and streamed to a browser over HTTPS + WebSocket (JPEG frames, newest wins), input back as QPA events; local CA certificates, PBKDF2 password + tokens; in-scene dialogs; Exports view (share/download, multi-select, zip); drag-to-scroll in Develop and Settings | DONE | `230e860` |
+
+## 40.27 Library thumbnails show the edit — DONE
+
+> Implemented 2026-12-01, confirmed visually. `ThumbnailProvider::getThumbnail` reads `.PhotonData/cache/previews/<file>.preview.jpg` (decoded to a 720 px long edge) when the photo has a sidecar and the preview is newer than the file and the sidecar, else the embedded thumbnail; the memory cache is keyed by that source. `PreviewManager::previewReady` → `ThumbnailProvider::thumbnailChanged`; the delegates add `?rev=N` to the URL and keep the old image while loading. `PreviewManager::refreshPreview` keeps an ordered queue (a batch paste refreshed only the last photo). Test: `testThumbnailShowsEdit`.
 
 ## 40.24 Camera look acceptance gate — DONE
 

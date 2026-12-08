@@ -63,9 +63,10 @@ class PreviewManager : public QObject {
   mutable QMutex m_mutex;
   QThreadPool* m_threadPool;
 
-  // Guard against overlapping single-file preview refreshes
+  // Single-file refreshes run one at a time; requests that arrive meanwhile
+  // wait here in order, each path once (a batch paste queues many).
   bool m_refreshRunning = false;
-  QString m_pendingRefreshPath;
+  QStringList m_pendingRefreshPaths;
 };
 
 }  // namespace photon

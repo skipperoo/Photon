@@ -605,3 +605,13 @@ Short entries for features that predate this document; details live in `TASKS.md
 - Key constants: fallback / rendered-file anchor 5500 K; Duv limit 0.05.
 - Files: `src/engine/WhiteBalance.h`, `RawDecode.h`, `RawEngine.{h,cpp}`, `src/managers/ExportManager.cpp`, `PreviewManager.cpp`, `src/engine/EditVideo.cpp`, `content/components/SettingsSelectionDialog.qml`, `tests/auto/tst_RawEngine.cpp`.
 
+
+---
+
+## Library thumbnails show the edit (2026-12-01)
+
+- Purpose: the Library grid and the Develop filmstrip showed every RAW as the camera's embedded JPEG, so edits (and rotations or flips from the Library menu) never appeared there.
+- Algorithm: `ThumbnailProvider::getThumbnail` uses the photo's edited preview (`.PhotonData/cache/previews/<file>.preview.jpg`, rendered by `PreviewManager` with the full edit, geometry included) when the photo has an edit sidecar and the preview is newer than both the file and the sidecar. It's decoded straight to a 720 px long edge (`QImageReader::setScaledSize`). Otherwise the embedded thumbnail is used as before. The memory cache keys each thumbnail by its source (embedded, or the preview's modification time), so a newer preview is never hidden behind an old entry.
+- Refresh: `PreviewManager::previewReady` → `ThumbnailProvider::onPreviewReady` drops the cached thumbnail and emits `thumbnailChanged(path)`. The Library and filmstrip delegates bump a per-photo revision appended to the URL (`image://thumbnail/<path>?rev=N`, stripped by `ThumbnailImageProvider`), keep the old image while loading (`retainWhileLoading`) and skip QML's pixmap cache (the provider caches).
+- Batch edits: `AppStateManager::updateSelected` (paste settings, rotate, flip) queues a preview refresh for every photo it changes. `PreviewManager::refreshPreview` now keeps an ordered queue of pending paths, each once (it kept only the latest, so a batch paste refreshed one photo).
+- Files: `src/managers/ThumbnailProvider.{h,cpp}`, `ThumbnailImageProvider.cpp`, `PreviewManager.{h,cpp}`, `AppStateManager.cpp`, `src/main.cpp`, `content/views/LibraryView.qml`, `AppContent.qml`, `tests/auto/tst_RawEngine.cpp` (`testThumbnailShowsEdit`).

@@ -2130,7 +2130,13 @@ Rectangle {
                             
                             property bool isSelected: (model && model.path) ? AppState.selectedImages.indexOf(model.path) !== -1 : false
                             property int itemRating: (model && typeof model.rating !== 'undefined') ? model.rating : 0
-                            
+                            // Reloads the thumbnail when its edited preview is rendered again.
+                            property int thumbRevision: 0
+                            Connections {
+                                target: thumbnailProvider
+                                function onThumbnailChanged(path) { if (model && path === model.path) thumbRevision++ }
+                            }
+
                             border.color: AppState.currentImage === (model ? model.path : "") ? Theme.primary : (isSelected ? Theme.accent : "transparent")
                             border.width: (AppState.currentImage === (model ? model.path : "") || isSelected) ? 2 : 0
                             
@@ -2139,9 +2145,13 @@ Rectangle {
                                 anchors.fill: parent
                                 anchors.margins: 4
                                 fillMode: Image.PreserveAspectFit
-                                source: (model && model.path) ? ("image://thumbnail/" + model.path) : ""
+                                source: (model && model.path) ? ("image://thumbnail/" + model.path + "?rev=" + thumbRevision) : ""
                                 asynchronous: true
-                                visible: status === Image.Ready
+                                retainWhileLoading: true
+                                // The provider caches in memory; QML's own cache would keep a stale
+                                // thumbnail for "?rev=0" when the delegate is recreated.
+                                cache: false
+                                visible: status === Image.Ready || (status === Image.Loading && thumbRevision > 0)
                                 
                                 Text {
                                     anchors.centerIn: parent

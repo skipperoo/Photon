@@ -130,12 +130,12 @@ void PreviewManager::refreshPreview(const QString& rawPath) {
   {
     QMutexLocker locker(&m_mutex);
     if (m_refreshRunning) {
-      // A refresh is already in progress — just remember the latest request
-      m_pendingRefreshPath = rawPath;
+      if (!m_pendingRefreshPaths.contains(rawPath))
+        m_pendingRefreshPaths.append(rawPath);
       return;
     }
     m_refreshRunning = true;
-    m_pendingRefreshPath.clear();
+    m_pendingRefreshPaths.removeAll(rawPath);
   }
 
   // Pass nullptr for RHI — preview tasks run on thread pool threads
@@ -143,13 +143,13 @@ void PreviewManager::refreshPreview(const QString& rawPath) {
   m_threadPool->start([this, rawPath]() {
     processItem(rawPath, true);
 
-    // Check if another refresh was requested while we were running
+    // Next queued refresh, if any.
     QString nextPath;
     {
       QMutexLocker locker(&m_mutex);
       m_refreshRunning = false;
-      nextPath = m_pendingRefreshPath;
-      m_pendingRefreshPath.clear();
+      if (!m_pendingRefreshPaths.isEmpty())
+        nextPath = m_pendingRefreshPaths.takeFirst();
     }
     if (!nextPath.isEmpty()) {
       QMetaObject::invokeMethod(this, [this, nextPath]() {
@@ -163,7 +163,7 @@ void PreviewManager::cancelAll() {
   {
     QMutexLocker locker(&m_mutex);
     m_abort = true;
-    m_pendingRefreshPath.clear();
+    m_pendingRefreshPaths.clear();
   }
   m_threadPool->clear();
   m_threadPool->waitForDone();

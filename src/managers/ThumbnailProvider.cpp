@@ -4,7 +4,9 @@
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QDateTime>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QMutexLocker>
 #include <QStandardPaths>
@@ -19,6 +21,8 @@
 #include <vector>
 
 #include "CrashReporter.h"
+#include "EditStack.h"
+#include "PreviewManager.h"
 #include "LogManager.h"
 #include "RawEngine.h"
 #include "../engine/AiDenoiser.h"
@@ -152,19 +156,56 @@ QImage ThumbnailProvider::generateThumbnail(const QString& imagePath) const {
   return renderRawThumbnail(imagePath);
 }
 
+QString ThumbnailProvider::editedPreviewPath(const QString& imagePath) const {
+  auto* previews = photon::PreviewManager::instance();
+  if (!previews || !QFileInfo::exists(photon::editstack::sidecarPath(imagePath)))
+    return QString();
+  return previews->getPreviewPath(imagePath);
+}
+
+QString ThumbnailProvider::thumbnailStamp(const QString& imagePath,
+                                          QString* previewPath) const {
+  *previewPath = editedPreviewPath(imagePath);
+  if (previewPath->isEmpty()) return QStringLiteral("embedded");
+  return QString::number(
+      QFileInfo(*previewPath).lastModified().toMSecsSinceEpoch());
+}
+
 QImage ThumbnailProvider::getThumbnail(const QString& imagePath) {
+  QString previewPath;
+  const QString stamp = thumbnailStamp(imagePath, &previewPath);
   {
     QMutexLocker locker(&m_cacheMutex);
-    // First check if we have it in memory cache
-    if (m_thumbnailCache.contains(imagePath))
-      return m_thumbnailCache[imagePath];
+    const auto it = m_thumbnailCache.constFind(imagePath);
+    if (it != m_thumbnailCache.cend() && it->stamp == stamp) return it->image;
   }
 
+  // Edited photo: the preview PreviewManager renders with the edit (1080p),
+  // decoded straight to thumbnail size.
+  if (!previewPath.isEmpty()) {
+    constexpr int kMaxEdge = 720;
+    QImageReader reader(previewPath);
+    const QSize full = reader.size();
+    if (full.isValid() && std::max(full.width(), full.height()) > kMaxEdge)
+      reader.setScaledSize(full.scaled(kMaxEdge, kMaxEdge, Qt::KeepAspectRatio));
+    const QImage edited = reader.read();
+    if (!edited.isNull()) {
+      QMutexLocker locker(&m_cacheMutex);
+      m_thumbnailCache[imagePath] = {edited, stamp};
+      return edited;
+    }
+    photon::LogManager::instance()->log(
+        QString("[ ThumbnailProvider.cpp ] - cannot read the edited preview %1: %2")
+            .arg(previewPath, reader.errorString()),
+        photon::PHOTON_WARNING);
+  }
+
+  const QString embeddedStamp = QStringLiteral("embedded");
   // Then check if we have it in disk cache
   QImage cachedThumb = loadThumbnailFromCache(imagePath);
   if (!cachedThumb.isNull()) {
     QMutexLocker locker(&m_cacheMutex);
-    m_thumbnailCache[imagePath] = cachedThumb;
+    m_thumbnailCache[imagePath] = {cachedThumb, embeddedStamp};
     return cachedThumb;
   }
 
@@ -174,10 +215,19 @@ QImage ThumbnailProvider::getThumbnail(const QString& imagePath) {
     // Save to cache for future use
     saveThumbnailToCache(imagePath, thumbnail);
     QMutexLocker locker(&m_cacheMutex);
-    m_thumbnailCache[imagePath] = thumbnail;
+    m_thumbnailCache[imagePath] = {thumbnail, embeddedStamp};
   }
 
   return thumbnail;
+}
+
+void ThumbnailProvider::onPreviewReady(const QString& rawPath,
+                                       const QString& /*previewPath*/) {
+  {
+    QMutexLocker locker(&m_cacheMutex);
+    m_thumbnailCache.remove(rawPath);
+  }
+  emit thumbnailChanged(rawPath);
 }
 
 QString ThumbnailProvider::getThumbnailPath(const QString& imagePath) {

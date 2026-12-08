@@ -248,6 +248,9 @@ int main(int argc, char* argv[]) {
   ThumbnailProvider* thumbProvider = new ThumbnailProvider(&app);
   PresetManager* presetManager = new PresetManager(&app);
   photon::PreviewManager* previewManager = new photon::PreviewManager(&app);
+  // Edited photos show their edited preview in the Library and filmstrip.
+  QObject::connect(previewManager, &photon::PreviewManager::previewReady,
+                   thumbProvider, &ThumbnailProvider::onPreviewReady);
   photon::ExportManager* exportManager = new photon::ExportManager(&app);
   auto* editVideo = new photon::EditVideoController(exportManager, &app);
 

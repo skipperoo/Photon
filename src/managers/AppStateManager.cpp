@@ -377,7 +377,12 @@ void AppStateManager::updateSelected(
     QJsonObject state = editstack::currentState(sidecar.entries);
     if (!change(state)) continue;
     editstack::replaceCurrentState(sidecar.entries, state);
-    if (editstack::save(path, sidecar.entries)) changedAny = true;
+    if (editstack::save(path, sidecar.entries)) {
+      changedAny = true;
+      // The Library shows the edited preview: render it again.
+      if (photon::PreviewManager::instance())
+        photon::PreviewManager::instance()->refreshPreview(path);
+    }
   }
   if (changedAny) emit editsUpdated();
 }

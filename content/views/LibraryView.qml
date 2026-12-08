@@ -413,6 +413,12 @@ Control {
                 // Small cells: the name over the photo instead of below it.
                 readonly property bool compactCard: grid.cellWidth < 240
                 property int itemRating: (model && typeof model.rating !== 'undefined') ? model.rating : 0
+                // Reloads the thumbnail when its edited preview is rendered again.
+                property int thumbRevision: 0
+                Connections {
+                    target: thumbnailProvider
+                    function onThumbnailChanged(path) { if (model && path === model.path) thumbRevision++ }
+                }
 
                 Card {
                     anchors.fill: parent
@@ -438,9 +444,13 @@ Control {
                                 anchors.fill: parent
                                 anchors.margins: isSelected ? 2 : 4
                                 fillMode: Image.PreserveAspectFit
-                                source: (model && model.path) ? "image://thumbnail/" + model.path : ""
+                                source: (model && model.path) ? "image://thumbnail/" + model.path + "?rev=" + thumbRevision : ""
                                 asynchronous: true
-                                visible: status === Image.Ready
+                                retainWhileLoading: true
+                                // The provider caches in memory; QML's own cache would keep a stale
+                                // thumbnail for "?rev=0" when the delegate is recreated.
+                                cache: false
+                                visible: status === Image.Ready || (status === Image.Loading && thumbRevision > 0)
                                 
                                 // Fallback icon when no thumbnail is available
                                 Text {

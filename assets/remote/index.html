@@ -311,6 +311,10 @@ function onText(msg) {
     if (msg.version && msg.version !== PAGE_VERSION) { location.reload(); return; }
     connected = true;
     retryDelay = 1000;
+    // Frame ids count per server process: after the computer restarted
+    // Photon they start over, and a page left open would drop every frame.
+    lastDrawnId = 0;
+    sentAt.clear();  // inputs sent to the old server are never answered
     passwordInput.value = "";
     errorText.textContent = "";
   } else if (msg.type === "denied") {
@@ -539,7 +543,10 @@ for (const b of modButtons)
   b.addEventListener("click", () => setPendingMods(pendingMods ^ Number(b.dataset.mod)));
 
 function pointerMsg(kind, p, button, buttons, e) {
-  return { type: "pointer", kind, x: p.x, y: p.y, button, buttons, mods: (e ? modifiers(e) : 0) | pendingMods };
+  const msg = { type: "pointer", kind, x: p.x, y: p.y, button, buttons, mods: (e ? modifiers(e) : 0) | pendingMods };
+  // A pen (Apple Pencil) also sends its pressure, for the brush.
+  if (e && e.pointerType === "pen") msg.pressure = e.pressure;
+  return msg;
 }
 
 canvas.addEventListener("pointerdown", (e) => {

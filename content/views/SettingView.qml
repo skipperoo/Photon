@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Dialogs
+import Qt.labs.platform as Platform
 import Main
 import "../components"
 
@@ -260,6 +261,181 @@ Control {
                                 wrapMode: Text.WordWrap
                             }
                         }
+                    }
+                }
+            }
+
+            // --- Pen (brush masks) ---
+            Card {
+                Layout.fillWidth: true
+                ColumnLayout {
+                    spacing: 24
+                    width: parent.width
+
+                    Text { text: "Pen"; font: Theme.fontMedium; color: Theme.foreground }
+
+                    ColumnLayout {
+                        spacing: 8
+                        Layout.fillWidth: true
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Pen pressure controls the brush flow"; font: Theme.fontRegular; color: Theme.foreground; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                            PhotonSwitch {
+                                checked: KeyTracker.penPressureEnabled
+                                onClicked: KeyTracker.penPressureEnabled = checked
+                            }
+                        }
+                        Text {
+                            text: "For a drawing tablet or an Apple Pencil on the remote page. Off: every stroke paints at the brush's Flow."
+                            font: Theme.fontSmall
+                            color: Theme.mutedFg
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    ColumnLayout {
+                        spacing: 8
+                        Layout.fillWidth: true
+                        enabled: KeyTracker.penPressureEnabled
+                        opacity: enabled ? 1.0 : 0.5
+                        Text { text: "Pressure sensitivity"; font: Theme.fontRegular; color: Theme.mutedFg }
+                        PhotonComboBox {
+                            Layout.fillWidth: true
+                            model: ["Low", "Normal", "High", "Very high"]
+                            currentIndex: KeyTracker.penSensitivity
+                            onActivated: (index) => KeyTracker.penSensitivity = index
+
+                            background: Rectangle {
+                                implicitHeight: 32
+                                color: Theme.secondary
+                                border.color: Theme.border
+                                radius: 4
+                            }
+                        }
+                        Text {
+                            text: "Higher: a lighter touch paints more. Normal follows the pen as it reports."
+                            font: Theme.fontSmall
+                            color: Theme.mutedFg
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+            }
+
+            // --- Background & startup (photon --server as a login service) ---
+            Card {
+                Layout.fillWidth: true
+                visible: Service.supported
+
+                // Status follows the service while Settings is open.
+                Timer {
+                    interval: 5000
+                    repeat: true
+                    running: root.visible && Service.supported
+                    triggeredOnStart: true
+                    onTriggered: Service.refresh()
+                }
+                Platform.SystemTrayIcon { id: trayProbe; visible: false }
+
+                ColumnLayout {
+                    spacing: 24
+                    width: parent.width
+
+                    Text { text: "Background & startup"; font: Theme.fontMedium; color: Theme.foreground }
+
+                    ColumnLayout {
+                        spacing: 8
+                        Layout.fillWidth: true
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Start Photon at login"; font: Theme.fontRegular; color: Theme.foreground; Layout.fillWidth: true }
+                            PhotonSwitch {
+                                checked: Service.installed
+                                enabled: !Service.busy
+                                onClicked: Service.setStartAtLogin(checked)
+                            }
+                        }
+                        Text {
+                            text: "Photon starts in the background when you log in, with remote access on, "
+                                  + "and starts again by itself if it crashes. Opening Photon shows its window; closing "
+                                  + "it leaves Photon in the tray. Quit in the tray menu stops it until the next login."
+                                  + (trayProbe.available ? "" : " This desktop has no tray: Photon runs hidden "
+                                                                + "and opening Photon shows it.")
+                            font: Theme.fontSmall
+                            color: Theme.mutedFg
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { text: "Status"; font: Theme.fontRegular; color: Theme.mutedFg }
+                        Text {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignRight
+                            text: Service.busy ? "Working\u2026" : Service.statusText
+                            font: Theme.fontRegular
+                            color: Service.gaveUp ? Theme.destructive : Theme.foreground
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: Service.lastCrash !== ""
+                        spacing: 12
+                        Text {
+                            text: "Last crash: " + Service.lastCrash
+                            font: Theme.fontRegular
+                            color: Theme.mutedFg
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        PhotonButton {
+                            text: "Show report"
+                            variantOutline: true
+                            onClicked: Qt.openUrlExternally("file://" + Service.lastCrashReport)
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Item { Layout.fillWidth: true }
+                        PhotonButton {
+                            text: "Start"
+                            variantOutline: true
+                            visible: !Service.running
+                            enabled: !Service.busy && Service.installed
+                            onClicked: Service.startService()
+                        }
+                        PhotonButton {
+                            text: "Stop"
+                            variantOutline: true
+                            visible: Service.running
+                            enabled: !Service.busy
+                            onClicked: Service.stopService()
+                        }
+                        PhotonButton {
+                            text: "Restart"
+                            variantOutline: true
+                            visible: Service.running
+                            enabled: !Service.busy
+                            onClicked: Service.restartService()
+                        }
+                    }
+
+                    Text {
+                        visible: Service.error !== ""
+                        text: Service.error
+                        font: Theme.fontSmall
+                        color: Theme.destructive
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
                     }
                 }
             }

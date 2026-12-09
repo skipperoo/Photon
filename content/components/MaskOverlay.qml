@@ -73,7 +73,9 @@ Item {
                 panFrom = Qt.point(mouse.x, mouse.y)
                 return
             }
-            if (painting) {
+            // Only while the button is down: a pen lifting can send a last
+            // move without it (and full pressure) before the release.
+            if (painting && (mouse.buttons & Qt.LeftButton)) {
                 root.viewport.addMaskStrokePoint(mouse.x, mouse.y, root.pressure)
                 root.lastPoint = Qt.point(mouse.x, mouse.y)
             }

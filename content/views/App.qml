@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Qt.labs.platform as Platform
 import Main 1.0
 import "../components"
 
@@ -7,9 +8,16 @@ Window {
     id: appWindow
     width: 1280
     height: 800
-    visible: true
+    // main.cpp shows it: photon --server starts in the tray.
+    visible: false
     title: "Photon"
     color: Theme.background
+
+    function showWindow() {
+        appWindow.show()
+        appWindow.raise()
+        appWindow.requestActivate()
+    }
 
     // The UI runs in one place at a time: here, or in the remote session's
     // offscreen window while a browser is connected.
@@ -33,7 +41,7 @@ Window {
             Text {
                 Layout.alignment: Qt.AlignHCenter
                 text: RemoteServer.clientConnected ? "Connected from " + RemoteServer.clientAddress
-                                                   : "Waiting for the device to reconnect\u2026"
+                                                   : "Waiting for the device to reconnect…"
                 color: Theme.mutedFg
                 font: Theme.fontMedium
             }
@@ -41,6 +49,40 @@ Window {
                 Layout.alignment: Qt.AlignHCenter
                 text: "Use Photon here"
                 onClicked: RemoteServer.endSession()
+            }
+        }
+    }
+
+    // photon --server: the tray icon (where the desktop has a tray).
+    Platform.SystemTrayIcon {
+        id: tray
+        visible: Service.serverMode
+        icon.source: "qrc:/Main/assets/icons/photon.png"
+        tooltip: {
+            if (typeof RemoteServer === "undefined") return "Photon"
+            if (!RemoteServer.hasPassword) return "Photon · remote access needs a password (Settings)"
+            if (RemoteServer.clientConnected) return "Photon · used from " + RemoteServer.clientAddress
+            return RemoteServer.running ? "Photon · remote access on" : "Photon"
+        }
+        onActivated: function(reason) {
+            if (reason === Platform.SystemTrayIcon.Trigger
+                    || reason === Platform.SystemTrayIcon.DoubleClick)
+                appWindow.showWindow()
+        }
+        menu: Platform.Menu {
+            Platform.MenuItem {
+                text: "Open Photon"
+                onTriggered: appWindow.showWindow()
+            }
+            Platform.MenuItem {
+                text: tray.tooltip.replace("Photon · ", "")
+                enabled: false
+                visible: tray.tooltip !== "Photon"
+            }
+            Platform.MenuSeparator {}
+            Platform.MenuItem {
+                text: "Quit Photon"
+                onTriggered: Qt.quit()
             }
         }
     }

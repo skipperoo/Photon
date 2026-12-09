@@ -3,22 +3,28 @@
 #else
 #include <dlfcn.h>
 #include <unistd.h>
+#include <sys/socket.h>
 #endif
 
 #include <clocale>
+#include <csignal>
 #include <vulkan/vulkan.h>
 
 #include <QCoreApplication>
-#include <QGuiApplication>
+#include <QApplication>
 #include <QThreadPool>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QSettings>
 #include <QSysInfo>
 #include <QVulkanFunctions>
 #include <QVulkanInstance>
+#include <QSocketNotifier>
+#include <QTextStream>
+#include <QThread>
 
 #include <memory>
 #include <vector>
@@ -39,6 +45,8 @@
 #include "managers/RemoteServer.h"
 #endif
 #include "managers/PreviewManager.h"
+#include "managers/ServiceManager.h"
+#include "managers/SingleInstance.h"
 #include "managers/ThumbnailImageProvider.h"
 #include "managers/ThumbnailProvider.h"
 #include "engine/Panorama.h"
@@ -118,6 +126,43 @@ void logEnvironment(photon::LogManager* logManager,
       PHOTON_INFO);
 }
 
+// --install-service, --remove-service, --stop-service, --service-status:
+// no window; prints the service's status.
+int runServiceCommand(int argc, char* argv[], const QString& action) {
+  QCoreApplication app(argc, argv);
+  QTextStream out(stdout);
+  QTextStream err(stderr);
+  if (!photon::ServiceManager::supported()) {
+    err << "Photon: starting at login is not available on this system\n";
+    return 2;
+  }
+  QString error;
+  bool ok = true;
+  if (action == QLatin1String("--install-service"))
+    ok = photon::ServiceManager::install(&error);
+  else if (action == QLatin1String("--remove-service"))
+    ok = photon::ServiceManager::remove(&error);
+  else if (action == QLatin1String("--stop-service"))
+    ok = photon::ServiceManager::stop(&error);
+  if (!ok) {
+    err << "Photon: " << error << '\n';
+    return 1;
+  }
+  // systemctl --no-block returns before the job ran.
+  if (action != QLatin1String("--service-status")) QThread::msleep(800);
+  out << photon::ServiceManager::describe(photon::ServiceManager::queryStatus()) << '\n';
+  return 0;
+}
+
+#ifndef _WIN32
+// SIGTERM (logout, systemctl stop) quits through the event loop, like Quit.
+int g_sigtermFds[2] = {-1, -1};
+void onSigterm(int) {
+  const char c = 1;
+  [[maybe_unused]] const auto n = ::write(g_sigtermFds[0], &c, 1);
+}
+#endif
+
 }  // namespace
 
 // Function pointer types for raw Vulkan discovery
@@ -141,6 +186,24 @@ int main(int argc, char* argv[]) {
   // Set basic app info early for QSettings
   QCoreApplication::setOrganizationName("Photon");
   QCoreApplication::setApplicationName("Photon");
+
+  QStringList args;
+  for (int i = 1; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
+  for (const char* action : {"--install-service", "--remove-service", "--stop-service",
+                             "--service-status"}) {
+    if (args.contains(QLatin1String(action)))
+      return runServiceCommand(argc, argv, QLatin1String(action));
+  }
+  // photon --server: the tray, remote access on; started at login by the
+  // service. On Windows this first process only supervises a child that
+  // runs it, restarting it after a crash.
+  const bool serverMode = args.contains(QLatin1String("--server"));
+  if (serverMode && photon::ServiceManager::usesWatchdog() &&
+      !args.contains(QLatin1String("--server-child"))) {
+    QCoreApplication watchdogApp(argc, argv);
+    return photon::ServiceManager::runWatchdog(
+        {QStringLiteral("--server"), QStringLiteral("--server-child")});
+  }
 
   // --- Aggressive GPU Selection ---
   {
@@ -229,7 +292,52 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  QGuiApplication app(argc, argv);
+  // QApplication: the tray icon (KDE's and the fallback one) is built from widgets.
+  // With a QApplication, KDE's platform theme also switches Qt Quick Controls
+  // to its desktop style (other control sizes: thick progress bars). Keep the
+  // style Qt picks for this platform otherwise.
+#ifdef Q_OS_LINUX
+  if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) QQuickStyle::setStyle("Fusion");
+#endif
+  QApplication app(argc, argv);
+
+  // One Photon per user. A later launch shows the running one's window; a
+  // server started while the desktop app is open takes its place (the app
+  // quits; the server opens its window).
+  photon::SingleInstance instance;
+  instance.setRole(serverMode ? "server" : "app");
+  bool handedOver = false;
+  if (const QByteArray running = photon::SingleInstance::send("ping", 500); !running.isNull()) {
+    if (!serverMode) {
+      photon::SingleInstance::send("show");
+      return 0;
+    }
+    if (running.startsWith("server")) {
+      photon::LogManager::instance()->log(
+          QStringLiteral("[ main.cpp ] - photon --server is already running (%1)")
+              .arg(QString::fromUtf8(running)));
+      return 0;
+    }
+    photon::SingleInstance::send("quit");
+    for (int i = 0; i < 100 && !photon::SingleInstance::send("ping", 200).isNull(); ++i)
+      QThread::msleep(100);
+    handedOver = true;
+  }
+  instance.listen();
+  QObject::connect(&instance, &photon::SingleInstance::quitRequested, &app,
+                   &QCoreApplication::quit, Qt::QueuedConnection);
+#ifndef _WIN32
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_sigtermFds) == 0) {
+    auto* sigterm = new QSocketNotifier(g_sigtermFds[1], QSocketNotifier::Read, &app);
+    QObject::connect(sigterm, &QSocketNotifier::activated, &app, [] {
+      char c;
+      [[maybe_unused]] const auto n = ::read(g_sigtermFds[1], &c, 1);
+      photon::LogManager::instance()->log(QStringLiteral("[ main.cpp ] - SIGTERM: quitting"));
+      QCoreApplication::quit();
+    });
+    std::signal(SIGTERM, onSigterm);
+  }
+#endif
   QThreadPool::globalInstance()->setStackSize(4 * 1024 * 1024);
   photon::CrashReporter::install();
 
@@ -290,6 +398,10 @@ int main(int argc, char* argv[]) {
   auto *panorama = new photon::Panorama(&app);
   auto *hdrMerge = new HdrMerge(&app);
   qmlRegisterSingletonInstance("Main", 1, 0, "KeyTracker", keyTracker);
+  auto* service = new photon::ServiceManager(serverMode, &app);
+  qmlRegisterSingletonInstance("Main", 1, 0, "Service", service);
+  // In the tray, closing the window keeps Photon running (Quit in the tray menu ends it).
+  app.setQuitOnLastWindowClosed(!serverMode);
   qmlRegisterSingletonInstance("Main", 1, 0, "PresetManager", presetManager);
   qmlRegisterSingletonInstance("Main", 1, 0, "PreviewManager", previewManager);
   qmlRegisterSingletonInstance("Main", 1, 0, "ExportManager", exportManager);
@@ -314,19 +426,55 @@ int main(int argc, char* argv[]) {
       remote.get(),
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/remote");
   qmlRegisterSingletonInstance("Main", 1, 0, "RemoteServer", remoteServer.get());
+  // A pen on the remote page: its pressure drives the brush.
+  QObject::connect(remoteServer.get(), &RemoteServer::penPressure, keyTracker,
+                   &KeyTracker::setPenPressure);
+  if (serverMode) {
+    if (remoteServer->hasPassword())
+      remoteServer->setEnabled(true);
+    else
+      logManager->log(QStringLiteral("[ main.cpp ] - photon --server: remote access needs a "
+                                     "password (Settings > Remote Access)"),
+                      PHOTON_WARNING);
+  }
 #endif
+
+  // The window at start: always for the desktop app. photon --server starts
+  // in the tray, except when it took over the open app, comes back from a
+  // restart asked for in Settings, or crashed with its window open.
+  bool showAtStart = !serverMode || handedOver;
+  if (serverMode) {
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "Photon", "Photon");
+    if (settings.value("server/reopenWindow", false).toBool()) showAtStart = true;
+    if (!pendingCrash.isEmpty() && settings.value("server/windowOpen", false).toBool())
+      showAtStart = true;
+    settings.remove("server/reopenWindow");
+    // Where it was: the last folder (and photo).
+    appState->restoreLastSession();
+  }
 
   const QUrl url(QStringLiteral("qrc:/Main/content/views/App.qml"));
 
   QObject::connect(
       &engine, &QQmlApplicationEngine::objectCreated, &app,
-      [url, &vulkanInstance, previewManager, exportManager](QObject* obj,
+      [url, &vulkanInstance, previewManager, exportManager, &instance, showAtStart,
+       serverMode](QObject* obj,
                                                             const QUrl& objUrl) {
         if (!obj && url == objUrl) QCoreApplication::exit(-1);
 
         QQuickWindow* window = qobject_cast<QQuickWindow*>(obj);
         if (window) {
           window->setVulkanInstance(&vulkanInstance);
+          const auto show = [window]() { QMetaObject::invokeMethod(window, "showWindow"); };
+          QObject::connect(&instance, &photon::SingleInstance::showRequested, window, show);
+          if (serverMode) {
+            // Remembered for a restart after a crash.
+            QObject::connect(window, &QWindow::visibleChanged, window, [](bool visible) {
+              QSettings(QSettings::IniFormat, QSettings::UserScope, "Photon", "Photon")
+                  .setValue("server/windowOpen", visible);
+            });
+          }
+          if (showAtStart) show();
           QObject::connect(window, &QQuickWindow::sceneGraphInitialized,
                            [window, previewManager, exportManager]() {
                              if (previewManager) {

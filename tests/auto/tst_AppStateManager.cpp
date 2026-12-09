@@ -15,6 +15,7 @@ class TestAppStateManager : public QObject {
   void testCurrentFolder();
   void testHasLastSession();
   void testContinueSession();
+  void testCreateFolder();
   void testThemeSettings();
   void testLogSettings();
   void testGpuDetection();
@@ -91,6 +92,25 @@ void TestAppStateManager::testHasLastSession() {
   // Clear again
   m_manager->clearLastSession();
   QVERIFY(!m_manager->hasLastSession());
+}
+
+// The remote folder picker's "New folder": a plain name inside the folder,
+// nothing that leaves it or already exists.
+void TestAppStateManager::testCreateFolder() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QSignalSpy errors(m_manager, &AppStateManager::errorReported);
+  const QString made = m_manager->createFolder(QUrl::fromLocalFile(dir.path()).toString(), " Exports ");
+  QCOMPARE(made, QDir(dir.path()).absoluteFilePath("Exports"));
+  QVERIFY(QFileInfo(made).isDir());
+  QVERIFY(m_manager->createFolder(dir.path(), "Exports").isEmpty());  // exists
+  QVERIFY(m_manager->createFolder(dir.path(), "..").isEmpty());
+  QVERIFY(m_manager->createFolder(dir.path(), "a/b").isEmpty());
+  QVERIFY(m_manager->createFolder(dir.path(), "   ").isEmpty());
+  QVERIFY(m_manager->createFolder(dir.filePath("missing"), "x").isEmpty());
+  QVERIFY(!QFileInfo::exists(dir.filePath("a")));
+  // Each refusal reported once (queued: drain them here, not in a later test).
+  QTRY_COMPARE(errors.count(), 5);
 }
 
 void TestAppStateManager::testContinueSession() {

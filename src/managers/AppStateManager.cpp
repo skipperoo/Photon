@@ -159,6 +159,45 @@ QVariantMap AppStateManager::continueSession() {
   return result;
 }
 
+QString AppStateManager::createFolder(const QString& parent, const QString& name) {
+  const QString base = parent.startsWith(QLatin1String("file:")) ? QUrl(parent).toLocalFile() : parent;
+  const QString folder = name.trimmed();
+  if (folder.isEmpty() || folder == QLatin1String(".") || folder == QLatin1String("..") ||
+      folder.contains('/') || folder.contains('\\')) {
+    reportError(QStringLiteral("\"%1\" is not a valid folder name.").arg(folder));
+    return QString();
+  }
+  QDir dir(base);
+  if (!dir.exists()) {
+    reportError(QStringLiteral("The folder %1 does not exist.").arg(base));
+    return QString();
+  }
+  if (dir.exists(folder)) {
+    reportError(QStringLiteral("A folder named \"%1\" already exists here.").arg(folder));
+    return QString();
+  }
+  if (!dir.mkdir(folder)) {
+    reportError(QStringLiteral("The folder \"%1\" could not be created.").arg(folder));
+    return QString();
+  }
+  const QString path = dir.absoluteFilePath(folder);
+  LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - created folder %1").arg(path));
+  return path;
+}
+
+void AppStateManager::restoreLastSession() {
+  if (!continueSession().value("exists").toBool()) return;
+  const QString image = m_settings.value(KEY_LAST_IMAGE).toString();
+  if (image.isEmpty() || !QFileInfo::exists(photon::photo::filePath(image)) ||
+      QFileInfo(photon::photo::filePath(image)).absolutePath() != QDir(m_currentFolder).absolutePath())
+    return;
+  setCurrentImage(image);
+  setCurrentView(ViewState::Develop);
+  LogManager::instance()->log(
+      QStringLiteral("[ AppStateManager.cpp ] - restored the last session: %1")
+          .arg(photon::photo::displayName(image)));
+}
+
 void AppStateManager::clearCache() {
   if (m_currentFolder.isEmpty()) return;
 
@@ -256,6 +295,7 @@ void AppStateManager::setCurrentImage(const QString& image) {
   if (m_currentImage != image) {
     m_currentImage = image;
     emit currentImageChanged();
+    m_settings.setValue(KEY_LAST_IMAGE, image);
 
     // Auto-select if nothing is selected or if current selection was just the
     // old current image

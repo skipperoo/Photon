@@ -35,7 +35,8 @@ option(PHOTON_ENABLE_AI_DENOISE "Build AI denoise (ncnn + RawNIND model)" ON)
 # Qt6::ShaderTools: its exported glslang symbols would satisfy ncnn's static
 # glslang at link time, mixing two glslang versions (crash in TShader::parse
 # when the AI denoiser compiles its Vulkan shaders).
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 ShaderTools Gui Concurrent GuiPrivate)
+# Network: the single-instance socket (and remote mode); Widgets: the tray icon.
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 ShaderTools Gui Concurrent GuiPrivate Network Widgets)
 find_package(Vulkan REQUIRED)
 find_package(JPEG REQUIRED)
 
@@ -168,6 +169,10 @@ qt_add_executable(Photon
     src/managers/FileScanner.cpp
     src/managers/FileScanner.h
     src/managers/KeyTracker.h
+    src/managers/ServiceManager.cpp
+    src/managers/ServiceManager.h
+    src/managers/SingleInstance.cpp
+    src/managers/SingleInstance.h
     src/managers/PresetManager.cpp
     src/managers/PresetManager.h
     src/managers/LogManager.cpp
@@ -272,6 +277,10 @@ qt_add_qml_module(Photon
         src/managers/FileScanner.cpp
         src/managers/FileScanner.h
         src/managers/KeyTracker.h
+        src/managers/ServiceManager.cpp
+        src/managers/ServiceManager.h
+        src/managers/SingleInstance.cpp
+        src/managers/SingleInstance.h
         src/managers/PresetManager.cpp
         src/managers/PresetManager.h
         src/managers/LogManager.cpp
@@ -319,6 +328,7 @@ qt_add_qml_module(Photon
         content/components/HistoryPanel.qml
         content/components/LensPanel.qml
         content/components/HdrDialog.qml
+        content/components/FolderPicker.qml
         content/components/EditVideoDialog.qml
         content/components/PhotoContextMenu.qml
         content/components/MetadataPanel.qml
@@ -410,7 +420,7 @@ endif()
 
 if(WIN32)
     target_link_libraries(Photon
-      PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Gui Qt6::Concurrent Qt6::GuiPrivate
+      PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Gui Qt6::Concurrent Qt6::GuiPrivate Qt6::Network Qt6::Widgets
         PRIVATE ${LibRaw_LIBRARIES}
         PRIVATE ${OpenCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
@@ -421,7 +431,7 @@ if(WIN32)
     )
 else()
     target_link_libraries(Photon
-        PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Gui Qt6::Concurrent Qt6::GuiPrivate
+        PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Gui Qt6::Concurrent Qt6::GuiPrivate Qt6::Network Qt6::Widgets
         PRIVATE ${LIBRAW_LIBRARIES}
         PRIVATE ${OPENCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}

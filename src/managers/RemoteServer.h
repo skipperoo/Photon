@@ -94,6 +94,8 @@ class RemoteServer : public QObject {
  signals:
   void stateChanged();
   void clientChanged();
+  // The pen's pressure (0..1) for the next pointer event; 1 when not pressing.
+  void penPressure(qreal pressure);
 
  private:
   void start();

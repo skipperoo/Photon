@@ -6,6 +6,8 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointingDevice>
+#include <QSettings>
+#include <cmath>
 #include <QTabletEvent>
 
 #include "LogManager.h"
@@ -23,6 +25,10 @@ class KeyTracker : public QObject
     // the tablet events themselves, which arrive before the mouse events Qt
     // makes from them, so a mouse handler reads the current pressure.
     Q_PROPERTY(qreal penPressure READ penPressure NOTIFY penPressureChanged)
+    // Settings: pressure on/off, and how much a light touch counts
+    // (0 Low, 1 Normal = linear, 2 High, 3 Very high).
+    Q_PROPERTY(bool penPressureEnabled READ penPressureEnabled WRITE setPenPressureEnabled NOTIFY penSettingsChanged)
+    Q_PROPERTY(int penSensitivity READ penSensitivity WRITE setPenSensitivity NOTIFY penSettingsChanged)
 
 public:
     explicit KeyTracker(QObject *parent = nullptr)
@@ -30,6 +36,26 @@ public:
     {
         if (qApp)
             qApp->installEventFilter(this);
+        m_pressureEnabled = settings().value("pen/pressureEnabled", true).toBool();
+        m_sensitivity = qBound(0, settings().value("pen/sensitivity", 2).toInt(), 3);
+    }
+
+    bool penPressureEnabled() const { return m_pressureEnabled; }
+    void setPenPressureEnabled(bool on)
+    {
+        if (on == m_pressureEnabled) return;
+        m_pressureEnabled = on;
+        settings().setValue("pen/pressureEnabled", on);
+        emit penSettingsChanged();
+    }
+    int penSensitivity() const { return m_sensitivity; }
+    void setPenSensitivity(int level)
+    {
+        level = qBound(0, level, 3);
+        if (level == m_sensitivity) return;
+        m_sensitivity = level;
+        settings().setValue("pen/sensitivity", level);
+        emit penSettingsChanged();
     }
 
     bool altPressed() const { return m_keyAlt || m_pointerAlt; }
@@ -40,6 +66,7 @@ signals:
     void altPressedChanged();
     void spacePressedChanged();
     void penPressureChanged();
+    void penSettingsChanged();
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override
@@ -111,14 +138,27 @@ protected:
         return QObject::eventFilter(obj, event);
     }
 
-private:
+public:
+    // Also set by the remote page's pen (RemoteServer::penPressure).
+    // `p` is the device's raw pressure (1 when not pressing); the brush gets
+    // it through the sensitivity curve p^gamma, or 1 with pressure off.
     void setPenPressure(qreal p)
     {
+        static constexpr qreal kGamma[] = {1.6, 1.0, 0.45, 0.2};
+        p = m_pressureEnabled ? std::pow(qBound(0.0, p, 1.0), kGamma[m_sensitivity]) : 1.0;
         if (qFuzzyCompare(p, m_penPressure)) return;
         m_penPressure = p;
         emit penPressureChanged();
     }
 
+private:
+    static QSettings settings()
+    {
+        return QSettings(QSettings::IniFormat, QSettings::UserScope, "Photon", "Photon");
+    }
+
+    bool m_pressureEnabled = true;
+    int m_sensitivity = 2;
     bool m_space = false;
     qreal m_penPressure = 1.0;
     bool m_loggedTablet = false;

@@ -94,7 +94,7 @@ Item {
                         Layout.fillWidth: true
                         text: "Open Folder"
                         variantOutline: true
-                        onClicked: folderDialog.open()
+                        onClicked: RemoteSession.active ? folderPicker.open() : folderDialog.open()
                     }
 
                     Item { height: Theme.spacingXl }
@@ -121,6 +121,17 @@ FolderDialog {
     title: "Select a folder containing RAW images"
     onAccepted: {
       // Set the current folder and switch to Library view
+      AppState.setCurrentFolder(selectedFolder)
+      AppState.setCurrentView(AppState.ViewState.Library)
+    }
+  }
+
+  // A remote session: our picker, which can also create a folder.
+  FolderPicker {
+    id: folderPicker
+    title: folderDialog.title
+    currentFolder: AppState.currentFolder
+    onAccepted: {
       AppState.setCurrentFolder(selectedFolder)
       AppState.setCurrentView(AppState.ViewState.Library)
     }

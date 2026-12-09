@@ -894,12 +894,23 @@ void RemoteServer::handleInput(const QJsonObject& msg) {
       eventType = QEvent::MouseButtonPress;
     else if (kind == QLatin1String("up"))
       eventType = QEvent::MouseButtonRelease;
+    // A pen arrives as mouse events plus its pressure, set before the event
+    // so the brush reads it. While the pen touches, a lift (pressure 0, no
+    // buttons) keeps the last pressure: resetting it before the release
+    // painted a full-flow dot at the stroke's end. Reset after the release,
+    // or for a pen hovering (it reports 0).
+    const bool pen = msg.contains(QLatin1String("pressure"));
+    if (pen && buttons != Qt::NoButton && eventType != QEvent::MouseButtonRelease)
+      emit penPressure(qBound(0.0, msg.value("pressure").toDouble(), 1.0));
+    else if (pen && m_buttons == Qt::NoButton && eventType == QEvent::MouseMove)
+      emit penPressure(1.0);
     QWindowSystemInterface::handleMouseEvent<
         QWindowSystemInterface::SynchronousDelivery>(
         window, m_mouse, pos, pos, buttons,
         eventType == QEvent::MouseMove ? Qt::NoButton : button, eventType,
         mods);
     m_buttons = buttons;
+    if (pen && eventType == QEvent::MouseButtonRelease) emit penPressure(1.0);
   } else if (type == QLatin1String("wheel")) {
     const QPoint pixels(-qRound(msg.value("dx").toDouble()),
                         -qRound(msg.value("dy").toDouble()));

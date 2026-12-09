@@ -4,6 +4,42 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-09
+
+### Highlights
+
+- **Masks and local adjustments.** Paint with a brush, draw linear and radial gradients, or pick a colour or luminance range, then adjust just that area. **AI masks** select the subject in one click, or any object you click on.
+- **Spot removal:** heal, clone or content-aware fill to remove dust and distractions.
+- **Virtual copies:** edit the same photo several ways without duplicating the RAW file.
+- **Background mode.** Photon can run in the tray and start at login, so remote access is always ready. It restarts by itself after a crash and reopens where you left off.
+- **Apple Pencil pressure** in remote mode, with adjustable sensitivity.
+
+### Added
+
+- **Masks** in Develop: brush (with pressure, erase, feather, flow and edge-aware refinement), linear and radial gradients, colour and luminance ranges. Each mask carries its own slider adjustments, in the preview, the export and the histogram. In brush mode Ctrl+Z removes the last stroke.
+- **AI masks:** Subject selects the main subject automatically; Object selects what you click. The models run on your computer.
+- **Spot removal** with heal, clone and content-aware fill; the source is found automatically.
+- **Virtual copies:** "Create virtual copy" in the photo menu adds a copy with its own edits, rating and preview, using the same RAW file. Copies export as `name-copy1`, and "Remove virtual copy" deletes one.
+- **Background mode:** `photon --server` runs hidden with a tray icon and remote access on. **Settings › Background & startup** turns on starting at login and shows the service's status, its last crash and Start / Stop / Restart. On the command line: `--install-service`, `--remove-service`, `--stop-service`, `--service-status`. After 5 crashes in 5 minutes it stops trying.
+- **Only one Photon runs at a time:** opening Photon again shows the window that is already running.
+- **Photon reopens the last photo** you were working on.
+- **Remote pen pressure** (Apple Pencil) for the brush, with **Settings › Pen** to turn it off or pick a sensitivity (Low, Normal, High, Very high).
+- **New folder in the remote folder picker**, for opening or exporting into a folder that does not exist yet.
+- The edit video shows masks and spot removal as their own steps.
+
+### Changed
+
+- **Library and filmstrip thumbnails show your edits**, crop and rotation included, instead of the camera's embedded preview.
+- The Export panel scrolls on small screens, such as phones in remote mode.
+
+### Fixed
+
+- **Crop "Original" behaved like Free.** It now keeps the photo's own aspect ratio.
+- **Remote login hung after the computer restarted Photon** until the page was refreshed.
+- **A full-strength dot appeared at the end of a pen stroke** when the pen stopped before lifting.
+- **Progress bars had a thick fill on a thin track** on KDE.
+- **A crash when switching photos** while a mask was shown.
+
 ## [v0.6.4] - 2026-11-30
 
 ### Highlights

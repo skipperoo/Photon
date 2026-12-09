@@ -106,8 +106,9 @@ elseif(PHOTON_BUNDLE_AI_MASK_MODELS)
        EXISTS "${PHOTON_AI_MODEL_DIR}/${m}.ncnn.bin")
       continue()
     endif()
-    if(NOT _pnnx)
-      photon_fetch_pnnx("${_work}" _pnnx)
+    # Its own copy: AiDenoiseModel.cmake deletes the one it fetched.
+    if(NOT _aimask_pnnx)
+      photon_fetch_pnnx("${_work}" _aimask_pnnx)
     endif()
     set(_conv "${_work}/${m}")
     file(MAKE_DIRECTORY "${_conv}" "${PHOTON_AI_MODEL_DIR}")
@@ -121,7 +122,7 @@ elseif(PHOTON_BUNDLE_AI_MASK_MODELS)
     endif()
     message(STATUS "[ AiMaskModels.cmake ] - converting ${m} ONNX -> ncnn")
     execute_process(
-        COMMAND "${_pnnx}" "${m}.onnx" "inputshape=${_${m}_inputshape}"
+        COMMAND "${_aimask_pnnx}" "${m}.onnx" "inputshape=${_${m}_inputshape}"
         WORKING_DIRECTORY "${_conv}"
         RESULT_VARIABLE _rv OUTPUT_QUIET ERROR_VARIABLE _err)
     if(NOT _rv EQUAL 0 OR NOT EXISTS "${_conv}/${m}.ncnn.param")

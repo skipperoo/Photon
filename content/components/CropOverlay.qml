@@ -51,6 +51,17 @@ Item {
                         cy + dx * sinR + dy * cosR);
     }
 
+    // The ratio to lock (W/H), or -1 for Free. "Original" (stored as 0) is
+    // the photo's own aspect after its 90° steps.
+    function lockedRatio() {
+        if (!viewport) return -1
+        var r = viewport.cropAspectRatio
+        if (r !== 0) return r
+        var w = viewport.sourceWidth, h = viewport.sourceHeight
+        if (w <= 0 || h <= 0) return -1
+        return (viewport.orientationSteps % 2) ? h / w : w / h
+    }
+
     function computeBaseRect() {
         var ir = imageRect;
         if (!viewport || viewport.geometryBaked) return ir;
@@ -434,7 +445,7 @@ Item {
                     var dx = (pos.x - dragLast.x) / root.imgW;
                     var dy = (pos.y - dragLast.y) / root.imgH;
                     var cr = root.viewport.cropRect;
-                    var ratio = root.viewport.cropAspectRatio;
+                    var ratio = root.lockedRatio();
                     var lockRatio = ratio > 0;
 
                     var nx = cr.x, ny = cr.y, nw = cr.width, nh = cr.height;

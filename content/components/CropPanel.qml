@@ -66,7 +66,18 @@ Control {
             root.viewport.cropAspectRatio = presetValue;
         }
         // Compute a centered crop rect that respects the new aspect ratio
-        root.viewport.cropRect = computeCropForRatio(root.viewport.cropAspectRatio);
+        root.viewport.cropRect = computeCropForRatio(lockedRatio());
+    }
+
+    // The ratio to lock (W/H), or -1 for Free. "Original" (stored as 0) is
+    // the photo's own aspect after its 90° steps.
+    function lockedRatio() {
+        if (!root.viewport) return -1
+        var r = root.viewport.cropAspectRatio
+        if (r !== 0) return r
+        var w = root.viewport.sourceWidth, h = root.viewport.sourceHeight
+        if (w <= 0 || h <= 0) return -1
+        return (root.viewport.orientationSteps % 2) ? h / w : w / h
     }
 
     function computeCropForRatio(ratio) {
@@ -152,7 +163,7 @@ Control {
         target: root.viewport
         function onOrientationStepsChanged() {
             if (!root.viewport) return;
-            var ratio = root.viewport.cropAspectRatio;
+            var ratio = root.lockedRatio();
             if (ratio > 0) {
                 root.viewport.cropRect = root.computeCropForRatio(ratio);
             }

@@ -4,7 +4,7 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
-## [v0.7.2] - 2026-12-17
+## [v0.7.3] - 2026-12-18
 
 ### Highlights
 
@@ -31,6 +31,7 @@ All notable changes to Photon. Each release's section is published as its GitHub
 - **The mouse wheel could not reach the end of the filmstrip** after photos were removed from it.
 - **The rating filter's first button showed "…"**; it now reads "None".
 - **Opening a folder on a network mount froze the window** while it was scanned.
+- The Linux build failed with the older LibRaw on Ubuntu 22.04 (v0.7.2 was not published because of it).
 
 ## [v0.7.1] - 2026-12-09
 

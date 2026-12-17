@@ -201,7 +201,9 @@ cv::Mat Panorama::decodeLinear(const QString& file, const QByteArray& bytes, boo
   processor.imgdata.params.half_size = halfSize ? 1 : 0;
   const int opened = bytes.isEmpty()
                          ? processor.open_file(file.toStdString().c_str())
-                         : processor.open_buffer(bytes.constData(), size_t(bytes.size()));
+                         // Older LibRaw (Ubuntu 22.04) takes void*; it only reads the buffer.
+                         : processor.open_buffer(const_cast<char*>(bytes.constData()),
+                                                 size_t(bytes.size()));
   if (opened != LIBRAW_SUCCESS) {
     LogManager::instance()->log(
         QString("[ Panorama.cpp ] - Cannot open file %1").arg(file), PHOTON_ERROR);

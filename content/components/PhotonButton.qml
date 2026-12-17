@@ -12,40 +12,54 @@ Button {
     property bool variantGhost: false
     property font fontType: Theme.fontMedium
 
-    contentItem: RowLayout {
-        spacing: 8
-        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-        Image {
-            id: iconItem
-            source: control.icon.source
-            Layout.preferredWidth: control.icon.width > 0 ? control.icon.width : 16
-            Layout.preferredHeight: control.icon.height > 0 ? control.icon.height : 16
-            Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
-            Layout.fillWidth: control.display === AbstractButton.IconOnly
-            visible: control.icon.source.toString() !== ""
-            fillMode: Image.PreserveAspectFit
-            
-            layer.enabled: true
-            layer.effect: ShaderEffect {
-                property color color: control.icon.color
-                fragmentShader: "qrc:/Main/shaders/ColorMask.frag.qsb"
+    // Own padding: the Qt Controls style's (Fusion 4 px, KDE's wider) must
+    // not decide how the label sits.
+    leftPadding: display === AbstractButton.IconOnly ? Theme.spacingSm : Theme.spacingMd
+    rightPadding: leftPadding
+
+    // Icon and text centred together; when the button is narrower than both,
+    // the text shrinks and elides.
+    contentItem: Item {
+        implicitWidth: row.implicitWidth
+        implicitHeight: row.implicitHeight
+
+        RowLayout {
+            id: row
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, parent.width)
+            spacing: 8
+            Image {
+                id: iconItem
+                source: control.icon.source
+                Layout.preferredWidth: control.icon.width > 0 ? control.icon.width : 16
+                Layout.preferredHeight: control.icon.height > 0 ? control.icon.height : 16
+                Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                Layout.fillWidth: control.display === AbstractButton.IconOnly
+                visible: control.icon.source.toString() !== ""
+                fillMode: Image.PreserveAspectFit
+                
+                layer.enabled: true
+                layer.effect: ShaderEffect {
+                    property color color: control.icon.color
+                    fragmentShader: "qrc:/Main/shaders/ColorMask.frag.qsb"
+                }
             }
-        }
-        Text {
-            text: control.text
-            font: fontType
-            color: {
-                if (control.variantDestructive) return "#ffffff"
-                // Ghost buttons sit on the panel: panel text, dimmed when off.
-                if (control.variantGhost) return control.enabled ? Theme.foreground : Theme.mutedFg
-                if (control.variantOutline) return Theme.foreground
-                return Theme.primaryFg
+            Text {
+                text: control.text
+                font: fontType
+                color: {
+                    if (control.variantDestructive) return "#ffffff"
+                    // Ghost buttons sit on the panel: panel text, dimmed when off.
+                    if (control.variantGhost) return control.enabled ? Theme.foreground : Theme.mutedFg
+                    if (control.variantOutline) return Theme.foreground
+                    return Theme.primaryFg
+                }
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                visible: control.display !== AbstractButton.IconOnly && control.text !== ""
+                Layout.fillWidth: true
             }
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            visible: control.display !== AbstractButton.IconOnly && control.text !== ""
-            Layout.fillWidth: true
         }
     }
 

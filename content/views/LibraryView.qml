@@ -20,11 +20,28 @@ Control {
     // File scanner for finding RAW files in the current folder
     FileScanner {
         id: fileScanner
+        onScanFinished: (folder, files) => {
+            if (folder !== AppState.currentFolder) return
+            if (root.fullRefreshPending) {
+                root.fullRefreshPending = false
+                root.applyFiles(files)
+            } else {
+                root.appendNewFiles(files)
+            }
+        }
     }
+    // A full refresh (filter, sort, edits) asked for since the last scan;
+    // otherwise a scan only adds new files (auto-scan).
+    property bool fullRefreshPending: false
 
     // List model to hold the RAW files
     ListModel {
         id: rawFilesModel
+    }
+
+    BulkEditDialog {
+        id: bulkEditDialog
+        onApplyRequested: (settings) => window.applySettingsToSelection(settings)
     }
 
     PhotoContextMenu {
@@ -41,6 +58,7 @@ Control {
                 window.openCopySettingsDialogForPath(root.menuSourcePath)
         }
         onPasteRequested: window.pasteCopiedSettingsToSelection()
+        onBulkEditRequested: bulkEditDialog.openFor(AppState.selectionCount)
         onRatingRequested: (rating) => AppState.setRatingForSelected(rating)
         onFilterOperatorCycleRequested: window.ratingOperator = (window.ratingOperator + 1) % 5
         onFilterRatingRequested: (rating) => window.ratingFilter = rating
@@ -48,7 +66,7 @@ Control {
         onRotateLeftRequested: AppState.rotateSelectedLeft("")
         onFlipHorizontalRequested: AppState.flipSelectedHorizontal("")
         onFlipVerticalRequested: AppState.flipSelectedVertical("")
-        onCreatePanoramaRequested: Panorama.stitchAsync(AppState.selectedImages)
+        onCreatePanoramaRequested: panoramaDialog.open()
         onCreateHdrMergeRequested: hdrDialog.open()
         canRemoveCopy: window.selectionHasVirtualCopy()
         onCreateVirtualCopyRequested: window.createVirtualCopiesOfSelection()
@@ -61,31 +79,37 @@ Control {
         onMergeRequested: (align, deghost) => HdrMerge.mergeAsync(AppState.selectedImages, align, deghost)
     }
 
-    // Function to refresh the file list
+    PanoramaDialog {
+        id: panoramaDialog
+        photoCount: AppState.selectedImages.length
+    }
+
+    // Refresh the file list: the folder is listed off the UI thread (network
+    // mounts), applyFiles() runs with the result.
     function refreshFiles() {
+        root.fullRefreshPending = true
+        fileScanner.scanAsync(AppState.currentFolder)
+    }
+
+    function passesFilter(file) {
+        var r = file.rating || 0;
+        switch (window.ratingOperator) {
+            case 0: return r === window.ratingFilter;
+            case 1: return r > window.ratingFilter;
+            case 2: return r >= window.ratingFilter;
+            case 3: return r < window.ratingFilter;
+            case 4: return r <= window.ratingFilter;
+        }
+        return true;
+    }
+
+    function applyFiles(files) {
         rawFilesModel.clear();
-        
-        var files = fileScanner.scanForRawFiles(AppState.currentFolder);
         if (!files) return;
 
         // Filter
-        var filtered = [];
-        for (var i = 0; i < files.length; i++) {
-            var file = files[i];
-            var r = file.rating || 0;
-
-            // The selected operator always applies (default >= 0 shows all).
-            var match = true;
-            switch (window.ratingOperator) {
-                case 0: match = (r === window.ratingFilter); break;
-                case 1: match = (r > window.ratingFilter); break;
-                case 2: match = (r >= window.ratingFilter); break;
-                case 3: match = (r < window.ratingFilter); break;
-                case 4: match = (r <= window.ratingFilter); break;
-            }
-
-            if (match) filtered.push(file);
-        }
+        // The selected operator always applies (default >= 0 shows all).
+        var filtered = files.filter(root.passesFilter);
 
         // Sort
         var dir = root.sortAscending ? 1 : -1;
@@ -130,6 +154,7 @@ Control {
     Connections {
         target: AppState
         function onCurrentFolderChanged() {
+            rawFilesModel.clear();
             refreshFiles();
         }
         function onRatingUpdated() {
@@ -158,27 +183,20 @@ Control {
         interval: AppState.scanIntervalSeconds * 1000
         repeat: true
         running: AppState.currentFolder !== ""
-        onTriggered: {
-            var existing = new Set();
-            for (var i = 0; i < rawFilesModel.count; i++)
-                existing.add(rawFilesModel.get(i).path);
-            var allFiles = fileScanner.scanForRawFiles(AppState.currentFolder);
-            var newFiles = allFiles.filter(f => !existing.has(f.path));
-            for (var j = 0; j < newFiles.length; j++) {
-                var f = newFiles[j];
-                var r = f.rating || 0;
-                var pass = true;
-                switch (window.ratingOperator) {
-                    case 0: pass = (r === window.ratingFilter); break;
-                    case 1: pass = (r > window.ratingFilter); break;
-                    case 2: pass = (r >= window.ratingFilter); break;
-                    case 3: pass = (r < window.ratingFilter); break;
-                    case 4: pass = (r <= window.ratingFilter); break;
-                }
-                if (!pass) continue;
-                rawFilesModel.append(f);
-                thumbnailProvider.generateThumbnailAsync(f.path);
-            }
+        onTriggered: fileScanner.scanAsync(AppState.currentFolder)
+    }
+
+    // Auto-scan result: only the files that are new.
+    function appendNewFiles(allFiles) {
+        var existing = new Set();
+        for (var i = 0; i < rawFilesModel.count; i++)
+            existing.add(rawFilesModel.get(i).path);
+        var newFiles = allFiles.filter(f => !existing.has(f.path));
+        for (var j = 0; j < newFiles.length; j++) {
+            var f = newFiles[j];
+            if (!passesFilter(f)) continue;
+            rawFilesModel.append(f);
+            thumbnailProvider.generateThumbnailAsync(f.path);
         }
     }
 
@@ -205,6 +223,36 @@ Control {
                 text: "Library"
                 font: Theme.fontLarge
                 color: Theme.foreground
+            }
+
+            // Edited previews being rendered in the background (thumbnails
+            // switch to them as they land).
+            ColumnLayout {
+                visible: PreviewManager.isProcessing
+                Layout.preferredWidth: 200
+                Layout.minimumWidth: 80
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: PreviewManager.total > 0
+                          ? "Rendering previews " + PreviewManager.done + " / " + PreviewManager.total
+                          : "Listing photos\u2026"
+                    color: Theme.mutedFg
+                    font: Theme.fontSmall
+                    elide: Text.ElideRight
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 3
+                    radius: 1.5
+                    color: Theme.secondary
+                    Rectangle {
+                        width: parent.width * PreviewManager.progress
+                        height: parent.height
+                        radius: parent.radius
+                        color: Theme.accent
+                    }
+                }
             }
 
             Item { Layout.fillWidth: true } // Spacer
@@ -257,7 +305,8 @@ Control {
                     id: filterPopup
                     y: filterButton.height + 5
                     x: filterButton.width - width
-                    width: 330
+                    // Follows the rating row (the "None" button is wider than the stars).
+                    width: Math.max(330, implicitWidth)
                     padding: 12
                     background: Rectangle {
                         color: Theme.secondary
@@ -290,8 +339,9 @@ Control {
                                 Repeater {
                                     model: 6
                                     PhotonButton {
-                                        text: index === 0 ? "Off" : "★"
-                                        Layout.preferredWidth: 40
+                                        text: index === 0 ? "None" : "★"
+                                        // "None" needs more than a 40 px square.
+                                        Layout.preferredWidth: index === 0 ? Math.max(40, implicitContentWidth + leftPadding + rightPadding) : 40
                                         Layout.preferredHeight: 40
                                         variantOutline: (index === 0 && window.ratingFilter > 0) || window.ratingFilter < index
                                         onClicked: {

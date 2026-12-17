@@ -25,6 +25,7 @@ T.Menu {
 
     signal copyRequested()
     signal pasteRequested()
+    signal bulkEditRequested()
     signal ratingRequested(int rating)
     signal filterOperatorCycleRequested()
     signal filterRatingRequested(int rating)
@@ -173,6 +174,13 @@ T.Menu {
         icon.source: "qrc:/Main/assets/icons/clipboard-paste-menu.svg"
         enabled: root.canPaste
         onTriggered: { root.pasteRequested(); root.close() }
+    }
+
+    StyledMenuItem {
+        text: root.selectionCount > 1 ? "Bulk edit " + root.selectionCount + " photos…" : "Bulk edit…"
+        icon.source: "qrc:/Main/assets/icons/sliders-horizontal-menu.svg"
+        enabled: root.selectionCount > 0
+        onTriggered: { root.bulkEditRequested(); root.close() }
     }
 
     StyledSeparator {}

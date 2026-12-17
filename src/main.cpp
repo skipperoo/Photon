@@ -449,8 +449,6 @@ int main(int argc, char* argv[]) {
     if (!pendingCrash.isEmpty() && settings.value("server/windowOpen", false).toBool())
       showAtStart = true;
     settings.remove("server/reopenWindow");
-    // Where it was: the last folder (and photo).
-    appState->restoreLastSession();
   }
 
   const QUrl url(QStringLiteral("qrc:/Main/content/views/App.qml"));

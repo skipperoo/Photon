@@ -328,6 +328,8 @@ qt_add_qml_module(Photon
         content/components/HistoryPanel.qml
         content/components/LensPanel.qml
         content/components/HdrDialog.qml
+        content/components/PanoramaDialog.qml
+        content/components/BulkEditDialog.qml
         content/components/FolderPicker.qml
         content/components/EditVideoDialog.qml
         content/components/PhotoContextMenu.qml
@@ -386,6 +388,7 @@ qt_add_qml_module(Photon
         assets/icons/star.svg
         assets/icons/filter.svg
         assets/icons/copy-menu.svg
+        assets/icons/sliders-horizontal-menu.svg
         assets/icons/clipboard-paste-menu.svg
         assets/icons/rotate-cw-menu.svg
         assets/icons/flip-horizontal-menu.svg

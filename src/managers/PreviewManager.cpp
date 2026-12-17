@@ -76,52 +76,70 @@ QString PreviewManager::getPreviewPath(const QString& rawPath) const {
 void PreviewManager::startFolderScan(const QString& folderPath) {
   if (folderPath.isEmpty()) return;
 
-  cancelAll();  // Cancel any existing scan before starting a new one
-
+  // No waiting here (the UI thread): the previous folder's queued renders see
+  // the new generation and skip, the ones running finish on their own.
+  quint64 generation = 0;
   {
     QMutexLocker locker(&m_mutex);
+    generation = ++m_scanGeneration;
     m_abort = false;
-  }
-
-  FileScanner scanner;
-  auto files = scanner.scanForRawFiles(folderPath);
-
-  {
-    QMutexLocker locker(&m_mutex);
-    m_total = files.size();
+    m_total = 0;
     m_done = 0;
     m_isProcessing = true;
+  }
+  emit isProcessingChanged();
+  emit progressChanged();
+
+  // The listing (and the rating files it reads) off the UI thread: on a
+  // network mount it takes seconds. Its own pool: the render threads may all
+  // be busy with the previous folder.
+  QThreadPool::globalInstance()->start([this, folderPath, generation]() {
+    FileScanner scanner;
+    const QVariantList files = scanner.scanForRawFiles(folderPath);
+    QMetaObject::invokeMethod(this, [this, files, generation]() { queueFolder(files, generation); },
+                              Qt::QueuedConnection);
+  });
+}
+
+void PreviewManager::queueFolder(const QVariantList& files, quint64 generation) {
+  {
+    QMutexLocker locker(&m_mutex);
+    if (generation != m_scanGeneration || m_abort) return;
+    m_total = files.size();
+    m_done = 0;
+    if (m_total == 0) m_isProcessing = false;
+  }
+  emit progressChanged();
+  if (files.isEmpty()) {
     emit isProcessingChanged();
-    emit progressChanged();
+    return;
   }
 
   for (const auto& fileVar : files) {
-    QVariantMap fileMap = fileVar.toMap();
-    QString path = fileMap["path"].toString();
-    m_threadPool->start([this, path]() {
+    const QString path = fileVar.toMap().value("path").toString();
+    m_threadPool->start([this, path, generation]() {
       {
         QMutexLocker locker(&m_mutex);
-        if (m_abort) return;
+        if (m_abort || generation != m_scanGeneration) return;
       }
 
       if (!isPreviewValid(path)) {
         processItem(path, true);
       }
 
-      QMetaObject::invokeMethod(this, [this]() {
+      QMetaObject::invokeMethod(this, [this, generation]() {
         bool finished = false;
         {
           QMutexLocker locker(&m_mutex);
+          if (generation != m_scanGeneration) return;
           m_done++;
-          emit progressChanged();
           if (m_done >= m_total) {
             m_isProcessing = false;
             finished = true;
           }
         }
-        if (finished) {
-          emit isProcessingChanged();
-        }
+        emit progressChanged();
+        if (finished) emit isProcessingChanged();
       });
     });
   }

@@ -66,6 +66,12 @@ Rectangle {
     // File scanner for finding RAW files in the current folder
     FileScanner {
         id: fileScanner
+        onScanFinished: (folder, files) => {
+            if (folder !== AppState.currentFolder) return
+            window.applyFiles(files)
+            // Develop opened before the list arrived: pick its photo now.
+            if (AppState.currentView === AppState.ViewState.Develop) window.ensureDevelopPhoto()
+        }
     }
 
     // Reset mask preview when Alt is released
@@ -79,7 +85,7 @@ Rectangle {
     Connections {
       target: Panorama
       function onStitchCompleted(result) {
-        toaster.show(result.message, result.success ? "info" : "error")
+        toaster.show(result.message, result.success || result.cancelled ? "info" : "error")
       }
     }
     Connections {
@@ -115,6 +121,11 @@ Rectangle {
         id: hdrDialog
         photoCount: AppState.selectedImages.length
         onMergeRequested: (align, deghost) => HdrMerge.mergeAsync(AppState.selectedImages, align, deghost)
+    }
+
+    PanoramaDialog {
+        id: panoramaDialog
+        photoCount: AppState.selectedImages.length
     }
 
     // HDR merge busy indicator (covers the whole window while merging).
@@ -190,6 +201,11 @@ Rectangle {
         }
     }
 
+    BulkEditDialog {
+        id: bulkEditDialog
+        onApplyRequested: (settings) => window.applySettingsToSelection(settings)
+    }
+
     PhotoContextMenu {
         id: developContextMenu
         selectionCount: AppState.selectionCount
@@ -204,6 +220,7 @@ Rectangle {
                 window.openCopySettingsDialogForPath(sourcePath)
         }
         onPasteRequested: window.pasteCopiedSettingsToSelection()
+        onBulkEditRequested: bulkEditDialog.openFor(AppState.selectionCount)
         onRatingRequested: (rating) => AppState.setRatingForSelected(rating)
         onFilterOperatorCycleRequested: window.ratingOperator = (window.ratingOperator + 1) % 5
         onFilterRatingRequested: (rating) => window.ratingFilter = rating
@@ -211,18 +228,21 @@ Rectangle {
         onRotateLeftRequested: window.rotateSelectionLeft()
         onFlipHorizontalRequested: window.flipSelectionHorizontal()
         onFlipVerticalRequested: window.flipSelectionVertical()
-        onCreatePanoramaRequested: Panorama.stitchAsync(AppState.selectedImages)
+        onCreatePanoramaRequested: panoramaDialog.open()
         onCreateHdrMergeRequested: hdrDialog.open()
         canRemoveCopy: window.selectionHasVirtualCopy()
         onCreateVirtualCopyRequested: window.createVirtualCopiesOfSelection()
         onRemoveVirtualCopyRequested: AppState.removeVirtualCopies(AppState.selectedImages)
     }
 
-    // Function to refresh the file list
+    // Refresh the file list: the folder is listed off the UI thread (network
+    // mounts), applyFiles() runs with the result.
     function refreshFiles() {
+        fileScanner.scanAsync(AppState.currentFolder)
+    }
+
+    function applyFiles(files) {
         var previousFilmstripX = filmstripList ? filmstripList.contentX : 0
-        // Scan for RAW files in the current folder
-        var files = fileScanner.scanForRawFiles(AppState.currentFolder);
         if (!files) {
             rawFilesModel.clear();
             return;
@@ -285,6 +305,21 @@ Rectangle {
         }
 
         var restoreGeneration = ++window.filmstripRestoreGeneration;
+        // Develop: when the open photo leaves the list (rated out of the
+        // filter), the next listed photo takes its place, else the previous.
+        var currentPath = AppState.currentImage;
+        var listed = new Set(filtered.map(f => f.path));
+        var replacement = "";
+        if (AppState.currentView === AppState.ViewState.Develop && currentPath && !listed.has(currentPath)) {
+            var oldPaths = getAllPaths();
+            var oldIndex = oldPaths.indexOf(currentPath);
+            if (oldIndex !== -1) {
+                for (var n = oldIndex + 1; n < oldPaths.length && !replacement; n++)
+                    if (listed.has(oldPaths[n])) replacement = oldPaths[n];
+                for (var p = oldIndex - 1; p >= 0 && !replacement; p--)
+                    if (listed.has(oldPaths[p])) replacement = oldPaths[p];
+            }
+        }
         rawFilesModel.clear();
 
         for (var j = 0; j < filtered.length; j++) {
@@ -302,7 +337,19 @@ Rectangle {
             thumbnailProvider.generateThumbnailAsync(file.path);
         }
 
-        if (filmstripList) {
+        if (replacement) {
+            AppState.clearSelection();
+            AppState.toggleSelection(replacement);
+            AppState.setCurrentImage(replacement);
+            var replacementIndex = filtered.findIndex(f => f.path === replacement);
+            if (filmstripList) {
+                filmstripList.positionViewAtIndex(replacementIndex, ListView.Contain);
+                Qt.callLater(function() {
+                    if (restoreGeneration === window.filmstripRestoreGeneration)
+                        filmstripList.positionViewAtIndex(replacementIndex, ListView.Contain);
+                });
+            }
+        } else if (filmstripList) {
             Qt.callLater(function() {
                 if (restoreGeneration !== window.filmstripRestoreGeneration)
                     return;
@@ -371,7 +418,13 @@ Rectangle {
     }
 
     function pasteCopiedSettingsToSelection() {
-        if (!window.copiedSettings || Object.keys(window.copiedSettings).length === 0)
+        window.applySettingsToSelection(window.copiedSettings)
+    }
+
+    // Writes `settings` over the same keys of every selected photo (the open
+    // one through the viewport, so it shows and records the edit).
+    function applySettingsToSelection(settings) {
+        if (!settings || Object.keys(settings).length === 0)
             return
         if (AppState.selectionCount <= 0)
             return
@@ -379,10 +432,10 @@ Rectangle {
         var currentPath = AppState.currentImage
         var currentSelected = AppState.selectedImages.indexOf(currentPath) !== -1
         if (currentSelected && rawViewport && AppState.currentView === AppState.ViewState.Develop) {
-            rawViewport.applySettings(window.copiedSettings)
-            AppState.applySettingsForSelected(window.copiedSettings, currentPath)
+            rawViewport.applySettings(settings)
+            AppState.applySettingsForSelected(settings, currentPath)
         } else {
-            AppState.applySettingsForSelected(window.copiedSettings, "")
+            AppState.applySettingsForSelected(settings, "")
         }
     }
 
@@ -2378,7 +2431,8 @@ Rectangle {
                         // Mouse wheel scrolls the filmstrip horizontally.
                         // Delegates have a fixed size, so the exact content
                         // width is derived from the current model count (never
-                        // stale after an auto-refresh).
+                        // stale after an auto-refresh). The content starts at
+                        // originX, not 0, once items were removed.
                         MouseArea {
                             anchors.fill: parent
                             acceptedButtons: Qt.NoButton // Pass clicks to delegates
@@ -2390,9 +2444,10 @@ Rectangle {
                                         ? count * (filmstripList.thumbWidth + filmstripList.thumbSpacing)
                                           - filmstripList.thumbSpacing
                                         : 0;
-                                    var maxX = Math.max(0, contentW - filmstripList.width);
+                                    var minX = filmstripList.originX;
+                                    var maxX = minX + Math.max(0, contentW - filmstripList.width);
                                     filmstripList.contentX =
-                                        Math.max(0, Math.min(maxX, filmstripList.contentX - delta));
+                                        Math.max(minX, Math.min(maxX, filmstripList.contentX - delta));
                                     wheel.accepted = true;
                                 } else {
                                     wheel.accepted = false;
@@ -2594,7 +2649,7 @@ Rectangle {
                         icon.width: 18; icon.height: 18
                         variantOutline: true
                         onClicked: AppState.setCurrentView(AppState.ViewState.Welcome)
-                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : 100
+                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : Math.max(120, implicitWidth)
                         display: window.narrowLayout ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
                         T.ToolTip.visible: window.narrowLayout && hovered
                         T.ToolTip.text: text
@@ -2605,7 +2660,7 @@ Rectangle {
                         icon.source: "qrc:/Main/assets/icons/library.svg"
                         icon.color: AppState.currentView === AppState.ViewState.Library ? Theme.background : Theme.foreground
                         icon.width: 18; icon.height: 18
-                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : 100
+                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : Math.max(120, implicitWidth)
                         display: window.narrowLayout ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
                         T.ToolTip.visible: window.narrowLayout && hovered
                         T.ToolTip.text: text
@@ -2624,7 +2679,7 @@ Rectangle {
                         icon.source: "qrc:/Main/assets/icons/tube.svg"
                         icon.color: Theme.foreground
                         icon.width: 18; icon.height: 18
-                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : 100
+                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : Math.max(120, implicitWidth)
                         display: window.narrowLayout ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
                         T.ToolTip.visible: window.narrowLayout && hovered
                         T.ToolTip.text: text
@@ -2645,7 +2700,7 @@ Rectangle {
                         icon.source: "qrc:/Main/assets/icons/upload.svg"
                         icon.color: Theme.foreground
                         icon.width: 18; icon.height: 18
-                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : 100
+                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : Math.max(120, implicitWidth)
                         display: window.narrowLayout ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
                         T.ToolTip.visible: window.narrowLayout && hovered
                         T.ToolTip.text: text
@@ -2660,7 +2715,7 @@ Rectangle {
                         icon.source: "qrc:/Main/assets/icons/folder.svg"
                         icon.color: Theme.foreground
                         icon.width: 18; icon.height: 18
-                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : 100
+                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : Math.max(120, implicitWidth)
                         display: window.narrowLayout ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
                         T.ToolTip.visible: window.narrowLayout && hovered
                         T.ToolTip.text: text
@@ -2673,7 +2728,7 @@ Rectangle {
                         icon.source: "qrc:/Main/assets/icons/settings.svg"
                         icon.color: AppState.currentView === AppState.ViewState.Settings ? Theme.background : Theme.foreground
                         icon.width: 18; icon.height: 18
-                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : 100
+                        Layout.preferredWidth: window.compactLayout ? 40 : window.narrowLayout ? 44 : Math.max(120, implicitWidth)
                         display: window.narrowLayout ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
                         T.ToolTip.visible: window.narrowLayout && hovered
                         T.ToolTip.text: text

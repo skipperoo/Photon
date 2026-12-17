@@ -3,6 +3,7 @@
 
 #include "managers/AppStateManager.h"
 #include "managers/EditStack.h"
+#include "managers/FileScanner.h"
 
 class TestAppStateManager : public QObject {
   Q_OBJECT
@@ -16,6 +17,7 @@ class TestAppStateManager : public QObject {
   void testHasLastSession();
   void testContinueSession();
   void testCreateFolder();
+  void testFolderScanAsync();
   void testThemeSettings();
   void testLogSettings();
   void testGpuDetection();
@@ -111,6 +113,46 @@ void TestAppStateManager::testCreateFolder() {
   QVERIFY(!QFileInfo::exists(dir.filePath("a")));
   // Each refusal reported once (queued: drain them here, not in a later test).
   QTRY_COMPARE(errors.count(), 5);
+}
+
+// The Library's scan runs off the UI thread and reads ratings from the
+// ratings file, else from an old sidecar; of two requests in a row only the
+// latest reports.
+void TestAppStateManager::testFolderScanAsync() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  for (const char* name : {"a.jpg", "b.jpg", "c.jpg", "notes.txt"}) {
+    QFile f(dir.filePath(name));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+  }
+  QVERIFY(QDir(dir.path()).mkpath(".PhotonData/ratings"));
+  QVERIFY(QDir(dir.path()).mkpath(".PhotonData/edits"));
+  auto write = [&dir](const QString& rel, const QByteArray& data) {
+    QFile f(dir.filePath(rel));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(data);
+  };
+  write(".PhotonData/ratings/a.jpg.json", R"({"rating": 4})");
+  write(".PhotonData/edits/b.jpg.json", R"([{"rating": 2}])");
+
+  FileScanner scanner;
+  QSignalSpy spy(&scanner, &FileScanner::scanFinished);
+  scanner.scanAsync(dir.path() + "/missing");
+  scanner.scanAsync(dir.path());
+  QVERIFY(spy.wait(5000));
+  QTest::qWait(100);  // the first request's result, if it were delivered
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.first().at(0).toString(), dir.path());
+
+  QHash<QString, int> ratings;
+  for (const QVariant& v : spy.first().at(1).toList()) {
+    const QVariantMap file = v.toMap();
+    ratings.insert(file.value("name").toString(), file.value("rating").toInt());
+  }
+  QCOMPARE(ratings.size(), 3);  // notes.txt is not a photo
+  QCOMPARE(ratings.value("a.jpg"), 4);
+  QCOMPARE(ratings.value("b.jpg"), 2);
+  QCOMPARE(ratings.value("c.jpg"), 0);
 }
 
 void TestAppStateManager::testContinueSession() {

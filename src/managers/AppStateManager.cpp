@@ -185,19 +185,6 @@ QString AppStateManager::createFolder(const QString& parent, const QString& name
   return path;
 }
 
-void AppStateManager::restoreLastSession() {
-  if (!continueSession().value("exists").toBool()) return;
-  const QString image = m_settings.value(KEY_LAST_IMAGE).toString();
-  if (image.isEmpty() || !QFileInfo::exists(photon::photo::filePath(image)) ||
-      QFileInfo(photon::photo::filePath(image)).absolutePath() != QDir(m_currentFolder).absolutePath())
-    return;
-  setCurrentImage(image);
-  setCurrentView(ViewState::Develop);
-  LogManager::instance()->log(
-      QStringLiteral("[ AppStateManager.cpp ] - restored the last session: %1")
-          .arg(photon::photo::displayName(image)));
-}
-
 void AppStateManager::clearCache() {
   if (m_currentFolder.isEmpty()) return;
 
@@ -295,7 +282,6 @@ void AppStateManager::setCurrentImage(const QString& image) {
   if (m_currentImage != image) {
     m_currentImage = image;
     emit currentImageChanged();
-    m_settings.setValue(KEY_LAST_IMAGE, image);
 
     // Auto-select if nothing is selected or if current selection was just the
     // old current image

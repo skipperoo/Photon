@@ -322,6 +322,31 @@ target_link_libraries(tst_Mask PRIVATE Qt6::Test Qt6::Gui Qt6::Concurrent)
 target_include_directories(tst_Mask PRIVATE ../src)
 
 add_test(NAME tst_AiSegmenter COMMAND tst_AiSegmenter)
+
+# Panorama stitching: preview stitch and cancel on testphoton frames.
+add_executable(tst_Panorama
+    auto/tst_Panorama.cpp
+    ../src/engine/Panorama.cpp
+    ../src/engine/Panorama.h
+    ../src/engine/ImageDecoder.cpp
+    ../src/engine/ImageDecoder.h
+    ../src/managers/CrashReporter.cpp
+    ../src/managers/CrashReporter.h
+    ../src/managers/LogManager.cpp
+    ../src/managers/LogManager.h
+)
+if(WIN32)
+    target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LibRaw_LIBRARIES}
+                          ${OpenCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} Dbghelp)
+    target_include_directories(tst_Panorama PRIVATE ${LibRaw_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS})
+else()
+    target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LIBRAW_LIBRARIES}
+                          ${OPENCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES})
+    target_include_directories(tst_Panorama PRIVATE ${LIBRAW_INCLUDE_DIRS} ${OPENCV_INCLUDE_DIRS})
+endif()
+target_include_directories(tst_Panorama PRIVATE ../src ../src/engine ../src/managers
+                           ${CMAKE_BINARY_DIR} ${TIFF_INCLUDE_DIR} ${JPEG_INCLUDE_DIRS} ${LCMS2_INCLUDE_DIRS})
+add_test(NAME tst_Panorama COMMAND tst_Panorama)
 # The AI-model checks run when the configure step staged the models.
 set_tests_properties(tst_AiSegmenter PROPERTIES
     ENVIRONMENT "PHOTON_AI_MODEL_DIR=${CMAKE_BINARY_DIR}/models")

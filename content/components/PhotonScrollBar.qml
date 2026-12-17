@@ -1,11 +1,19 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Templates as T
 import Main
 
-ScrollBar {
+// On the bare template so no Controls style (Fusion, KDE's) can widen or restyle it.
+T.ScrollBar {
     id: control
-    
+
+    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
+                            implicitContentWidth + leftPadding + rightPadding)
+    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
+                             implicitContentHeight + topPadding + bottomPadding)
     padding: 2
+    visible: policy !== ScrollBar.AlwaysOff
+    minimumSize: orientation === Qt.Horizontal ? height / width : width / height
     
     contentItem: Rectangle {
         implicitWidth: control.orientation === Qt.Vertical ? 6 : 100

@@ -114,8 +114,6 @@ class AppStateManager : public QObject {
   // folder picker: its path, or "" (and an error toast) when the name is not a
   // plain folder name or it cannot be created.
   Q_INVOKABLE QString createFolder(const QString& parent, const QString& name);
-  // photon --server at start: the last folder, and the last photo in Develop.
-  void restoreLastSession();
   // Deletes the workspace's generated data (.PhotonData/cache: thumbnails,
   // library previews, camera looks; .PhotonData/denoise: AI products), never
   // edits or ratings. Everything is rebuilt on demand. Emits cacheCleared.
@@ -212,7 +210,6 @@ class AppStateManager : public QObject {
   mutable QMutex m_mutex;
 
   static constexpr const char* KEY_LAST_FOLDER = "workspace/lastOpenedFolder";
-  static constexpr const char* KEY_LAST_IMAGE = "workspace/lastImage";
   static constexpr const char* KEY_PREFERRED_GPU = "performance/preferredGpu";
   static constexpr const char* KEY_DARK_MODE = "ui/darkMode";
   static constexpr const char* KEY_ACCENT_COLOR = "ui/accentColor";

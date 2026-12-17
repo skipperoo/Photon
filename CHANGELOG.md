@@ -4,6 +4,34 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.7.2] - 2026-12-17
+
+### Highlights
+
+- **Panoramas from large sets.** Stitch dozens of photos in several rows and columns in a few minutes, with cleaner seams, and see a preview before you create it.
+- **Bulk edit:** set any sliders to the same values on all the selected photos at once.
+- **Folders on network drives no longer freeze the window.**
+
+### Added
+
+- **Bulk edit** in the photo menu (Library and Develop): a dialog with every Develop slider, Denoise included. Move a slider to include it; Apply sets the included values on every selected photo, whatever they had before.
+- **Panorama dialog:** a quick preview when it opens, "Even out exposure", progress for the preview and the final stitch, and Stop / Cancel. Photos are expected in shooting order, each overlapping the next; rows and columns can go in any direction.
+- **Preview rendering progress** in the Library's top bar.
+
+### Changed
+
+- **Panorama stitching** matches each photo with its neighbours instead of every other photo, aligns more precisely, places seams where the photos agree (no more broken lines through nearby buildings), and blends on the GPU when it fits, on several threads otherwise. A 50-photo set that never finished now takes minutes.
+- The background service starts on the Welcome screen; Continue session opens the last folder.
+- Buttons centre their icon and text together.
+- Scrollbars stay slim whatever the system's Qt style.
+
+### Fixed
+
+- **Rating a photo out of the rating filter in Develop** left no photo selected and sent the filmstrip back to the start. The next photo in the filter now opens.
+- **The mouse wheel could not reach the end of the filmstrip** after photos were removed from it.
+- **The rating filter's first button showed "…"**; it now reads "None".
+- **Opening a folder on a network mount froze the window** while it was scanned.
+
 ## [v0.7.1] - 2026-12-09
 
 ### Highlights

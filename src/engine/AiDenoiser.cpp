@@ -1797,6 +1797,24 @@ Status obtainProduct(const QString&, Product&, bool, std::atomic<bool>*,
 
 #endif
 
+namespace {
+std::mutex s_sharedMutex;
+QString s_sharedPath;
+std::weak_ptr<const Product> s_shared;
+}  // namespace
+
+void shareProduct(const QString& path, const std::shared_ptr<const Product>& product) {
+  std::lock_guard<std::mutex> lock(s_sharedMutex);
+  s_sharedPath = photon::photo::filePath(path);  // virtual copies share it
+  s_shared = product;
+}
+
+std::shared_ptr<const Product> sharedProduct(const QString& path) {
+  std::lock_guard<std::mutex> lock(s_sharedMutex);
+  if (s_sharedPath != photon::photo::filePath(path)) return nullptr;
+  return s_shared.lock();
+}
+
 bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
                           int height, QJsonObject& settings,
                           bool computeIfMissing, const ProgressFn& progress,
@@ -1817,10 +1835,15 @@ bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
     settings["sceneWhite"] = double(computeSceneWhite(rgb, width, height, 3));
   }
 
-  Product product;
+  // The open photo's product when it is this photo's; else the cache (or
+  // the model).
+  std::shared_ptr<const Product> shared = sharedProduct(path);
+  Product loaded;
   QString message;
-  const Status st =
-      obtainProduct(path, product, computeIfMissing, abort, progress, &message);
+  Status st = Status::Ok;
+  if (!shared || !shared->isValid())
+    st = obtainProduct(path, loaded, computeIfMissing, abort, progress, &message);
+  const Product& product = shared && shared->isValid() ? *shared : loaded;
   if (st != Status::Ok || !product.isValid()) {
     if (st == Status::Unsupported || st == Status::NoModel ||
         computeIfMissing) {

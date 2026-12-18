@@ -6,6 +6,7 @@
 #if defined(Q_OS_LINUX)  // Android too
 #include <unistd.h>
 #elif defined(Q_OS_DARWIN)
+#include <mach/mach.h>
 #include <sys/sysctl.h>
 #ifdef Q_OS_IOS
 #include <os/proc.h>
@@ -29,6 +30,21 @@ inline quint64 physicalMemory() {
   MEMORYSTATUSEX s;
   s.dwLength = sizeof(s);
   return GlobalMemoryStatusEx(&s) ? quint64(s.ullTotalPhys) : 0;
+#else
+  return 0;
+#endif
+}
+
+// The app's memory as the system counts it against its limit (Darwin's
+// physical footprint; 0 elsewhere): for diagnostics on iOS.
+inline quint64 appFootprint() {
+#if defined(Q_OS_DARWIN)
+  task_vm_info_data_t info;
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  return task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) ==
+                 KERN_SUCCESS
+             ? quint64(info.phys_footprint)
+             : 0;
 #else
   return 0;
 #endif

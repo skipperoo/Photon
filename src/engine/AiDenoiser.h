@@ -151,6 +151,12 @@ Status obtainProduct(const QString& path, Product& out, bool computeIfMissing,
                      std::atomic<bool>* abort, const ProgressFn& progress,
                      QString* message);
 
+// The open photo's product, shared with the previews of the same photo so
+// they do not load a second copy (~300 MB at 24 MP). Held weakly: it lives as
+// long as its owner (RawEngine) keeps it.
+void shareProduct(const QString& path, const std::shared_ptr<const Product>& product);
+std::shared_ptr<const Product> sharedProduct(const QString& path);
+
 // Release GPU resources (call once at application exit).
 void shutdown();
 

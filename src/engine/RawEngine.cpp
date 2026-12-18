@@ -694,6 +694,7 @@ RawEngine::RawEngine(QObject* parent)
           m_aiProduct = r.product;
           m_aiProductSource = r.source;
         }
+        photon::ai::shareProduct(r.source, r.product);
         m_aiTargetAmount = wantsAiDenoise() ? m_denoiseAmount / 100.0f : 0.0f;
         m_aiTargetColor = wantsAiDenoise() ? m_denoiseColor / 100.0f : 0.0f;
         {
@@ -1763,6 +1764,11 @@ void RawEngine::applyAiBlendLocked() {
   }
   m_aiAppliedAmount = amount;
   m_aiAppliedColor = color;
+#ifdef Q_OS_IOS
+  LogManager::instance()->log(QStringLiteral("[ RawEngine.cpp ] - AI blend applied, app memory %1 MB")
+                                  .arg(photon::appFootprint() >> 20),
+                              PHOTON_DEBUG);
+#endif
 }
 
 void RawEngine::scheduleToneMaskUpdate() {

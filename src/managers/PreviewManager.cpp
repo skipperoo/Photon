@@ -286,10 +286,16 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
                   mem->height, lastState, false);
             }
             LogManager::instance()->log(
-                QString("[ PreviewManager ] - Developing image: %1 (%2x%3)")
+                QString("[ PreviewManager ] - Developing image: %1 (%2x%3)%4")
                     .arg(rawPath)
                     .arg(mem->width)
-                    .arg(mem->height));
+                    .arg(mem->height)
+#ifdef Q_OS_IOS
+                    .arg(QString(", app memory %1 MB").arg(photon::appFootprint() >> 20))
+#else
+                    .arg(QString())
+#endif
+                    );
             result = ImageDeveloper::develop(
                 reinterpret_cast<const ushort*>(mem->data), mem->width,
                 mem->height, lastState, rhi, win);

@@ -1671,8 +1671,8 @@ bool computeColor(Product& p, std::atomic<bool>* abort) {
   // At the photo's RAW base exposure, like the Classic denoiser (Denoiser.h).
   const float gain = photon::tone::exposureGain(
       photon::raw::baseExposure(p.rgb.data(), p.width, p.height, 3));
-  const QImage out = photon::denoiseChromaOnly(img, 1.0f, abort, gain);
-  img = QImage();
+  // Moved in: the pass frees the copy once it is converted.
+  const QImage out = photon::denoiseChromaOnly(std::move(img), 1.0f, abort, gain);
   if (out.isNull() || out.width() != p.width || out.height() != p.height)
     return false;
   p.rgbColor.resize(p.rgb.size());

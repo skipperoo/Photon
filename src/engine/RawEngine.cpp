@@ -1,4 +1,5 @@
 #include "RawEngine.h"
+#include "DeviceMemory.h"
 
 #include <memory>
 #include <QPointer>
@@ -1636,6 +1637,13 @@ void RawEngine::updateAiDenoise() {
     return;
   }
 
+  // Low memory: the full-size decode and the AI job together exceed what iOS
+  // allows a 4 GB iPhone (~2.3 GB); start once the photo is loaded.
+  if (photon::lowMemoryDevice() && m_isLoading) {
+    QTimer::singleShot(200, this, [this]() { updateAiDenoise(); });
+    return;
+  }
+
   const QString path = m_source;
   m_abortAi = false;
   m_aiRunning = true;
@@ -1722,7 +1730,15 @@ void RawEngine::applyAiBlendLocked() {
     m_aiPlain.assign(data, data + pixels * 3);
   }
   if (amount > 0.0f || color > 0.0f) {
-    if (m_aiScaledW != w || m_aiScaledH != h) {
+    // Same size (the full-size develop source): blend from the product
+    // itself; a resampled copy would duplicate it (~300 MB at 24 MP).
+    const bool sameSize = m_aiProduct->width == w && m_aiProduct->height == h;
+    if (sameSize) {
+      std::vector<ushort>().swap(m_aiScaled);
+      std::vector<ushort>().swap(m_aiScaledColor);
+      m_aiScaledW = 0;
+      m_aiScaledH = 0;
+    } else if (m_aiScaledW != w || m_aiScaledH != h) {
       m_aiScaled.resize(pixels * 3);
       photon::ai::resampleRgb16(m_aiProduct->rgb.data(), m_aiProduct->width,
                                 m_aiProduct->height, m_aiScaled.data(), w, h);
@@ -1736,10 +1752,12 @@ void RawEngine::applyAiBlendLocked() {
       m_aiScaledW = w;
       m_aiScaledH = h;
     }
-    photon::ai::blendDenoised(
-        m_aiPlain.data(), m_aiScaled.data(),
-        m_aiScaledColor.empty() ? nullptr : m_aiScaledColor.data(), data,
-        pixels, amount, color);
+    const ushort* denoised = sameSize ? m_aiProduct->rgb.data() : m_aiScaled.data();
+    const ushort* colorDenoised =
+        sameSize ? (m_aiProduct->hasColor() ? m_aiProduct->rgbColor.data() : nullptr)
+                 : (m_aiScaledColor.empty() ? nullptr : m_aiScaledColor.data());
+    photon::ai::blendDenoised(m_aiPlain.data(), denoised, colorDenoised, data,
+                              pixels, amount, color);
   } else {
     std::memcpy(data, m_aiPlain.data(), pixels * 3 * sizeof(ushort));
   }

@@ -8,7 +8,9 @@
 
 #include <clocale>
 #include <csignal>
+#ifndef PHOTON_NO_VULKAN  // iOS: Qt renders with Metal
 #include <vulkan/vulkan.h>
+#endif
 
 #include <QCoreApplication>
 #include <QApplication>
@@ -21,13 +23,17 @@
 #include <QSettings>
 #include <QStyleHints>
 #include <QSysInfo>
+#ifndef PHOTON_NO_VULKAN
 #include <QVulkanFunctions>
 #include <QVulkanInstance>
+#endif
 #include <QSocketNotifier>
 #include <QTextStream>
 #include <QThread>
 
 #include <memory>
+
+class QVulkanInstance;
 #include <vector>
 
 #include "components/RawViewport.h"
@@ -152,6 +158,7 @@ void onSigterm(int) {
 
 }  // namespace
 
+#ifndef PHOTON_NO_VULKAN
 // Function pointer types for raw Vulkan discovery
 typedef VkResult (VKAPI_PTR *PFN_vkCreateInstance_t)(const VkInstanceCreateInfo*,
                                            const VkAllocationCallbacks*,
@@ -162,13 +169,16 @@ typedef void (VKAPI_PTR *PFN_vkGetPhysicalDeviceProperties_t)(
     VkPhysicalDevice, VkPhysicalDeviceProperties*);
 typedef void (VKAPI_PTR *PFN_vkDestroyInstance_t)(VkInstance,
                                         const VkAllocationCallbacks*);
+#endif
 
 int main(int argc, char* argv[]) {
 
   // Enable RHI info and Vulkan logging
   // qputenv("QSG_INFO", "1");
   // qputenv("QSG_RHI_DEBUG", "1");
+#ifndef PHOTON_NO_VULKAN
   qputenv("QSG_RHI_BACKEND", "vulkan");
+#endif
 
   // Set basic app info early for QSettings
   QCoreApplication::setOrganizationName("Photon");
@@ -193,6 +203,7 @@ int main(int argc, char* argv[]) {
   }
 
   // --- Aggressive GPU Selection ---
+#ifndef PHOTON_NO_VULKAN
   {
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "Photon",
                        "Photon");
@@ -278,6 +289,7 @@ int main(int argc, char* argv[]) {
       }
     }
   }
+#endif
 
   // QApplication: the tray icon (KDE's and the fallback one) is built from widgets.
   // With a QApplication, KDE's platform theme also switches Qt Quick Controls
@@ -331,6 +343,7 @@ int main(int argc, char* argv[]) {
   // Needed by OpenCL during panorama stitching!!
   std::setlocale(LC_NUMERIC, "C");
 
+#ifndef PHOTON_NO_VULKAN
   QVulkanInstance vulkanInstance;
   vulkanInstance.setLayers({});
   if (!vulkanInstance.create()) {
@@ -338,6 +351,10 @@ int main(int argc, char* argv[]) {
   }
 
   QQuickWindow::setGraphicsApi(QSGRendererInterface::VulkanRhi);
+  QVulkanInstance* const vulkan = &vulkanInstance;
+#else
+  QVulkanInstance* const vulkan = nullptr;
+#endif
 
   QQmlApplicationEngine engine;
 
@@ -414,7 +431,7 @@ int main(int argc, char* argv[]) {
   // and the UI it created) go before the QML engine and the Vulkan instance.
   // As children of the application they outlived both, and quitting with a
   // remote session active crashed in the session's renderer teardown.
-  const auto remote = std::make_unique<RemoteSession>(&engine, &vulkanInstance);
+  const auto remote = std::make_unique<RemoteSession>(&engine, vulkan);
   qmlRegisterSingletonInstance("Main", 1, 0, "RemoteSession", remote.get());
 #ifdef PHOTON_HAS_REMOTE
   const auto remoteServer = std::make_unique<RemoteServer>(
@@ -450,14 +467,16 @@ int main(int argc, char* argv[]) {
 
   QObject::connect(
       &engine, &QQmlApplicationEngine::objectCreated, &app,
-      [url, &vulkanInstance, previewManager, exportManager, &instance, showAtStart,
+      [url, vulkan, previewManager, exportManager, &instance, showAtStart,
        serverMode](QObject* obj,
                                                             const QUrl& objUrl) {
         if (!obj && url == objUrl) QCoreApplication::exit(-1);
 
         QQuickWindow* window = qobject_cast<QQuickWindow*>(obj);
         if (window) {
-          window->setVulkanInstance(&vulkanInstance);
+#ifndef PHOTON_NO_VULKAN
+          window->setVulkanInstance(vulkan);
+#endif
           const auto show = [window]() { QMetaObject::invokeMethod(window, "showWindow"); };
           QObject::connect(&instance, &photon::SingleInstance::showRequested, window, show);
           if (serverMode) {

@@ -10,7 +10,9 @@
 #include <QQuickRenderControl>
 #include <QQuickRenderTarget>
 #include <QQuickWindow>
+#ifndef PHOTON_NO_VULKAN
 #include <QVulkanInstance>
+#endif
 
 #include "LogManager.h"
 
@@ -66,7 +68,9 @@ bool RemoteSession::start(const QSize& size, qreal devicePixelRatio) {
   if (m_stopping) teardown();
   m_renderControl = std::make_unique<QQuickRenderControl>();
   m_window = std::make_unique<QQuickWindow>(m_renderControl.get());
+#ifndef PHOTON_NO_VULKAN
   m_window->setVulkanInstance(m_vulkan);
+#endif
   if (!m_renderControl->initialize()) {
     log("could not initialize the offscreen renderer", photon::PHOTON_ERROR);
     m_window.reset();

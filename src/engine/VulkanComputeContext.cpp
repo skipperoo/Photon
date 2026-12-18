@@ -1,6 +1,8 @@
 #include "VulkanComputeContext.h"
 #include <private/qrhi_p.h>
+#ifndef PHOTON_NO_VULKAN
 #include <private/qrhivulkan_p.h>
+#endif
 #include "../managers/LogManager.h"
 
 namespace photon {
@@ -15,6 +17,11 @@ VulkanComputeContext* VulkanComputeContext::instance() {
 }
 
 bool VulkanComputeContext::init(QRhi* rhi) {
+#ifdef PHOTON_NO_VULKAN
+    // No Vulkan (iOS: Qt renders with Metal): the callers use the CPU.
+    Q_UNUSED(rhi);
+    return false;
+#else
     if (m_device != VK_NULL_HANDLE) return true;
     if (!rhi || rhi->backend() != QRhi::Vulkan) return false;
 
@@ -97,12 +104,15 @@ bool VulkanComputeContext::init(QRhi* rhi) {
 
     LogManager::instance()->log("[ VulkanComputeContext ] - Initialized plain Vulkan compute context", PHOTON_INFO);
     return true;
+#endif
 }
 
 void VulkanComputeContext::cleanup() {
     if (m_device != VK_NULL_HANDLE) {
         if (m_commandPool != VK_NULL_HANDLE) {
+#ifndef PHOTON_NO_VULKAN
             vkDestroyCommandPool(m_device, m_commandPool, nullptr);
+#endif
             m_commandPool = VK_NULL_HANDLE;
         }
         m_device = VK_NULL_HANDLE;
@@ -123,8 +133,10 @@ VkShaderModule VulkanComputeContext::createShaderModule(const std::vector<uint32
 }
 
 uint32_t VulkanComputeContext::findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) {
-    VkPhysicalDeviceMemoryProperties memProperties;
+    VkPhysicalDeviceMemoryProperties memProperties{};
+#ifndef PHOTON_NO_VULKAN
     vkGetPhysicalDeviceMemoryProperties(m_physDevice, &memProperties);
+#endif
 
     for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
         if ((typeFilter & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {

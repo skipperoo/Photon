@@ -70,6 +70,7 @@ void AppStateManager::detectGpus() {
   m_availableGpus.clear();
   m_availableGpus.append("Auto");
 
+#ifndef PHOTON_NO_VULKAN  // iOS: Metal only, "Auto" is the one choice
   VkInstance instance = VK_NULL_HANDLE;
   VkInstanceCreateInfo createInfo = {};
   createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -90,6 +91,7 @@ void AppStateManager::detectGpus() {
   } else {
     qWarning() << "Failed to create Vulkan instance for GPU detection";
   }
+#endif
   emit availableGpusChanged();
 }
 
@@ -195,8 +197,14 @@ QString AppStateManager::createFolder(const QString& parent, const QString& name
 }
 
 QString AppStateManager::libraryFolder() const {
+#ifdef Q_OS_IOS
+  // Documents: the albums and their exports show in the Files app.
+  const QString folder =
+      QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/Library");
+#else
   const QString folder =
       QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/Library");
+#endif
   QDir().mkpath(folder);
   return folder;
 }

@@ -97,3 +97,4 @@ compile_commands.json
 
 # Website and manual (moving to its own repo)
 website/
+build-ios/

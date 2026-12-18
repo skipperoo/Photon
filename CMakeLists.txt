@@ -37,7 +37,20 @@ option(PHOTON_ENABLE_AI_DENOISE "Build AI denoise (ncnn + RawNIND model)" ON)
 # when the AI denoiser compiles its Vulkan shaders).
 # Network: the single-instance socket (and remote mode); Widgets: the tray icon.
 find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 ShaderTools Gui Concurrent GuiPrivate Network Widgets)
-find_package(Vulkan REQUIRED)
+# Vulkan: Qt's renderer and the GPU compute paths. Off on iOS (Qt renders
+# with Metal there; the compute paths fall back to the CPU): only the Vulkan
+# headers are used, for the types in the compute code's interfaces.
+if(IOS)
+    set(PHOTON_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
+endif()
+option(PHOTON_ENABLE_VULKAN "Vulkan renderer and GPU compute" ON)
+if(PHOTON_ENABLE_VULKAN)
+    find_package(Vulkan REQUIRED)
+    set(PHOTON_VULKAN_LIBRARIES Vulkan::Vulkan)
+else()
+    find_path(PHOTON_VULKAN_INCLUDE_DIR vulkan/vulkan.h REQUIRED)
+    set(PHOTON_VULKAN_LIBRARIES)
+endif()
 find_package(JPEG REQUIRED)
 
 if(WIN32)
@@ -456,6 +469,16 @@ set_target_properties(Photon PROPERTIES
     QT_ANDROID_PACKAGE_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/android/package
 )
 
+if(IOS)
+    # iPhone and iPad; exports in Documents, visible in the Files app.
+    set_target_properties(Photon PROPERTIES
+        MACOSX_BUNDLE_GUI_IDENTIFIER net.rblabs.photon
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER net.rblabs.photon
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+    )
+endif()
+
 target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h)
 if(ANDROID)
     target_sources(Photon PRIVATE src/platform/AndroidGallery.cpp src/platform/AndroidGallery.h)
@@ -479,7 +502,7 @@ if(WIN32)
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
         PRIVATE ${PHOTON_LCMS2_LIBRARIES}
-        PRIVATE Vulkan::Vulkan
+        PRIVATE ${PHOTON_VULKAN_LIBRARIES}
         PRIVATE Dbghelp
     )
 else()
@@ -490,7 +513,7 @@ else()
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
         PRIVATE ${PHOTON_LCMS2_LIBRARIES}
-        PRIVATE Vulkan::Vulkan
+        PRIVATE ${PHOTON_VULKAN_LIBRARIES}
     )
 endif()
 
@@ -565,6 +588,10 @@ target_include_directories(Photon PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
     $<$<NOT:$<BOOL:${WIN32}>>:${OPENCV_INCLUDE_DIRS}>
 )
+if(NOT PHOTON_ENABLE_VULKAN)
+    target_include_directories(Photon PRIVATE ${PHOTON_VULKAN_INCLUDE_DIR})
+    target_compile_definitions(Photon PRIVATE PHOTON_NO_VULKAN=1)
+endif()
 
 # Ensure QML types are registered before main
 set_target_properties(Photon PROPERTIES
@@ -590,6 +617,11 @@ if(PHOTON_ENABLE_AI_DENOISE)
                         "${CMAKE_BINARY_DIR}/android-build/assets/models/"
                 COMMENT "[ CMakeLists.txt ] - staging AI models into the APK assets")
         endif()
+    elseif(IOS)
+        # Into the app bundle's models/ (applicationDirPath()/models).
+        file(GLOB _photon_ios_models "${CMAKE_BINARY_DIR}/models/*")
+        target_sources(Photon PRIVATE ${_photon_ios_models})
+        set_source_files_properties(${_photon_ios_models} PROPERTIES MACOSX_PACKAGE_LOCATION models)
     endif()
 endif()
 

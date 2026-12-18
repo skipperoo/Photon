@@ -328,7 +328,9 @@ class Engine {
     net.opt.use_fp16_arithmetic = false;
     net.opt.use_fp16_storage = m.fp16Storage;
     net.opt.use_fp16_packed = m.fp16Storage;
+#if NCNN_VULKAN
     if (gpu >= 0) net.set_vulkan_device(gpu);
+#endif
     if (decoder) {
       net.register_custom_layer("torch.eq", TorchEq_layer_creator);
       net.register_custom_layer("torch.logical_not",

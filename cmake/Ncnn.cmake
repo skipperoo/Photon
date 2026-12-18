@@ -16,8 +16,17 @@ set(PHOTON_NCNN_SHA256
     "699d9acc67489eee0993a551ca1ebc247bbf0f4e33babe1dec810e6a9a52b988")
 
 # Library-only build: no tools, examples, benchmark, tests, bindings or install.
-set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
-set(NCNN_SIMPLEVK ON CACHE BOOL "" FORCE)
+# Without Photon's Vulkan (iOS) ncnn runs on the CPU, without OpenMP
+# (Apple's clang has none).
+if(PHOTON_ENABLE_VULKAN)
+    set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
+    set(NCNN_SIMPLEVK ON CACHE BOOL "" FORCE)
+else()
+    set(NCNN_VULKAN OFF CACHE BOOL "" FORCE)
+endif()
+if(IOS)
+    set(NCNN_OPENMP OFF CACHE BOOL "" FORCE)
+endif()
 set(NCNN_SYSTEM_GLSLANG OFF CACHE BOOL "" FORCE)
 set(NCNN_SHARED_LIB OFF CACHE BOOL "" FORCE)
 set(NCNN_INSTALL_SDK OFF CACHE BOOL "" FORCE)
@@ -51,4 +60,4 @@ if(NOT MSVC)
     target_compile_options(ncnn PRIVATE -O2)
 endif()
 
-message(STATUS "[ Ncnn.cmake ] - ncnn ${PHOTON_NCNN_VERSION} (Vulkan) enabled for AI denoise")
+message(STATUS "[ Ncnn.cmake ] - ncnn ${PHOTON_NCNN_VERSION} (Vulkan ${NCNN_VULKAN}) enabled for AI denoise")

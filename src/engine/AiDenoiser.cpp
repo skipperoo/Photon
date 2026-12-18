@@ -741,6 +741,11 @@ class Engine {
   int gpuForOtherModels(const std::function<void()>& release, QString* name) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_shutdown) return -1;
+#if !NCNN_VULKAN  // ncnn without Vulkan (iOS): the CPU
+    Q_UNUSED(release);
+    Q_UNUSED(name);
+    return -1;
+#else
     const QString forced =
         qEnvironmentVariable("PHOTON_AI_DENOISE_DEVICE").toLower();
     if (forced == QLatin1String("cpu") ||
@@ -773,6 +778,7 @@ class Engine {
     if (release) m_releaseHooks.push_back(release);
     if (name) *name = QString::fromUtf8(ncnn::get_gpu_info(best).device_name());
     return best;
+#endif
   }
 
   void shutdown() {
@@ -781,7 +787,9 @@ class Engine {
     for (const auto& release : m_releaseHooks) release();
     m_releaseHooks.clear();
     if (m_gpuInstanceCreated) {
+#if NCNN_VULKAN
       ncnn::destroy_gpu_instance();
+#endif
       m_gpuInstanceCreated = false;
     }
     // Stay down: a job still unwinding must not reload the models.
@@ -837,7 +845,11 @@ class Engine {
     net.opt.use_fp16_storage = false;
     net.opt.use_fp16_arithmetic = false;
     net.opt.use_bf16_storage = false;
+#if NCNN_VULKAN
     if (gpu) net.set_vulkan_device(gpuIndex);
+#else
+    Q_UNUSED(gpuIndex);
+#endif
     if (net.load_param_mem(model.param.constData()) != 0) return false;
     const int used = net.load_model(
         reinterpret_cast<const unsigned char*>(model.bin.constData()));
@@ -1002,7 +1014,9 @@ class Engine {
 
   void ensureGpuInstanceLocked() {
     if (!m_gpuInstanceCreated) {
+#if NCNN_VULKAN
       ncnn::create_gpu_instance();
+#endif
       m_gpuInstanceCreated = true;
     }
     // ncnn destroys its Vulkan device from an exit handler. Exit handlers run
@@ -1019,6 +1033,10 @@ class Engine {
 
   // The discrete GPU first, then an integrated one; or the named device.
   static int bestGpu(const QString& wantedName) {
+#if !NCNN_VULKAN
+    Q_UNUSED(wantedName);
+    return -1;
+#else
     const int count = ncnn::get_gpu_count();
     int best = -1;
     int bestRank = 99;
@@ -1038,9 +1056,14 @@ class Engine {
       }
     }
     return best;
+#endif
   }
 
   void tryGpuUnguarded(bool forceGpu, const QString& wantedName) {
+#if !NCNN_VULKAN
+    Q_UNUSED(forceGpu);
+    Q_UNUSED(wantedName);
+#else
     ensureGpuInstanceLocked();
     const int best = bestGpu(wantedName);
     if (best < 0) {
@@ -1112,6 +1135,7 @@ class Engine {
       n.gpu = std::move(gpuNet);
       n.useGpu = true;
     }
+#endif
   }
 
   std::mutex m_mutex;

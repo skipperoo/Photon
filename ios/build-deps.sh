@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Cross-builds Photon's C libraries for iOS (arm64) on macOS into a prefix,
+# static, with pkg-config files the main CMake reads as on the desktop: LibRaw,
+# lcms2, libtiff, libjpeg-turbo, x264, a minimal FFmpeg and OpenCV (the
+# modules Photon uses). The iOS twin of android/build-deps.sh.
+#   build-deps.sh <sdk> <prefix>      sdk: iphoneos | iphonesimulator
+set -euo pipefail
+
+SDK=$1
+PREFIX=$2
+IOS_MIN=17.0
+LIBRAW=0.22.0
+LCMS2=2.16
+TIFF=4.7.0
+JPEG=3.1.0
+FFMPEG=7.1.1
+X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55  # stable branch, 2025-06-08
+OPENCV=4.13.0
+
+case $SDK in
+  iphoneos) MINFLAG=-miphoneos-version-min=$IOS_MIN ;;
+  iphonesimulator) MINFLAG=-mios-simulator-version-min=$IOS_MIN ;;
+  *) echo "unknown SDK $SDK" >&2; exit 1 ;;
+esac
+SYSROOT=$(xcrun --sdk "$SDK" --show-sdk-path)
+HOST=aarch64-apple-darwin
+JOBS=$(sysctl -n hw.ncpu)
+WORK=$(mktemp -d)
+mkdir -p "$PREFIX/lib/pkgconfig"
+cd "$WORK"
+
+fetch() { curl -fsSL --retry 5 --retry-all-errors "$1" | tar xz; }
+
+cmake_build() {  # <source dir> <extra cmake args...>
+  local src=$1; shift
+  cmake -S "$src" -B "$src/build-$SDK" -G Ninja \
+    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_FIND_ROOT_PATH="$PREFIX" "$@"
+  cmake --build "$src/build-$SDK"
+  cmake --install "$src/build-$SDK"
+}
+
+autotools_env() {
+  export CC="$(xcrun --sdk "$SDK" -f clang) -arch arm64 -isysroot $SYSROOT $MINFLAG"
+  export CXX="$(xcrun --sdk "$SDK" -f clang++) -arch arm64 -isysroot $SYSROOT $MINFLAG"
+  export AR=$(xcrun --sdk "$SDK" -f ar) RANLIB=$(xcrun --sdk "$SDK" -f ranlib)
+  export CFLAGS="-O2" CXXFLAGS="-O2"
+  export CPPFLAGS="-I$PREFIX/include" LDFLAGS="-L$PREFIX/lib"
+}
+
+# libjpeg-turbo (libtiff and LibRaw use it; Photon links it directly too)
+fetch https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$JPEG/libjpeg-turbo-$JPEG.tar.gz
+cmake_build libjpeg-turbo-$JPEG -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF
+
+# libtiff: JPEG and zlib (the SDK's) only
+fetch https://download.osgeo.org/libtiff/tiff-$TIFF.tar.gz
+cmake_build tiff-$TIFF -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF \
+  -Djpeg=ON -Dzlib=ON -Dlzma=OFF -Dzstd=OFF -Dwebp=OFF -Dlerc=OFF -Dlibdeflate=OFF -Djbig=OFF -Dold-jpeg=OFF -Dcxx=OFF
+
+# lcms2
+fetch https://github.com/mm2/Little-CMS/releases/download/lcms$LCMS2/lcms2-$LCMS2.tar.gz
+(cd lcms2-$LCMS2 && autotools_env && ./configure --host=$HOST --prefix="$PREFIX" \
+   --enable-static --disable-shared --without-jpeg --without-tiff && make -j"$JOBS" install)
+
+# LibRaw: no OpenMP (Apple's clang has none). zlib is the SDK's, described
+# for its configure.
+printf 'Name: zlib\nDescription: SDK zlib\nVersion: 1.2.12\nLibs: -lz\nCflags:\n' > "$PREFIX/lib/pkgconfig/zlib.pc"
+fetch https://www.libraw.org/data/LibRaw-$LIBRAW.tar.gz
+(cd LibRaw-$LIBRAW && autotools_env && PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" ./configure --host=$HOST --prefix="$PREFIX" \
+   --enable-static --disable-shared --disable-openmp --disable-examples --enable-jpeg --enable-zlib --disable-lcms --disable-jasper \
+   && make -j"$JOBS" install)
+
+# x264 and a minimal FFmpeg for the edit video: the H.264 encoder, the MP4
+# muxer and swscale, as on Android. No autodetected system libraries.
+fetch https://code.videolan.org/videolan/x264/-/archive/$X264/x264-$X264.tar.gz
+(cd x264-$X264 && autotools_env && AS="$CC" ./configure --host=$HOST --sysroot="$SYSROOT" --prefix="$PREFIX" \
+   --enable-static --enable-pic --disable-cli --disable-opencl && make -j"$JOBS" install)
+fetch https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.gz
+(cd ffmpeg-$FFMPEG && autotools_env && PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" ./configure \
+   --prefix="$PREFIX" --target-os=darwin --arch=aarch64 --enable-cross-compile --sysroot="$SYSROOT" \
+   --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" \
+   --pkg-config=pkg-config --enable-pic --enable-static --disable-shared --disable-autodetect \
+   --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
+   --disable-everything --enable-gpl --enable-libx264 --enable-encoder=libx264 \
+   --enable-muxer=mp4 --enable-protocol=file --enable-swscale \
+   --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib" \
+   && make -j"$JOBS" install)
+
+# OpenCV: the modules Photon uses (stitching and what it needs), static.
+fetch https://github.com/opencv/opencv/archive/refs/tags/$OPENCV.tar.gz
+cmake_build opencv-$OPENCV -DBUILD_LIST=core,imgproc,features2d,flann,calib3d,stitching \
+  -DBUILD_opencv_apps=OFF -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOCS=OFF \
+  -DBUILD_opencv_objc=OFF -DAPPLE_FRAMEWORK=OFF -DBUILD_ZLIB=OFF -DWITH_PNG=OFF -DWITH_JPEG=OFF -DWITH_TIFF=OFF \
+  -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF -DWITH_OPENJPEG=OFF -DWITH_JASPER=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF \
+  -DWITH_OPENCL=OFF -DWITH_EIGEN=OFF -DWITH_LAPACK=OFF -DWITH_PROTOBUF=OFF -DWITH_FFMPEG=OFF -DWITH_AVFOUNDATION=OFF \
+  -DWITH_ADE=OFF -DOPENCV_GENERATE_PKGCONFIG=OFF
+
+# Every library here is static, so each .pc lists its whole link line in Libs
+# (CMake reads only Libs).
+PC=$PREFIX/lib/pkgconfig
+sed -i '' 's/^Libs: .*/Libs: -L${libdir} -lraw -ljpeg -lz -lm -lc++/; /^Libs.private/d; /^Requires.private/d' "$PC/libraw.pc"
+sed -i '' 's/^Libs: .*/Libs: -L${libdir} -ltiff -ljpeg -lz -lm/; /^Libs.private/d; /^Requires.private/d' "$PC/libtiff-4.pc"
+sed -i '' 's/^Libs: .*/Libs: -L${libdir} -llcms2 -lm/; /^Libs.private/d' "$PC/lcms2.pc"
+for f in libavcodec libavformat libavutil libswscale x264; do
+  priv=$(sed -n 's/^Libs.private: *//p' "$PC/$f.pc")
+  sed -i '' "s|^Libs: \(.*\)|Libs: \1 $priv|; /^Libs.private/d" "$PC/$f.pc"
+done
+OCV_LIBS="-lopencv_stitching -lopencv_calib3d -lopencv_features2d -lopencv_flann -lopencv_imgproc -lopencv_core"
+for a in "$PREFIX"/lib/opencv4/3rdparty/lib*.a; do
+  [ -f "$a" ] && OCV_LIBS="$OCV_LIBS -l$(basename "$a" .a | sed 's/^lib//')"
+done
+cat > "$PC/opencv4.pc" <<OPENCV
+Name: OpenCV
+Description: OpenCV $OPENCV, static ($SDK)
+Version: $OPENCV
+Libs: -L$PREFIX/lib -L$PREFIX/lib/opencv4/3rdparty $OCV_LIBS -lz
+Cflags: -I$PREFIX/include/opencv4
+OPENCV
+
+rm -rf "$WORK"
+echo "deps for $SDK in $PREFIX"

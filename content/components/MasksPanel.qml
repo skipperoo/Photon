@@ -478,7 +478,7 @@ Rectangle {
                                             ? "Drag the centre to move, the side handles to size and rotate."
                                             : compCard.c.type === "subject"
                                               ? "Selects the photo's main subject. Combine it with the brush or other parts to refine it."
-                                                + (AppState.lowMemoryDevice ? " This device has less than 4 GB of memory, so a smaller model finds the subject: its edges are softer." : "")
+                                                + (AppState.lowMemoryDevice ? " This device leaves apps less than 4 GB of memory, so a smaller model finds the subject: its edges are softer." : "")
                                               : compCard.clicks === 0
                                                 ? (window.phoneLayout ? "Tap the object on the photo. More taps refine it; with Exclude on, a tap marks what is not part of it."
                                                                       : "Click the object on the photo. More clicks refine it; Alt+click marks what is not part of it.")

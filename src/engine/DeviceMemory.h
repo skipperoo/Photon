@@ -7,6 +7,9 @@
 #include <unistd.h>
 #elif defined(Q_OS_DARWIN)
 #include <sys/sysctl.h>
+#ifdef Q_OS_IOS
+#include <os/proc.h>
+#endif
 #elif defined(Q_OS_WIN)
 #include <windows.h>
 #endif
@@ -33,11 +36,17 @@ inline quint64 physicalMemory() {
 
 // Devices sold with less than 4 GB (they report under ~3.5 GiB; a "4 GB"
 // phone reports about 3.7): the AI masks use their small models there.
-// PHOTON_LOW_MEMORY=1 / 0 forces it either way.
+// iOS ends an app far below the physical memory (about 3 GB on a 4 GB
+// iPhone), so there the app's own limit counts: what is left at the first
+// call, early at startup. PHOTON_LOW_MEMORY=1 / 0 forces it either way.
 inline bool lowMemoryDevice() {
   const QByteArray forced = qgetenv("PHOTON_LOW_MEMORY");
   if (!forced.isEmpty()) return forced == "1";
+#ifdef Q_OS_IOS
+  static const quint64 bytes = os_proc_available_memory();
+#else
   const quint64 bytes = physicalMemory();
+#endif
   return bytes > 0 && bytes < quint64(3584) * 1024 * 1024;
 }
 

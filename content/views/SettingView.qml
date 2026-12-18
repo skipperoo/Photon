@@ -290,7 +290,7 @@ Control {
                     }
                     Text {
                         visible: AppState.lowMemoryDevice
-                        text: "This device has less than 4 GB of memory: Subject masks use a smaller AI model, with softer edges."
+                        text: "This device leaves apps less than 4 GB of memory: Subject masks use a smaller AI model, with softer edges."
                         font: Theme.fontSmall
                         color: Theme.mutedFg
                         wrapMode: Text.WordWrap

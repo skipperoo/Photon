@@ -30,7 +30,7 @@ UIViewController* topViewController() {
 NSString* originalType(NSItemProvider* provider) {
   for (NSString* identifier in provider.registeredTypeIdentifiers) {
     UTType* type = [UTType typeWithIdentifier:identifier];
-    if (type && [type conformsToType:UTTypeRawImage]) return identifier;
+    if (type && [type conformsToType:UTTypeRAWImage]) return identifier;
   }
   for (NSString* identifier in provider.registeredTypeIdentifiers) {
     UTType* type = [UTType typeWithIdentifier:identifier];

@@ -27,6 +27,15 @@ Rectangle {
     readonly property string sizeClass: width >= 1024 ? "wide" : width >= 640 ? "medium" : "compact"
     readonly property bool narrowLayout: sizeClass !== "wide" && !(sizeClass === "medium" && height < 520)
     readonly property bool compactLayout: sizeClass === "compact"
+    // Phones in portrait (and any window as narrow): the phone UI, with a
+    // top bar, an albums home, bottom sheets and a row of tools.
+    readonly property bool phoneLayout: compactLayout
+    // An album's title: imported albums are named by date (yyyy-MM-dd).
+    function albumTitle(folder) {
+        const name = folder.substring(folder.lastIndexOf("/") + 1)
+        const d = Date.fromLocaleString(Qt.locale("C"), name, "yyyy-MM-dd")
+        return isNaN(d.getTime()) ? name : d.toLocaleDateString(Qt.locale(), "d MMMM yyyy")
+    }
     // Develop's viewport toolbar without the zoom slider and file name: a phone,
     // or side panels beside a viewport under ~770 px.
     readonly property bool tightToolbar: compactLayout || (!narrowLayout && width < 1100)
@@ -643,6 +652,12 @@ Rectangle {
                 if (develop && rawViewport && rawViewport.pickingWhiteBalance) rawViewport.pickingWhiteBalance = false
                 else if (develop && developLayout.activeSidebar === 2) cropPanel.cancel()
                 else if (develop && developLayout.masksActive) developLayout.activeSidebar = 1
+                else if (libraryView.selecting && AppState.currentView === AppState.ViewState.Library) {
+                    libraryView.selecting = false
+                    AppState.clearSelection()
+                }
+                else if (AppState.currentView === AppState.ViewState.Settings && AppState.currentFolder !== "")
+                    AppState.setCurrentView(AppState.ViewState.Library)
                 else AppState.setCurrentView(develop ? AppState.ViewState.Library : AppState.ViewState.Welcome)
             }
         }
@@ -798,7 +813,7 @@ Rectangle {
             anchors.fill: parent
             currentIndex: {
                 switch (AppState.currentView) {
-                    case AppState.ViewState.Welcome: return 0
+                    case AppState.ViewState.Welcome: return window.phoneLayout ? 4 : 0
                     case AppState.ViewState.Library: return 1
                     case AppState.ViewState.Develop: return 2
                     case AppState.ViewState.Settings: return 3
@@ -824,6 +839,7 @@ Rectangle {
 
             // 1: Library View
             LibraryView {
+                id: libraryView
                 viewTopPadding: window.showTopbar ? 80 : 20
             }
 
@@ -869,6 +885,36 @@ Rectangle {
                 }
                 onMasksActiveChanged: rawViewport.setMaskOverlay(masksActive)
 
+                // Switch the panel (rail, phone tool row): leaving crop discards it,
+                // entering it resets the view.
+                function openTool(index) {
+                    if (activeSidebar === 2 && index !== 2) {
+                        cropPanel.discardCrop();
+                        rawViewport.exitCropMode();
+                    }
+                    if (index === 2 && activeSidebar !== 2) {
+                        rawViewport.zoom = 1.0;
+                        rawViewport.pan = Qt.point(0, 0);
+                        cropPanel.saveEntryState();
+                        rawViewport.enterCropMode();
+                        console.info("[CropApply] Entering crop mode with zoom reset/pan reset");
+                        Qt.callLater(() => developLayout.fitCropViewport());
+                    }
+                    activeSidebar = index;
+                    phoneSheetOpen = true;
+                }
+                // Phone: the sheet closes when its tool is tapped again.
+                property bool phoneSheetOpen: true
+                readonly property int phoneSheetHeight: activeSidebar === 1 && phoneAdjust.item
+                    ? phoneAdjust.item.preferredHeight
+                    : Math.round(window.height * (activeSidebar === 2 ? 0.36 : activeSidebar === 5 ? 0.55 : 0.42))
+                // Phone: the name of the open photo and its place in the album.
+                readonly property int currentPhotoIndex: {
+                    for (let i = 0; i < rawFilesModel.count; ++i)
+                        if (rawFilesModel.get(i).path === AppState.currentImage) return i
+                    return -1
+                }
+
                 function openMasks() {
                     if (activeSidebar === 2) {
                         cropPanel.discardCrop()
@@ -904,6 +950,87 @@ Rectangle {
                                  dr.width.toFixed(2) + "," + dr.height.toFixed(2) + ")");
                 }
 
+                // Phone: back, the photo's name (tap: info and history), undo, redo,
+                // hold to compare, more. Crop has Cancel and Done instead.
+                Rectangle {
+                    id: phoneTopBar
+                    visible: window.phoneLayout
+                    readonly property bool cropping: developLayout.activeSidebar === 2
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 52
+                    color: Theme.background
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 4
+                        anchors.rightMargin: 4
+                        spacing: 0
+                        PhoneIconButton {
+                            iconName: phoneTopBar.cropping ? "x" : "chevron-left"
+                            label: phoneTopBar.cropping ? "Cancel crop" : "Back to the album"
+                            onClicked: phoneTopBar.cropping ? cropPanel.cancel() : AppState.setCurrentView(AppState.ViewState.Library)
+                        }
+                        T.AbstractButton {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            enabled: !phoneTopBar.cropping
+                            Accessible.name: "Photo info and history"
+                            onClicked: developLayout.openTool(developLayout.activeSidebar === 0 || developLayout.activeSidebar === 6 ? 1 : 0)
+                            contentItem: Column {
+                                spacing: 1
+                                topPadding: phoneTopBar.cropping ? 15 : 7
+                                Text {
+                                    width: parent.width
+                                    text: phoneTopBar.cropping ? "Crop" : AppState.photoName(AppState.currentImage)
+                                    font: Theme.fontMedium
+                                    color: Theme.foreground
+                                    elide: Text.ElideMiddle
+                                    horizontalAlignment: phoneTopBar.cropping ? Text.AlignHCenter : Text.AlignLeft
+                                }
+                                // Work in progress first (an AI denoise takes a minute on a phone).
+                                Text {
+                                    visible: !phoneTopBar.cropping && text !== ""
+                                    text: rawViewport.isLoading ? "Loading\u2026"
+                                          : rawViewport.aiDenoiseRunning ? "Denoising " + Math.round(rawViewport.aiDenoiseProgress * 100) + "%"
+                                          : rawViewport.isDenoising ? "Denoising\u2026"
+                                          : developLayout.currentPhotoIndex >= 0 ? (developLayout.currentPhotoIndex + 1) + " of " + rawFilesModel.count : ""
+                                    font: Theme.fontSmall
+                                    color: rawViewport.aiDenoiseRunning || rawViewport.isDenoising ? Theme.accent : Theme.mutedFg
+                                }
+                            }
+                            background: null
+                        }
+                        PhoneIconButton {
+                            visible: !phoneTopBar.cropping
+                            iconName: "undo"; label: "Undo"
+                            enabled: rawViewport.canUndo
+                            onClicked: rawViewport.undo()
+                        }
+                        PhoneIconButton {
+                            visible: !phoneTopBar.cropping
+                            iconName: "redo"; label: "Redo"
+                            enabled: rawViewport.canRedo
+                            onClicked: rawViewport.redo()
+                        }
+                        PhoneIconButton {
+                            visible: !phoneTopBar.cropping
+                            iconName: "eye"; label: "Hold to see the original"
+                            highlighted: pressed
+                            onPressedChanged: window.showOriginal = pressed
+                        }
+                        PhoneIconButton {
+                            visible: !phoneTopBar.cropping
+                            iconName: "ellipsis-vertical"; label: "More"
+                            onClicked: developContextMenu.popup()
+                        }
+                        PhoneIconButton {
+                            visible: phoneTopBar.cropping
+                            iconName: "check"; label: "Apply crop"
+                            tint: Theme.accent
+                            onClicked: cropPanel.confirm()
+                        }
+                    }
+                }
+
                 // Wide: photo | panel | rail. Narrow: photo, sheet grabber, the
                 // rail as a row of tabs, the panel as a sheet (a third of the
                 // height, drag to resize). Focus mode hides panel and rail.
@@ -936,7 +1063,7 @@ Rectangle {
                                 height * Math.max(sourceHeight, 1) / Math.max(imageRect.height, 1))
                             anchors.fill: parent
                             anchors.margins: 2
-                            anchors.bottomMargin: 38
+                            anchors.bottomMargin: window.phoneLayout ? 2 : 38
                             source: AppState.currentImage
                             visible: true
                         }
@@ -1582,6 +1709,32 @@ Rectangle {
                             property point lastPos
                             property point startPos
                             property bool isDragging: false
+
+                            // Touch: two fingers zoom and move the photo. Handlers see the
+                            // touches before the MouseArea and only take two of them.
+                            PinchHandler {
+                                target: null
+                                enabled: developLayout.activeSidebar !== 2
+                                property real startZoom: 1
+                                property point lastCentroid
+                                onActiveChanged: {
+                                    if (active) {
+                                        startZoom = rawViewport.zoom
+                                        lastCentroid = centroid.position
+                                        doubleClickZoomTimer.stop()
+                                    } else {
+                                        interactionDenoiseTimer.restart()
+                                    }
+                                }
+                                onActiveScaleChanged: if (active) rawViewport.zoom = Math.max(0.1, Math.min(10.0, startZoom * activeScale))
+                                onCentroidChanged: {
+                                    if (!active) return
+                                    const c = centroid.position
+                                    if (rawViewport.zoom > 1.0)
+                                        rawViewport.pan = Qt.point(rawViewport.pan.x + c.x - lastCentroid.x, rawViewport.pan.y + c.y - lastCentroid.y)
+                                    lastCentroid = c
+                                }
+                            }
                             
                             onWheel: (wheel) => {
                                 if (developLayout.activeSidebar === 2) {
@@ -1619,6 +1772,11 @@ Rectangle {
                                 
                                 if (isDragging) {
                                     interactionDenoiseTimer.restart();
+                                    // Phone: a sideways swipe on the whole photo opens the next one.
+                                    const dx = mouse.x - startPos.x, dy = mouse.y - startPos.y
+                                    if (window.phoneLayout && rawViewport.zoom <= 1.0 && developLayout.activeSidebar !== 2
+                                            && Math.abs(dx) > 80 && Math.abs(dx) > 2 * Math.abs(dy))
+                                        window.navigateFilmstrip(dx < 0 ? 1 : -1)
                                 }
                                 isDragging = false;
                             }
@@ -1916,7 +2074,7 @@ Rectangle {
                         // photo's top right corner (the panels leave it out there);
                         // hidden from the toolbar.
                         Rectangle {
-                            visible: window.narrowLayout && window.histogramOverlay
+                            visible: window.narrowLayout && window.histogramOverlay && !window.phoneLayout
                             anchors.top: parent.top
                             anchors.right: parent.right
                             anchors.margins: 8
@@ -1937,8 +2095,9 @@ Rectangle {
                             }
                         }
 
-                        // Bottom Toolbar
+                        // Bottom Toolbar (the phone has its top bar instead)
                         Rectangle {
+                            visible: !window.phoneLayout
                             anchors.bottom: parent.bottom
                             width: parent.width
                             height: 36
@@ -2183,7 +2342,7 @@ Rectangle {
                         Layout.column: 0
                         Layout.fillWidth: true
                         Layout.preferredHeight: 18
-                        visible: window.narrowLayout && !window.focusMode
+                        visible: window.narrowLayout && !window.focusMode && !window.phoneLayout
                         color: Theme.background
                         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
                         Rectangle {
@@ -2217,9 +2376,10 @@ Rectangle {
                                 Layout.fillWidth: window.narrowLayout
                                 // A share of the window (Develop fills it), not of a layout: a size
                                 // taken from the enclosing layout makes it rearrange recursively.
-                                Layout.preferredHeight: window.narrowLayout ? Math.round(window.height * window.sheetFraction) : -1
+                                Layout.preferredHeight: window.phoneLayout ? developLayout.phoneSheetHeight
+                                                      : window.narrowLayout ? Math.round(window.height * window.sheetFraction) : -1
                                 Layout.fillHeight: !window.narrowLayout
-                                visible: !window.focusMode
+                                visible: !window.focusMode && (!window.phoneLayout || developLayout.phoneSheetOpen)
                                 currentIndex: developLayout.activeSidebar
                                 clip: true
 
@@ -2229,12 +2389,23 @@ Rectangle {
                                     viewTopPadding: 10
                                 }
 
-                                // 1: Edit (Current Development Tools)
-                                DevelopView {
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                    maskAltPressed: window.altKeyPressed
-                                    compact: window.narrowLayout
+                                // 1: Edit (Current Development Tools); the ruler sheet on phones
+                                Loader {
+                                    id: phoneAdjust
+                                    sourceComponent: window.phoneLayout ? phoneAdjustComponent : developComponent
+                                    Component {
+                                        id: developComponent
+                                        DevelopView {
+                                            viewport: rawViewport
+                                            viewTopPadding: 10
+                                            maskAltPressed: window.altKeyPressed
+                                            compact: window.narrowLayout
+                                        }
+                                    }
+                                    Component {
+                                        id: phoneAdjustComponent
+                                        PhoneAdjustPanel { viewport: rawViewport }
+                                    }
                                 }
 
                                 // 2: Crop
@@ -2295,7 +2466,7 @@ Rectangle {
                                 Layout.fillWidth: window.narrowLayout
                                 Layout.preferredHeight: window.narrowLayout ? 48 : -1
                                 Layout.fillHeight: !window.narrowLayout
-                                visible: !window.focusMode
+                                visible: !window.focusMode && !window.phoneLayout
                                 color: Theme.background
 
                                 Rectangle {
@@ -2310,8 +2481,10 @@ Rectangle {
                                     anchors.fill: parent
                                     anchors.topMargin: window.narrowLayout ? 0 : 10
                                     clip: true
-                                    interactive: window.narrowLayout && contentWidth > width
-                                    flickableDirection: Flickable.HorizontalFlick
+                                    // Scrolls when the tools do not fit: sideways (narrow), or
+                                    // down the rail on short windows (phones in landscape).
+                                    interactive: window.narrowLayout ? contentWidth > width : contentHeight > height
+                                    flickableDirection: window.narrowLayout ? Flickable.HorizontalFlick : Flickable.VerticalFlick
                                     contentWidth: railGrid.width
                                     contentHeight: railGrid.height
 
@@ -2323,7 +2496,7 @@ Rectangle {
                                     rowSpacing: 0
                                     columnSpacing: 0
                                     width: window.narrowLayout ? Math.max(railFlick.width, implicitWidth) : railFlick.width
-                                    height: railFlick.height
+                                    height: window.narrowLayout ? railFlick.height : Math.max(railFlick.height, implicitHeight)
 
                                     // Mode Buttons
                                     property var modes: [
@@ -2344,23 +2517,7 @@ Rectangle {
                                             Layout.preferredWidth: 48
                                             Layout.preferredHeight: 48
                                             flat: true
-                                            onClicked: {
-                                                // Leaving crop mode without committing
-                                                if (developLayout.activeSidebar === 2 && modelData.index !== 2) {
-                                                    cropPanel.discardCrop();
-                                                    rawViewport.exitCropMode();
-                                                }
-                                                // Entering crop mode
-                                                if (modelData.index === 2) {
-                                                    rawViewport.zoom = 1.0;
-                                                    rawViewport.pan = Qt.point(0, 0);
-                                                    cropPanel.saveEntryState();
-                                                    rawViewport.enterCropMode();
-                                                    console.info("[CropApply] Entering crop mode with zoom reset/pan reset");
-                                                    Qt.callLater(() => developLayout.fitCropViewport());
-                                                }
-                                                developLayout.activeSidebar = modelData.index;
-                                            }
+                                            onClicked: developLayout.openTool(modelData.index)
                                             
                                             icon.source: "qrc:/Main/assets/icons/" + modelData.icon + ".svg"
                                             icon.color: Theme.foreground
@@ -2451,6 +2608,85 @@ Rectangle {
                                         T.ToolTip.text: "Settings"
                                     }
                                 }
+                                }
+                            }
+
+                            // Phone: Info and History share one sheet, switched here.
+                            RowLayout {
+                                visible: window.phoneLayout && developLayout.phoneSheetOpen
+                                         && (developLayout.activeSidebar === 0 || developLayout.activeSidebar === 6)
+                                Layout.row: 2
+                                Layout.column: 0
+                                Layout.fillWidth: true
+                                Layout.fillHeight: false  // its buttons fill it; the row stays 48
+                                Layout.preferredHeight: 48
+                                spacing: 0
+                                Repeater {
+                                    model: [{ label: "Info", index: 0 }, { label: "History", index: 6 }]
+                                    T.AbstractButton {
+                                        required property var modelData
+                                        readonly property bool current: developLayout.activeSidebar === modelData.index
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1  // equal halves
+                                        Layout.fillHeight: true
+                                        onClicked: developLayout.activeSidebar = modelData.index
+                                        contentItem: Text {
+                                            text: parent.modelData.label
+                                            font: parent.current ? Theme.fontMedium : Theme.fontRegular
+                                            color: parent.current ? Theme.foreground : Theme.mutedFg
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                        background: Rectangle {
+                                            color: Theme.surface
+                                            Rectangle {
+                                                visible: parent.parent.current
+                                                anchors.bottom: parent.bottom
+                                                width: parent.width; height: 2
+                                                color: Theme.accent
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Phone: the tools, with labels; tapping the open one closes
+                            // its sheet. Crop hides them (it has Cancel and Done).
+                            Rectangle {
+                                visible: window.phoneLayout && developLayout.activeSidebar !== 2
+                                Layout.row: 4
+                                Layout.column: 0
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 60
+                                color: Theme.background
+                                Rectangle { width: parent.width; height: 1; color: Theme.border }
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.topMargin: 2
+                                    spacing: 0
+                                    Repeater {
+                                        model: [
+                                            { icon: "sliders-horizontal", label: "Adjust", index: 1 },
+                                            { icon: "crop", label: "Crop", index: 2 },
+                                            { icon: "layers", label: "Masks", index: 7 },
+                                            { icon: "bandage", label: "Heal", index: 8 },
+                                            { icon: "sparkles", label: "Presets", index: 4 },
+                                            { icon: "share-2", label: "Export", index: 5 }
+                                        ]
+                                        PhoneIconButton {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            showLabel: true
+                                            iconName: modelData.icon
+                                            label: modelData.label
+                                            highlighted: developLayout.phoneSheetOpen && developLayout.activeSidebar === modelData.index
+                                            onClicked: {
+                                                if (highlighted) developLayout.phoneSheetOpen = false
+                                                else developLayout.openTool(modelData.index)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                 }
@@ -2610,8 +2846,28 @@ Rectangle {
 
             // 3: Settings View
             SettingView {
-                viewTopPadding: window.showTopbar ? 80 : 20
+                viewTopPadding: window.phoneLayout ? 40 : window.showTopbar ? 80 : 20
             }
+
+            // 4: Phone home (albums), in place of Welcome
+            PhoneAlbumsView {}
+        }
+
+        // Phone: Settings' top bar (the floating bar is not used on phones).
+        RowLayout {
+            visible: window.phoneLayout && AppState.currentView === AppState.ViewState.Settings
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 4
+            height: 52
+            z: 1001
+            PhoneIconButton {
+                iconName: "chevron-left"
+                label: "Back"
+                onClicked: AppState.setCurrentView(AppState.currentFolder !== "" ? AppState.ViewState.Library : AppState.ViewState.Welcome)
+            }
+            Text { Layout.fillWidth: true; text: "Settings"; font: Theme.fontTitle; color: Theme.foreground }
         }
 
         // --- Floating Top Bar ---
@@ -2627,6 +2883,7 @@ Rectangle {
             border.color: Theme.border
             border.width: 1
             visible: AppState.currentView !== AppState.ViewState.Welcome && AppState.currentView !== AppState.ViewState.Develop
+                     && !window.phoneLayout
             z: 1001
 
             // Hide topbar when mouse leaves it in Develop view

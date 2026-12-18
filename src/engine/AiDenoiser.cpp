@@ -50,6 +50,15 @@ constexpr Model kModels[2] = {Model::Bayer, Model::Linear};
 constexpr const char* kInputBlob = "in0";
 constexpr const char* kOutputBlob = "out0";
 #endif
+// Auto on Android: the CPU. Phone GPUs are integrated (slower than the CPU
+// for these models, see gpuForOtherModels), and the emulator's passed-through
+// host GPU crashes the emulator when ncnn creates its device. A GPU chosen in
+// Settings (or PHOTON_AI_DENOISE_DEVICE=gpu) is still used.
+#ifdef Q_OS_ANDROID
+constexpr bool kAutoUsesCpu = true;
+#else
+constexpr bool kAutoUsesCpu = false;
+#endif
 constexpr float kMinSignal = 1.0e-3f;
 // Normalised level above which a Bayer cell counts as clipped: the plain
 // LibRaw rendering is kept there so clipped highlights look as before.
@@ -738,6 +747,9 @@ class Engine {
         (forced.isEmpty() &&
          m_preference.compare(QLatin1String("CPU"), Qt::CaseInsensitive) == 0))
       return -1;
+    if (kAutoUsesCpu && forced.isEmpty() &&
+        (m_preference.isEmpty() || m_preference.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0))
+      return -1;
     if (QFileInfo::exists(gpuCrashMarker())) return -1;
     {
       QFile f(gpuCrashMarker());
@@ -940,7 +952,7 @@ class Engine {
       // CPU only (Settings).
     } else if (pref.isEmpty() ||
                pref.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0) {
-      tryGpu(false, QString());
+      if (!kAutoUsesCpu) tryGpu(false, QString());
     } else {
       tryGpu(true, pref);  // a specific GPU chosen in Settings
     }
@@ -1821,6 +1833,10 @@ QStringList modelSearchDirs() {
   const QString app = QCoreApplication::applicationDirPath();
   dirs << app + QStringLiteral("/models") << app + QStringLiteral("/../models")
        << app + QStringLiteral("/../share/photon/models");
+#ifdef Q_OS_ANDROID
+  // The APK packs them as assets (cmake/AndroidModels.cmake); QFile reads them.
+  dirs << QStringLiteral("assets:/models");
+#endif
   return dirs;
 }
 

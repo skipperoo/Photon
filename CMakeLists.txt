@@ -311,6 +311,7 @@ qt_add_qml_module(Photon
         content/views/LibraryView.qml
         content/views/DevelopView.qml
         content/views/SettingView.qml
+        content/views/PhoneAlbumsView.qml
         content/components/PhotonButton.qml
         content/components/PhotonSwitch.qml
         content/components/PhotonCheckbox.qml
@@ -324,6 +325,9 @@ qt_add_qml_module(Photon
         content/components/PhotonToastManager.qml
         content/components/Card.qml
         content/components/Collapsible.qml
+        content/components/RulerScrubber.qml
+        content/components/PhoneAdjustPanel.qml
+        content/components/PhoneIconButton.qml
         content/components/ControlGroup.qml
         content/components/SliderRamps.qml
         content/components/CropOverlay.qml
@@ -368,6 +372,15 @@ qt_add_qml_module(Photon
         assets/icons/info.svg
         assets/icons/settings.svg
         assets/icons/crop.svg
+        assets/icons/chevron-left.svg
+        assets/icons/x.svg
+        assets/icons/list.svg
+        assets/icons/sliders-horizontal.svg
+        assets/icons/ellipsis-vertical.svg
+        assets/icons/share-2.svg
+        assets/icons/layers.svg
+        assets/icons/sparkles.svg
+        assets/icons/square-check.svg
         assets/icons/brush.svg
         assets/icons/bandage.svg
         assets/icons/telescope.svg
@@ -563,6 +576,18 @@ if(PHOTON_ENABLE_AI_DENOISE)
     target_compile_definitions(Photon PRIVATE PHOTON_HAS_AI_DENOISE=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiDenoiseModel.cmake)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiMaskModels.cmake)
+    if(ANDROID)
+        # No folder next to the executable on Android: the staged models go
+        # into the APK's assets (read as assets:/models, see modelSearchDirs).
+        file(GLOB _photon_android_models "${CMAKE_BINARY_DIR}/models/*")
+        if(_photon_android_models)
+            add_custom_command(TARGET Photon POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/android-build/assets/models"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_photon_android_models}
+                        "${CMAKE_BINARY_DIR}/android-build/assets/models/"
+                COMMENT "[ CMakeLists.txt ] - staging AI models into the APK assets")
+        endif()
+    endif()
 endif()
 
 install(TARGETS Photon

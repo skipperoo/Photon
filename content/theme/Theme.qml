@@ -44,4 +44,13 @@ QtObject {
     readonly property int spacingLg: 16
     readonly property int spacingXl: 24
     readonly property int spacing2xl: 32
+
+    // Phone layout: the raised surface of sheets and bars, the touch target,
+    // and the bundled Instrument Sans for titles and values.
+    readonly property color surface: isDark ? "#18181b" : "#f4f4f5"
+    readonly property int touchTarget: 44
+    property FontLoader displayFontLoader: FontLoader { source: "qrc:/Main/assets/fonts/InstrumentSans-SemiBold.ttf" }
+    readonly property string displayFamily: displayFontLoader.status === FontLoader.Ready ? displayFontLoader.name : "sans-serif"
+    readonly property font fontTitle: Qt.font({ family: displayFamily, pixelSize: 17 })
+    readonly property font fontValue: Qt.font({ family: displayFamily, pixelSize: 15 })
 }

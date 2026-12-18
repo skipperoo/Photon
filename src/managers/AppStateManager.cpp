@@ -3,6 +3,7 @@
 
 #include "../engine/AiDenoiser.h"
 #include "../engine/FileNames.h"
+#include "../engine/ImageDecoder.h"
 #include "../engine/PhotoId.h"
 
 #include <vulkan/vulkan.h>
@@ -194,6 +195,23 @@ QString AppStateManager::libraryFolder() const {
       QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/Library");
   QDir().mkpath(folder);
   return folder;
+}
+
+QVariantList AppStateManager::libraryAlbums() const {
+  QStringList filters;
+  for (const QString& e : photon::ImageDecoder::rawExtensions() + photon::ImageDecoder::bitmapExtensions())
+    filters << QStringLiteral("*.") + e << QStringLiteral("*.") + e.toUpper();
+  QVariantList albums;
+  QDir library(libraryFolder());
+  // Album folders are named by date (ISO), so name order is date order.
+  for (const QFileInfo& dir : library.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed)) {
+    const QFileInfoList photos = QDir(dir.absoluteFilePath()).entryInfoList(filters, QDir::Files, QDir::Name);
+    albums << QVariantMap{{QStringLiteral("path"), dir.absoluteFilePath()},
+                          {QStringLiteral("name"), dir.fileName()},
+                          {QStringLiteral("count"), photos.size()},
+                          {QStringLiteral("cover"), photos.isEmpty() ? QString() : photos.first().absoluteFilePath()}};
+  }
+  return albums;
 }
 
 void AppStateManager::importPhotos(const QList<QUrl>& urls) {

@@ -33,6 +33,7 @@ class AppStateManager : public QObject {
                  lastOpenedFolderChanged)
   Q_PROPERTY(
       bool hasLastSession READ hasLastSession NOTIFY hasLastSessionChanged)
+  Q_PROPERTY(QString lastSessionFolder READ lastSessionFolder NOTIFY hasLastSessionChanged)
   Q_PROPERTY(QString preferredGpu READ preferredGpu WRITE setPreferredGpu NOTIFY
                  preferredGpuChanged)
   Q_PROPERTY(
@@ -90,6 +91,7 @@ class AppStateManager : public QObject {
   int selectionCount() const { return m_selectedImages.size(); }
   QString lastOpenedFolder() const { return m_lastOpenedFolder; }
   bool hasLastSession() const { return !m_lastOpenedFolder.isEmpty(); }
+  QString lastSessionFolder() const { return m_lastOpenedFolder; }
   QString preferredGpu() const { return m_preferredGpu; }
   QStringList availableGpus() const { return m_availableGpus; }
   bool isDarkMode() const { return m_isDarkMode; }
@@ -117,6 +119,9 @@ class AppStateManager : public QObject {
   // Where imported photos go: <app data>/Library, one album folder per day.
   // On Android this is the only place Photon reads photos from.
   Q_INVOKABLE QString libraryFolder() const;
+  // The library's albums for the phone home, newest first: {path, name,
+  // count (photos), cover (first photo by name, "" when empty)}.
+  Q_INVOKABLE QVariantList libraryAlbums() const;
   // Copies `urls` (content:// from Android's file picker, or file:// URLs)
   // into today's album on a worker thread, never replacing a file ("name (2)").
   // Emits importProgress per photo, then importFinished.

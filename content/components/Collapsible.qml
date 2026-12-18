@@ -12,11 +12,14 @@ Control {
     
     property string title: "Section"
     property bool expanded: true
+    // Phone list mode: no header or frame, always open (DevelopView.sections).
+    property bool flat: false
     default property alias content: contentLoader.data
 
     padding: 0
 
     background: Rectangle {
+        visible: !root.flat
         color: Theme.secondary
         border.color: Theme.border
         border.width: 1
@@ -26,9 +29,20 @@ Control {
     contentItem: ColumnLayout {
         spacing: 0
 
+        // Flat: the section's name as a small label.
+        Text {
+            visible: root.flat
+            Layout.topMargin: 8
+            Layout.leftMargin: 16
+            text: root.title
+            font: Theme.fontSmall
+            color: Theme.mutedFg
+        }
+
         // Header
         MouseArea {
             id: headerArea
+            visible: !root.flat
             Layout.fillWidth: true
             Layout.preferredHeight: 40
             onClicked: root.expanded = !root.expanded
@@ -83,7 +97,7 @@ Control {
         Item {
             id: contentContainer
             Layout.fillWidth: true
-            Layout.preferredHeight: root.expanded ? (contentLoader.implicitHeight + contentLoader.anchors.topMargin + contentLoader.anchors.bottomMargin) : 0
+            Layout.preferredHeight: root.expanded || root.flat ? (contentLoader.implicitHeight + contentLoader.anchors.topMargin + contentLoader.anchors.bottomMargin) : 0
             clip: true
             
             // Add a subtle animation

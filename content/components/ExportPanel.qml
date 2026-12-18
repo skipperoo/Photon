@@ -251,7 +251,7 @@ FolderDialog {
                             }
                         }
                         RotationAnimation on rotation {
-                            from: 0; to: 360; duration: 1000; loops: Animation.Infinite; running: parent.parent.visible
+                            from: 0; to: 360; duration: 1000; loops: Animation.Infinite; running: parent.parent ? parent.parent.visible : false
                         }
                     }
                     Item { Layout.fillWidth: true }

@@ -5856,6 +5856,15 @@ void RawEngine::ensureAiMasks() {
       QMutexLocker locker(&m_processorMutex);
       int w = 0, h = 0;
       const ushort* src = activeRgbSource(w, h);
+      if (!src && !m_isBitmap && m_isLoaded) {
+        // Dropped since the load (the load keeps only its statistics, crop
+        // mode drops it): decode again, as the geometry bake does. Failing
+        // here would mark the part failed for good.
+        int ret = m_processor->dcraw_process();
+        if (ret == LIBRAW_SUCCESS) m_processedImage = m_processor->dcraw_make_mem_image(&ret);
+        if (m_processedImage) applyAiBlendLocked();
+        src = activeRgbSource(w, h);
+      }
       if (!src) return QStringLiteral("the photo is not loaded");
       in = photon::ai::segment::prepareInput(src, w, h, 3);
     }

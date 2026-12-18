@@ -13,6 +13,10 @@ mkdir -p "$HOME"
 ABI='"$ABI"'
 QT=/opt/Qt/$QT_VERSION
 DEPS=/opt/android-deps/$ABI
+# AI models: reuse the converted files of the desktop build when present (same
+# bytes, no download); otherwise the configure step fetches and converts them.
+MODELS=
+[ -f /src/build/models/isnet_general_use.ncnn.bin ] && MODELS=-DPHOTON_AI_MODEL_SOURCE_DIR=/src/build/models
 # The cross-built prefix: absolute paths in its .pc files are used as they are.
 export PKG_CONFIG_LIBDIR=$DEPS/lib/pkgconfig PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR=/
 $QT/android_${ABI//-/_}/bin/qt-cmake -S /src -B /src/build-android/$ABI -G Ninja \
@@ -20,8 +24,8 @@ $QT/android_${ABI//-/_}/bin/qt-cmake -S /src -B /src/build-android/$ABI -G Ninja
   -DANDROID_SDK_ROOT=$ANDROID_SDK_ROOT -DANDROID_NDK_ROOT=$ANDROID_NDK_ROOT \
   -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS_DEBUG=-O2 -g" "-DCMAKE_C_FLAGS_DEBUG=-O2 -g" \
   "-DCMAKE_FIND_ROOT_PATH=$DEPS;/opt/opencv-android" \
-  -DPHOTON_ENABLE_REMOTE=OFF -DPHOTON_ENABLE_VIDEO_EXPORT=OFF -DPHOTON_ENABLE_AI_DENOISE=OFF \
-  -DPHOTON_BUILD_TESTS=OFF
+  -DPHOTON_ENABLE_REMOTE=OFF -DPHOTON_ENABLE_VIDEO_EXPORT=OFF -DPHOTON_ENABLE_AI_DENOISE=ON \
+  -DPHOTON_BUILD_TESTS=OFF $MODELS
 cmake --build /src/build-android/$ABI --target apk
 # A debuggable APK (Debug type, optimised code) so `adb shell run-as` can read
 # the log and the albums; signed with a local debug key (made once, kept in

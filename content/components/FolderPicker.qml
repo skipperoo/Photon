@@ -22,6 +22,7 @@ T.Dialog {
     height: fullScreen ? T.Overlay.overlay.height : Math.min(620, T.Overlay.overlay ? T.Overlay.overlay.height - 60 : 620)
 
     title: "Select a folder"
+    header: null  // the title is drawn in contentItem (styles add their own otherwise)
     property string currentFolder  // a path or a file:// URL
     property url selectedFolder
     // The folder being browsed (file:// URL).

@@ -10,8 +10,11 @@ Rectangle {
     property string type: "info" // info, warning, error
     property int duration: 3000
 
-    width: layout.implicitWidth + (Theme.spacingLg * 2)
-    height: 50
+    // As wide as the message, at most the window less a margin (phones):
+    // longer messages wrap.
+    readonly property real maxWidth: parent && parent.parent ? parent.parent.width - 2 * Theme.spacingLg : 600
+    width: Math.min(layout.implicitWidth + 2 * Theme.spacingLg, maxWidth)
+    height: Math.max(50, layout.implicitHeight + 2 * Theme.spacingMd)
     color: Theme.card
     radius: Theme.radius
     border.color: Theme.border
@@ -19,7 +22,7 @@ Rectangle {
 
     // Shadow/Glow effect using a simple drop shadow logic
     layer.enabled: true
-    
+
     RowLayout {
         id: layout
         anchors.fill: parent
@@ -27,21 +30,10 @@ Rectangle {
         anchors.rightMargin: Theme.spacingLg
         spacing: Theme.spacingMd
 
-        // Icon Logic
-        Text {
-            text: {
-                if (root.type === "error") return "󰅙" 
-                if (root.type === "warning") return ""
-                return "" // Info default
-            }
-            font.pixelSize: 15
-            color: {
-                if (root.type === "error") return Theme.destructive
-                if (root.type === "warning") return "#f59e0b" // Amber
-                return Theme.accent
-            }
-            verticalAlignment: Text.AlignVCenter
-            horizontalAlignment: Text.AlignHCenter
+        PhotonIcon {
+            name: root.type === "error" ? "circle-x" : root.type === "warning" ? "triangle-alert" : "info"
+            size: 16
+            color: root.type === "error" ? Theme.destructive : root.type === "warning" ? "#f59e0b" : Theme.accent
             Layout.alignment: Qt.AlignVCenter
         }
 
@@ -50,10 +42,10 @@ Rectangle {
             font: Theme.fontMedium
             color: Theme.foreground
             verticalAlignment: Text.AlignVCenter
-            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
             Layout.alignment: Qt.AlignVCenter
             Layout.fillWidth: true
-            elide: Text.ElideRight
+            Layout.maximumWidth: root.maxWidth - 2 * Theme.spacingLg - 16 - Theme.spacingMd
         }
     }
 

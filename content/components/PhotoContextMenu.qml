@@ -48,9 +48,7 @@ T.Menu {
 
     function stars(value) {
         if (value <= 0) return "Off"
-        var s = ""
-        for (var i = 0; i < value; i++) s += "★"
-        return s
+        return value === 1 ? "star" : "stars"
     }
 
     onAboutToHide: {

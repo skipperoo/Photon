@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark system bars in the app's background colour (Theme.background),
+         and no white flash before the first frame. -->
+    <style name="PhotonTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/photon_background</item>
+        <item name="android:statusBarColor">@color/photon_background</item>
+        <item name="android:navigationBarColor">@color/photon_background</item>
+    </style>
+    <color name="photon_background">#09090b</color>
+</resources>

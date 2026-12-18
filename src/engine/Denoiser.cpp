@@ -4,7 +4,7 @@
 #include "GpuChromaFilter.h"
 #include "../managers/LogManager.h"
 
-#include <immintrin.h>
+#include "Simd.h"
 
 #include <QElapsedTimer>
 #include <QRgba64>

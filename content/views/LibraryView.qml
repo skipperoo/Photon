@@ -217,9 +217,11 @@ Control {
         // --- Top Bar ---
         RowLayout {
             Layout.fillWidth: true
-            spacing: 16
+            spacing: window.compactLayout ? 8 : 16
 
+            // Phones: the top bar already says where we are; the row needs the width.
             Text {
+                visible: !window.compactLayout
                 text: "Library"
                 font: Theme.fontLarge
                 color: Theme.foreground
@@ -294,10 +296,26 @@ Control {
                 }
             }
 
+            // Android: add photos to the library (copied into an album).
+            PhotonButton {
+                visible: Qt.platform.os === "android"
+                enabled: window.importTotal === 0
+                display: AbstractButton.IconOnly
+                icon.source: "qrc:/Main/assets/icons/image-plus.svg"
+                icon.color: Theme.foreground
+                variantOutline: true
+                ToolTip.visible: hovered
+                ToolTip.text: "Import photos"
+                onClicked: window.importPhotos()
+            }
+
             // Filter Control
             PhotonButton {
                 id: filterButton
-                text: "Filter: " + (window.ratingFilter === 0 ? "All" : root.operatorLabels[window.ratingOperator] + " " + window.ratingFilter + "★")
+                text: (window.compactLayout ? "" : "Filter: ") + (window.ratingFilter === 0 ? "All" : root.operatorLabels[window.ratingOperator] + " " + window.ratingFilter)
+                icon.source: window.ratingFilter > 0 ? "qrc:/Main/assets/icons/star-filled.svg"
+                             : window.compactLayout ? "qrc:/Main/assets/icons/filter.svg" : ""
+                icon.color: window.ratingFilter > 0 ? Theme.ratingStar : Theme.foreground
                 variantOutline: true
                 onClicked: filterPopup.open()
                 
@@ -339,7 +357,10 @@ Control {
                                 Repeater {
                                     model: 6
                                     PhotonButton {
-                                        text: index === 0 ? "None" : "★"
+                                        text: index === 0 ? "None" : ""
+                                        icon.source: index === 0 ? "" : "qrc:/Main/assets/icons/star-filled.svg"
+                                        icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
+                                        display: index === 0 ? AbstractButton.TextOnly : AbstractButton.IconOnly
                                         // "None" needs more than a 40 px square.
                                         Layout.preferredWidth: index === 0 ? Math.max(40, implicitContentWidth + leftPadding + rightPadding) : 40
                                         Layout.preferredHeight: 40
@@ -356,12 +377,14 @@ Control {
                 }
             }
             
-            Item { width: 8 }
+            Item { width: 8; visible: !window.compactLayout }
 
             // Sort dropdown
             PhotonButton {
                 id: sortButton
-                text: "Sort: " + root.sortLabels[root.sortProperty] + " " + (root.sortAscending ? "↑" : "↓")
+                text: (window.compactLayout ? "" : "Sort: ") + root.sortLabels[root.sortProperty]
+                icon.source: "qrc:/Main/assets/icons/" + (root.sortAscending ? "arrow-up" : "arrow-down") + ".svg"
+                icon.color: Theme.foreground
                 variantOutline: true
                 onClicked: sortPopup.open()
 
@@ -401,13 +424,17 @@ Control {
                         RowLayout {
                             spacing: 4
                             PhotonButton {
-                                text: "↑ Ascending"
+                                text: "Ascending"
+                                icon.source: "qrc:/Main/assets/icons/arrow-up.svg"
+                                icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
                                 variantOutline: !root.sortAscending
                                 Layout.fillWidth: true
                                 onClicked: window.sortAscending = true
                             }
                             PhotonButton {
-                                text: "↓ Descending"
+                                text: "Descending"
+                                icon.source: "qrc:/Main/assets/icons/arrow-down.svg"
+                                icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
                                 variantOutline: root.sortAscending
                                 Layout.fillWidth: true
                                 onClicked: window.sortAscending = false
@@ -437,6 +464,41 @@ Control {
             cellWidth: Math.max(1, Math.floor(parent.width / columns))
             cellHeight: Math.round(cellWidth * 400 / 440)
             clip: true
+
+            // Nothing to show: say why, and how to add photos.
+            ColumnLayout {
+                parent: grid
+                anchors.centerIn: parent
+                width: Math.min(360, grid.width - 40)
+                visible: grid.count === 0 && !PreviewManager.isProcessing
+                spacing: Theme.spacingMd
+                Text {
+                    Layout.fillWidth: true
+                    text: AppState.currentFolder === "" ? "No folder open" : "No photos in this folder"
+                    font: Theme.fontLarge
+                    color: Theme.foreground
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: Qt.platform.os === "android" ? "Import photos from your phone, or open an album from Home."
+                                                       : "Open a folder from Home."
+                    font: Theme.fontRegular
+                    color: Theme.mutedFg
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+                PhotonButton {
+                    visible: Qt.platform.os === "android"
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "Import Photos"
+                    icon.source: "qrc:/Main/assets/icons/image-plus.svg"
+                    icon.color: Theme.primaryFg
+                    enabled: window.importTotal === 0
+                    onClicked: window.importPhotos()
+                }
+            }
 
             // Ctrl + wheel: up for bigger photos (fewer per row), down for more.
             WheelHandler {
@@ -577,10 +639,10 @@ Control {
                                     spacing: 1
                                     Repeater {
                                         model: 5
-                                        Text {
-                                            text: "★"
-                                            font.pixelSize: 10
-                                            color: index < itemRating ? Theme.ratingStar : "#333333"
+                                        PhotonIcon {
+                                            name: "star-filled"
+                                            size: 10
+                                            color: index < itemRating ? Theme.ratingStar : Theme.border
                                         }
                                     }
                                 }

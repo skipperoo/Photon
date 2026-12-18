@@ -2,10 +2,12 @@
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
+#include "../engine/FileNames.h"
 #include "../engine/PhotoId.h"
 
 #include <vulkan/vulkan.h>
 
+#include <QDate>
 #include <QDebug>
 #include <QDir>
 #include <QDirIterator>
@@ -17,6 +19,8 @@
 #include <QLocale>
 #include <QMutexLocker>
 #include <QSaveFile>
+#include <QStandardPaths>
+#include <QtConcurrent>
 #include <QUrl>
 
 #include "LogManager.h"
@@ -183,6 +187,53 @@ QString AppStateManager::createFolder(const QString& parent, const QString& name
   const QString path = dir.absoluteFilePath(folder);
   LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - created folder %1").arg(path));
   return path;
+}
+
+QString AppStateManager::libraryFolder() const {
+  const QString folder =
+      QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/Library");
+  QDir().mkpath(folder);
+  return folder;
+}
+
+void AppStateManager::importPhotos(const QList<QUrl>& urls) {
+  if (urls.isEmpty()) return;
+  const QString album =
+      libraryFolder() + QLatin1Char('/') + QDate::currentDate().toString(Qt::ISODate);
+  if (!QDir().mkpath(album)) {
+    reportError(QStringLiteral("The album %1 could not be created.").arg(album));
+    return;
+  }
+  (void)QtConcurrent::run([this, urls, album]() {
+    int imported = 0;
+    QStringList failed;
+    for (int i = 0; i < urls.size(); ++i) {
+      const QUrl& url = urls.at(i);
+      // Qt opens content:// addresses as files (Android's content resolver);
+      // fileName() is the document's display name.
+      const QString source = url.isLocalFile() ? url.toLocalFile() : url.toString();
+      const QFileInfo info(source);
+      // Split the display name itself: for content:// addresses, suffix()
+      // reads the address, which has no extension.
+      const QString name = info.fileName();
+      const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
+      const QString target = photon::files::freePath(
+          album, dot > 0 ? name.left(dot) : name, dot > 0 ? name.mid(dot + 1) : QString());
+      if (QFile::copy(source, target)) {
+        ++imported;
+      } else {
+        failed << info.fileName();
+        LogManager::instance()->log(
+            QStringLiteral("[ AppStateManager.cpp ] - import failed: %1 -> %2").arg(source, target));
+      }
+      emit importProgress(i + 1, int(urls.size()));
+    }
+    LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - imported %1 of %2 photos into %3")
+                                    .arg(imported).arg(urls.size()).arg(album));
+    if (!failed.isEmpty())
+      reportError(QStringLiteral("Could not import: %1").arg(failed.join(QStringLiteral(", "))));
+    emit importFinished(album, imported, int(failed.size()));
+  });
 }
 
 void AppStateManager::clearCache() {

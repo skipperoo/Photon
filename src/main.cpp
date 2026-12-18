@@ -19,6 +19,7 @@
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QStyleHints>
 #include <QSysInfo>
 #include <QVulkanFunctions>
 #include <QVulkanInstance>
@@ -38,6 +39,7 @@
 #include "managers/ExportManager.h"
 #include "managers/FileScanner.h"
 #include "managers/LogManager.h"
+#include "managers/SystemMemory.h"
 #include "managers/KeyTracker.h"
 #include "managers/PresetManager.h"
 #include "managers/RemoteSession.h"
@@ -85,24 +87,9 @@ QString cpuFeatures() {
 }
 
 QString totalMemory() {
-#ifdef _WIN32
-  MEMORYSTATUSEX status{};
-  status.dwLength = sizeof(status);
-  if (GlobalMemoryStatusEx(&status)) {
-    return QString("%1 GB").arg(double(status.ullTotalPhys) /
-                                   (1024.0 * 1024.0 * 1024.0),
-                               0, 'f', 1);
-  }
-#elif defined(_SC_PHYS_PAGES)
-  const long pages = sysconf(_SC_PHYS_PAGES);
-  const long pageSize = sysconf(_SC_PAGESIZE);
-  if (pages > 0 && pageSize > 0) {
-    return QString("%1 GB").arg(double(pages) * double(pageSize) /
-                                   (1024.0 * 1024.0 * 1024.0),
-                               0, 'f', 1);
-  }
-#endif
-  return QStringLiteral("unknown");
+  const std::uint64_t bytes = photon::totalMemoryBytes();
+  return bytes == 0 ? QStringLiteral("unknown")
+                    : QString("%1 GB").arg(double(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 1);
 }
 
 void logEnvironment(photon::LogManager* logManager,
@@ -365,6 +352,14 @@ int main(int argc, char* argv[]) {
 
   auto* appState = AppStateManager::instance();
   appState->setParent(&app);
+  // The system's chrome (Android's status bar icons, Windows' title bar,
+  // native dialogs) follows the app's own light/dark theme.
+  const auto applyColorScheme = [appState]() {
+    QGuiApplication::styleHints()->setColorScheme(
+        appState->isDarkMode() ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+  };
+  applyColorScheme();
+  QObject::connect(appState, &AppStateManager::isDarkModeChanged, &app, applyColorScheme);
   // Project presets live in the open folder.
   presetManager->setProjectFolder(appState->currentFolder());
   QObject::connect(appState, &AppStateManager::currentFolderChanged, presetManager,

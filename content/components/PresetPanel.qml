@@ -175,13 +175,13 @@ Rectangle {
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
-        arrow: Text {
+        arrow: PhotonIcon {
             x: item.width - width - 10
             y: (item.height - height) / 2
             visible: item.subMenu !== null
-            text: "▸"
+            name: "chevron-right"
+            size: 12
             color: Theme.mutedFg
-            font: Theme.fontSmall
         }
     }
 
@@ -304,10 +304,10 @@ Rectangle {
             anchors.leftMargin: 6
             anchors.rightMargin: 4
             spacing: 6
-            Text {
-                text: fh.panel.isCollapsed(fh.scope, fh.folder) ? "▸" : "▾"
+            PhotonIcon {
+                name: fh.panel.isCollapsed(fh.scope, fh.folder) ? "chevron-right" : "chevron-down"
+                size: 12
                 color: Theme.mutedFg
-                font: Theme.fontSmall
             }
             Text {
                 text: fh.folder
@@ -324,7 +324,7 @@ Rectangle {
             }
             HeaderButton {
                 visible: folderHover.hovered
-                text: "⋯"
+                icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                 tip: "Folder options"
                 onClicked: fh.panel.openFolderMenu(fh.scope, fh.folder)
             }
@@ -413,7 +413,7 @@ Rectangle {
             }
             HeaderButton {
                 visible: rowHover.hovered
-                text: "⋯"
+                icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                 tip: "Preset options"
                 onClicked: row.panel.openPresetMenu(row.scope, row.folder, row.name)
             }
@@ -531,12 +531,12 @@ Rectangle {
                     })
                 }
                 HeaderButton {
-                    text: "⋯"
+                    icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                     tip: "Import / export"
                     onClicked: moreMenu.popup()
                 }
                 HeaderButton {
-                    text: "+"
+                    icon.source: "qrc:/Main/assets/icons/plus.svg"
                     tip: "Save current settings as a preset"
                     enabled: root.viewport !== null
                     onClicked: {

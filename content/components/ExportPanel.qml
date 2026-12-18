@@ -152,8 +152,19 @@ FolderDialog {
                     spacing: 8
                     
                     Text { text: "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
-                    
+
+                    // Android: the export is staged in the album, then moved to the gallery.
+                    Text {
+                        visible: Qt.platform.os === "android"
+                        text: "Saved to the gallery (Pictures/Photon)"
+                        color: Theme.foreground
+                        font: Theme.fontRegular
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+
                     RowLayout {
+                        visible: Qt.platform.os !== "android"
                         Layout.fillWidth: true
                         spacing: 10
                         PhotonInput {

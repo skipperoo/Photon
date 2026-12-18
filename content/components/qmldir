@@ -22,3 +22,4 @@ MaskOverlay 1.0 MaskOverlay.qml
 MaskHandles 1.0 MaskHandles.qml
 RetouchPanel 1.0 RetouchPanel.qml
 SpotOverlay 1.0 SpotOverlay.qml
+PhotonIcon 1.0 PhotonIcon.qml

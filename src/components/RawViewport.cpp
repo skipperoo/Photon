@@ -43,6 +43,11 @@ RawViewport::RawViewport(QQuickItem* parent) : QQuickItem(parent) {
 
   connect(&m_engine, &RawEngine::imageLoaded, this,
           &RawViewport::onImageLoaded);
+  connect(&m_engine, &RawEngine::errorOccurred, this, [this](const QString& error) {
+    LogManager::instance()->log(QString("[ RawViewport.cpp ] - %1 (%2)").arg(error, m_engine.source()),
+                                PHOTON_ERROR);
+    emit loadFailed(error);
+  });
   connect(&m_engine, &RawEngine::sourceChanged, this, [this]() {
     emit sourceChanged();
     update();

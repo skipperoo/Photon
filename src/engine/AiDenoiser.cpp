@@ -4,6 +4,7 @@
 #include "RawDecode.h"
 #include "ToneMath.h"
 
+#include <memory>
 #include <libraw/libraw.h>
 
 #include <QCoreApplication>
@@ -1579,7 +1580,9 @@ void setDevicePreference(const QString& preference, bool userChanged) {
 }
 
 bool modelForRaw(const QString& path, Model& model) {
-  LibRaw lr;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto lrOwner = std::make_unique<LibRaw>();
+  LibRaw& lr = *lrOwner;
   if (lr.open_file(photon::photo::filePath(path).toLocal8Bit().constData()) != LIBRAW_SUCCESS)
     return false;
   if (isBayerLayout(lr) && modelFilesPresent(Model::Bayer)) {

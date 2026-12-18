@@ -36,7 +36,7 @@
 #include "GpuSearcher.h"
 
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86_FP)
-#include <immintrin.h>
+#include "Simd.h"
 #endif
 
 namespace photon {

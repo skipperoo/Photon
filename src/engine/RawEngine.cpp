@@ -1,5 +1,6 @@
 #include "RawEngine.h"
 
+#include <memory>
 #include <QPointer>
 #include <cstring>
 
@@ -3629,7 +3630,9 @@ QImage RawEngine::extractThumbnail(const QString& id) {
     return ImageDecoder::extractThumbnail(path);
   }
 
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   int ret = processor.open_file(path.toLocal8Bit().data());
   if (ret != LIBRAW_SUCCESS) return QImage();
 

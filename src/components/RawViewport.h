@@ -859,6 +859,8 @@ class RawViewport : public QQuickItem {
 
  signals:
   void sourceChanged();
+  // The photo could not be opened (LibRaw's reason).
+  void loadFailed(const QString& error);
   void exposureChanged();
   void contrastChanged();
   void highlightsChanged();

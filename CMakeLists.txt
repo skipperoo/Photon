@@ -55,6 +55,11 @@ else()
     pkg_check_modules(OPENCV REQUIRED opencv4)
     pkg_check_modules(TIFF REQUIRED libtiff-4)
     pkg_check_modules(LCMS2 REQUIRED lcms2)
+    # Full paths (_LINK_LIBRARIES): the libraries may sit outside the linker's
+    # default paths (the Android build's cross-built prefix).
+    foreach(lib LIBRAW OPENCV TIFF LCMS2)
+        set(${lib}_LIBRARIES ${${lib}_LINK_LIBRARIES})
+    endforeach()
     set(PHOTON_LCMS2_LIBRARIES ${LCMS2_LIBRARIES})
 endif()
 
@@ -107,6 +112,7 @@ qt_add_executable(Photon
     src/main.cpp
     src/engine/RawEngine.cpp
     src/engine/RawEngine.h
+    src/engine/Simd.h
     src/engine/Denoiser.cpp
     src/engine/Denoiser.h
     src/engine/DenoiseChroma.h
@@ -185,6 +191,7 @@ qt_add_executable(Photon
     src/managers/EditVideoController.h
     src/managers/PreviewManager.cpp
     src/managers/PreviewManager.h
+    src/managers/SystemMemory.h
     src/managers/CrashReporter.cpp
     src/managers/CrashReporter.h
 )
@@ -330,6 +337,7 @@ qt_add_qml_module(Photon
         content/components/HdrDialog.qml
         content/components/PanoramaDialog.qml
         content/components/BulkEditDialog.qml
+        content/components/PhotonIcon.qml
         content/components/FolderPicker.qml
         content/components/EditVideoDialog.qml
         content/components/PhotoContextMenu.qml
@@ -389,6 +397,16 @@ qt_add_qml_module(Photon
         assets/icons/filter.svg
         assets/icons/copy-menu.svg
         assets/icons/sliders-horizontal-menu.svg
+        assets/icons/chevron-right.svg
+        assets/icons/chevron-down.svg
+        assets/icons/ellipsis.svg
+        assets/icons/arrow-up.svg
+        assets/icons/arrow-down.svg
+        assets/icons/star-filled.svg
+        assets/icons/plus.svg
+        assets/icons/image-plus.svg
+        assets/icons/circle-x.svg
+        assets/icons/triangle-alert.svg
         assets/icons/clipboard-paste-menu.svg
         assets/icons/rotate-cw-menu.svg
         assets/icons/flip-horizontal-menu.svg
@@ -404,12 +422,28 @@ qt_add_resources(Photon "lensfun_db"
     FILES ${LENSFUN_DB_FILES}
 )
 
+# Android installs over an older build only when this grows: 0.7.3 -> 703.
+math(EXPR PHOTON_ANDROID_VERSION_CODE "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
 set_target_properties(Photon PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
+    QT_ANDROID_PACKAGE_NAME net.rblabs.photon
+    QT_ANDROID_APP_NAME Photon
+    QT_ANDROID_VERSION_NAME ${PROJECT_VERSION}
+    # Android 10: exports go to the gallery through MediaStore without a
+    # storage permission.
+    QT_ANDROID_MIN_SDK_VERSION 29
+    QT_ANDROID_VERSION_CODE ${PHOTON_ANDROID_VERSION_CODE}
+    QT_ANDROID_APP_ICON "@mipmap/ic_launcher"
+    # Manifest (dark theme) and launcher icon.
+    QT_ANDROID_PACKAGE_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/android/package
 )
+
+if(ANDROID)
+    target_sources(Photon PRIVATE src/platform/AndroidGallery.cpp src/platform/AndroidGallery.h)
+endif()
 
 if(WIN32)
     set(PHOTON_RC_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/photon.ico")
@@ -471,6 +505,16 @@ if(PHOTON_ENABLE_VIDEO_EXPORT)
     target_compile_definitions(Photon PRIVATE PHOTON_HAS_VIDEO_EXPORT=1)
 endif()
 
+# x86 builds use AVX2/FMA directly; other CPUs (ARM) get the same intrinsics
+# through SIMDe (src/engine/Simd.h).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86|x86)$")
+    if(NOT MSVC)
+        target_compile_options(Photon PRIVATE -mavx2 -mfma)
+    endif()
+else()
+    include(cmake/Simde.cmake)
+endif()
+
 # Performance Optimizations
 if(MSVC)
     target_compile_options(Photon PRIVATE /O2 /arch:AVX2 /Zi)
@@ -480,7 +524,7 @@ if(MSVC)
         target_link_options(Photon PRIVATE /LTCG)
     endif()
 else()
-    target_compile_options(Photon PRIVATE -O3 -mavx2 -mfma -g1)
+    target_compile_options(Photon PRIVATE -O3 -g1)
     target_link_options(Photon PRIVATE -rdynamic)
     if(NOT PHOTON_ENABLE_ASAN)
         target_compile_options(Photon PRIVATE -flto=auto)
@@ -503,8 +547,6 @@ target_include_directories(Photon PRIVATE
     src/components
     src/managers
     ${CMAKE_CURRENT_BINARY_DIR}
-    $<$<NOT:$<BOOL:${WIN32}>>:/usr/include/qt6/QtGui/6.10.1>
-    $<$<NOT:$<BOOL:${WIN32}>>:/usr/include/qt6/QtGui/6.10.1/QtGui>
     $<$<NOT:$<BOOL:${WIN32}>>:${OPENCV_INCLUDE_DIRS}>
 )
 
@@ -540,6 +582,7 @@ install(SCRIPT ${deploy_script})
 qt_generate_deploy_qml_app_script(
     TARGET Photon
     OUTPUT_SCRIPT deploy_script
+    NO_UNSUPPORTED_PLATFORM_ERROR
 )
 install(SCRIPT ${deploy_script})
 # Install QML content
@@ -608,5 +651,8 @@ set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 
 include(CPack)
 
-enable_testing()
-add_subdirectory(tests)
+option(PHOTON_BUILD_TESTS "Build the unit tests" ON)
+if(PHOTON_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

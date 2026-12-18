@@ -22,8 +22,9 @@ Item {
             anchors.fill: parent
             spacing: 0
 
-            // Left Pane: Aesthetic Photo
+            // Left Pane: Aesthetic Photo (not on phones: the actions need the width)
             Rectangle {
+                visible: !window.compactLayout && window.height >= 520
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 color: "#1a1a2e"
@@ -55,57 +56,80 @@ Item {
                 Layout.fillHeight: true
                 color: Theme.background
 
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    spacing: Theme.spacingLg
-                    width: Math.min(400, parent.width * 0.8)
+                // Scrolls when the window is too short (a phone on its side).
+                Flickable {
+                    anchors.fill: parent
+                    contentHeight: Math.max(height, actions.implicitHeight + 2 * Theme.spacingLg)
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
 
-                    // Logo / App Name
-                    Text {
-                        text: "Photon"
-                        font: Theme.fontLarge
-                        color: Theme.foreground
-                        Layout.alignment: Qt.AlignHCenter
-                    }
+                    ColumnLayout {
+                        id: actions
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: (parent.height - implicitHeight) / 2
+                        spacing: Theme.spacingLg
+                        width: Math.min(400, parent.width * 0.8)
 
-                    Text {
-                        text: "Professional RAW Image Editor"
-                        font: Theme.fontRegular
-                        color: Theme.mutedFg
-                        Layout.alignment: Qt.AlignHCenter
-                    }
-
-                    Item { height: Theme.spacingXl }
-
-                    // Continue Session Button (conditional)
-                    PhotonButton {
-                        id: continueButton
-                        Layout.fillWidth: true
-                        text: "Continue Session"
-                        visible: root.hasLastSession
-                        onClicked: {
-                          root.continueSessionRequested()
+                        // Logo / App Name
+                        Text {
+                            text: "Photon"
+                            font: Theme.fontLarge
+                            color: Theme.foreground
+                            Layout.alignment: Qt.AlignHCenter
                         }
-                    }
 
-                    // Open Folder Button
-                    PhotonButton {
-                        id: openFolderButton
-                        Layout.fillWidth: true
-                        text: "Open Folder"
-                        variantOutline: true
-                        onClicked: RemoteSession.active ? folderPicker.open() : folderDialog.open()
-                    }
+                        Text {
+                            text: "Professional RAW Image Editor"
+                            font: Theme.fontRegular
+                            color: Theme.mutedFg
+                            Layout.alignment: Qt.AlignHCenter
+                        }
 
-                    Item { height: Theme.spacingXl }
+                        Item { height: Theme.spacingXl }
 
-                    // Settings Button
-                    PhotonButton {
-                        id: settingsButton
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "⚙ Settings"
-                        variantOutline: true
-                        onClicked: root.settingsRequested()
+                        // Continue Session Button (conditional)
+                        PhotonButton {
+                            id: continueButton
+                            Layout.fillWidth: true
+                            text: "Continue Session"
+                            visible: root.hasLastSession
+                            onClicked: {
+                              root.continueSessionRequested()
+                            }
+                        }
+
+                        // Open Folder Button
+                        PhotonButton {
+                            id: openFolderButton
+                            Layout.fillWidth: true
+                            text: "Open Folder"
+                            variantOutline: true
+                            // Android's folder dialog returns content:// addresses, not paths.
+                            onClicked: RemoteSession.active || Qt.platform.os === "android" ? folderPicker.open() : folderDialog.open()
+                        }
+
+                        PhotonButton {
+                            id: importButton
+                            Layout.fillWidth: true
+                            visible: Qt.platform.os === "android"
+                            enabled: window.importTotal === 0
+                            text: window.importTotal > 0 ? "Importing " + window.importDone + " / " + window.importTotal + "\u2026"
+                                                         : "Import Photos"
+                            onClicked: window.importPhotos()
+                        }
+
+                        Item { height: Theme.spacingXl }
+
+                        // Settings Button
+                        PhotonButton {
+                            id: settingsButton
+                            Layout.alignment: Qt.AlignHCenter
+                            text: "Settings"
+                            icon.source: "qrc:/Main/assets/icons/settings.svg"
+                            icon.color: Theme.foreground
+                            variantOutline: true
+                            onClicked: root.settingsRequested()
+                        }
                     }
                 }
             }
@@ -126,11 +150,13 @@ FolderDialog {
     }
   }
 
-  // A remote session: our picker, which can also create a folder.
+  // A remote session (and Android): our picker, which can also create a folder.
+  // On Android it starts in the imported albums.
   FolderPicker {
     id: folderPicker
     title: folderDialog.title
-    currentFolder: AppState.currentFolder
+    currentFolder: AppState.currentFolder !== "" ? AppState.currentFolder
+                   : Qt.platform.os === "android" ? AppState.libraryFolder() : ""
     onAccepted: {
       AppState.setCurrentFolder(selectedFolder)
       AppState.setCurrentView(AppState.ViewState.Library)

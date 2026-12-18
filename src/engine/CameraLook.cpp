@@ -36,7 +36,9 @@ float luma709(float r, float g, float b) {
 // thumbnails (the same flip mapping as RawEngine::extractThumbnail), so it
 // pairs pixel for pixel with the processed raw.
 QImage extractCameraJpeg(const QString& path) {
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   if (processor.open_file(photon::photo::filePath(path).toLocal8Bit().data()) != LIBRAW_SUCCESS)
     return QImage();
   if (processor.unpack_thumb() != LIBRAW_SUCCESS) return QImage();
@@ -154,7 +156,9 @@ CameraLook fitCameraLook(const QString& sourcePath) {
   // Decode the sensor proxy the way the render does: the same LibRaw
   // parameters as the engine (camera white balance, auto-bright threshold),
   // at half resolution for speed. Both sides end up in scene-linear sRGB.
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   photon::raw::configureDevelopDecode(processor);
   processor.imgdata.params.half_size = 1;
   if (processor.open_file(photon::photo::filePath(sourcePath).toLocal8Bit().data()) !=

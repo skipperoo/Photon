@@ -55,9 +55,9 @@ Control {
                 anchors.rightMargin: 12
                 spacing: 8
 
-                Text {
-                    text: root.expanded ? "▼" : "▶"
-                    font.pixelSize: 10
+                PhotonIcon {
+                    name: root.expanded ? "chevron-down" : "chevron-right"
+                    size: 14
                     color: Theme.mutedFg
                 }
 

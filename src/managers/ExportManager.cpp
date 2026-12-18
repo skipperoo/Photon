@@ -5,6 +5,7 @@
 #include "../engine/AiDenoiser.h"
 #include "AppStateManager.h"
 
+#include <memory>
 #include <libraw/libraw.h>
 
 #include <QDebug>
@@ -29,6 +30,9 @@
 #include "../engine/RawEngine.h"
 #include "CrashReporter.h"
 #include "LogManager.h"
+#ifdef Q_OS_ANDROID
+#include "../platform/AndroidGallery.h"
+#endif
 
 namespace photon {
 
@@ -182,7 +186,9 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
     return true;
   }
 
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   photon::raw::configureDevelopDecode(processor);
   if (processor.open_file(file.toLocal8Bit().data()) != LIBRAW_SUCCESS)
     return false;
@@ -306,6 +312,15 @@ void ExportManager::processExport(const QStringList& paths,
         fail(QStringLiteral("%1 could not be saved to %2: %3")
                  .arg(name, outPath, error));
       }
+#ifdef Q_OS_ANDROID
+      // Android: the gallery is the destination, the app's copy only staging.
+      else {
+        QString error;
+        if (!photon::android::addToGallery(outPath, &error))
+          fail(QStringLiteral("%1 could not be added to the gallery: %2").arg(name, error));
+        QFile::remove(outPath);
+      }
+#endif
     }
 
     m_doneCount++;

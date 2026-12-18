@@ -114,6 +114,13 @@ class AppStateManager : public QObject {
   // folder picker: its path, or "" (and an error toast) when the name is not a
   // plain folder name or it cannot be created.
   Q_INVOKABLE QString createFolder(const QString& parent, const QString& name);
+  // Where imported photos go: <app data>/Library, one album folder per day.
+  // On Android this is the only place Photon reads photos from.
+  Q_INVOKABLE QString libraryFolder() const;
+  // Copies `urls` (content:// from Android's file picker, or file:// URLs)
+  // into today's album on a worker thread, never replacing a file ("name (2)").
+  // Emits importProgress per photo, then importFinished.
+  Q_INVOKABLE void importPhotos(const QList<QUrl>& urls);
   // Deletes the workspace's generated data (.PhotonData/cache: thumbnails,
   // library previews, camera looks; .PhotonData/denoise: AI products), never
   // edits or ratings. Everything is rebuilt on demand. Emits cacheCleared.
@@ -161,6 +168,8 @@ class AppStateManager : public QObject {
 
  signals:
   void cacheCleared(const QVariantMap& result);  // {success, message}
+  void importProgress(int done, int total);
+  void importFinished(const QString& folder, int imported, int failed);
   void errorReported(const QString& message);
   void currentViewChanged();
   void currentFolderChanged();

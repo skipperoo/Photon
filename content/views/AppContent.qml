@@ -12,16 +12,24 @@ Rectangle {
     color: Theme.background
 
     property bool showTopbar: true
+    // Photos being imported (Android): done of total, 0 when idle.
+    property int importDone: 0
+    property int importTotal: 0
+    function importPhotos() { importDialog.open() }
     property bool altKeyPressed: KeyTracker.altPressed
 
     // Layout by width, in logical pixels (the same for a desktop window and a
     // streamed device), on the common breakpoints (Tailwind sm 640 / lg 1024 /
     // xl 1280, close to Material 3's window size classes): compact below 640
     // (phones), medium below 1024 (tablets in portrait, small windows), wide
-    // from 1024.
+    // from 1024. A short landscape window (a phone on its side) keeps the side
+    // panels: a bottom sheet would leave no height for the photo.
     readonly property string sizeClass: width >= 1024 ? "wide" : width >= 640 ? "medium" : "compact"
-    readonly property bool narrowLayout: sizeClass !== "wide"
+    readonly property bool narrowLayout: sizeClass !== "wide" && !(sizeClass === "medium" && height < 520)
     readonly property bool compactLayout: sizeClass === "compact"
+    // Develop's viewport toolbar without the zoom slider and file name: a phone,
+    // or side panels beside a viewport under ~770 px.
+    readonly property bool tightToolbar: compactLayout || (!narrowLayout && width < 1100)
     // Develop: the panels hidden for a full view of the photo (Tab, or the
     // toolbar button).
     property bool focusMode: false
@@ -600,6 +608,44 @@ Rectangle {
             }
         }
 
+        // Android: photos are copied into Photon's own storage first (one album
+        // per day), then opened like any folder.
+        FileDialog {
+            id: importDialog
+            title: "Import photos"
+            fileMode: FileDialog.OpenFiles
+            onAccepted: {
+                window.importDone = 0
+                window.importTotal = selectedFiles.length
+                AppState.importPhotos(selectedFiles)
+            }
+        }
+        Connections {
+            target: AppState
+            function onImportProgress(done, total) { window.importDone = done }
+            function onImportFinished(folder, imported, failed) {
+                window.importTotal = 0
+                if (failed > 0) toaster.show(failed + " photo(s) could not be imported", "error")
+                if (imported === 0) return
+                AppState.setCurrentFolder(folder)
+                AppState.setCurrentView(AppState.ViewState.Library)
+            }
+        }
+
+        // Android back: leave the current tool, then go up one view
+        // (Develop → Library → Welcome); on Welcome it falls through and Android
+        // closes the app.
+        Shortcut {
+            sequence: "Back"; context: Qt.WindowShortcut
+            enabled: AppState.currentView !== AppState.ViewState.Welcome
+            onActivated: {
+                const develop = AppState.currentView === AppState.ViewState.Develop
+                if (develop && rawViewport && rawViewport.pickingWhiteBalance) rawViewport.pickingWhiteBalance = false
+                else if (develop && developLayout.activeSidebar === 2) cropPanel.cancel()
+                else if (develop && developLayout.masksActive) developLayout.activeSidebar = 1
+                else AppState.setCurrentView(develop ? AppState.ViewState.Library : AppState.ViewState.Welcome)
+            }
+        }
         // Crop panel: ESC to discard, Enter to apply
         Shortcut {
             sequence: "Escape"; context: Qt.WindowShortcut; enabled: developLayout.activeSidebar === 2
@@ -881,6 +927,7 @@ Rectangle {
 
                         RawViewport {
                             id: rawViewport
+                            onLoadFailed: (error) => toaster.show("This photo cannot be opened. " + error, "error", 5000)
                             // Blur passes sample viewport captures: 1 / blurUnitSize (UV) is
                             // one image pixel at any zoom, so the preview's local-contrast
                             // radii match the export (ImageDeveloper, image pixels).
@@ -1909,7 +1956,7 @@ Rectangle {
                                 spacing: window.compactLayout ? 8 : 12
 
                                 T.Button {
-                                    visible: !window.compactLayout  // phones: no room for the zoom slider
+                                    visible: !window.tightToolbar  // phones: no room for the zoom slider
                                     icon.source: "qrc:/Main/assets/icons/search.svg"
                                     icon.width: 16
                                     icon.height: 16
@@ -1924,7 +1971,7 @@ Rectangle {
 
                                 PhotonSlider {
                                     id: zoomSlider
-                                    visible: !window.compactLayout
+                                    visible: !window.tightToolbar
                                     Layout.preferredWidth: 200
                                     enabled: developLayout.activeSidebar !== 2
                                     opacity: enabled ? 1.0 : 0.5
@@ -2119,7 +2166,7 @@ Rectangle {
                                 }
 
                                 Text {
-                                    visible: !window.compactLayout
+                                    visible: !window.tightToolbar
                                     text: AppState.currentImage !== "" ? AppState.photoName(AppState.currentImage) : "No file loaded"
                                     color: Theme.mutedFg
                                     font: Theme.fontSmall
@@ -2515,14 +2562,13 @@ Rectangle {
                                 color: Theme.foreground
                             
                                 Row {
-                                    spacing: 4
+                                    spacing: 1
                                     Repeater {
                                         model: itemRating
-                                        Text {
-                                            text: "★"
+                                        PhotonIcon {
+                                            name: "star-filled"
+                                            size: 8
                                             color: Theme.accent
-                                            font: Theme.fontSmall
-                                            width: 4
                                         }
                                     }
                                 }

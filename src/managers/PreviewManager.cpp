@@ -1,10 +1,12 @@
 #include "../engine/RawDecode.h"
 #include "../engine/PhotoId.h"
 #include "PreviewManager.h"
+#include "SystemMemory.h"
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
 
+#include <memory>
 #include <libraw/libraw.h>
 
 #include <QDateTime>
@@ -216,7 +218,9 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
   // Camera look, like the export.
   photon::cameralook::applyToSettings(rawPath, lastState);
 
-  // 2. Load pixels: LibRaw for RAW, ImageDecoder for JPEG/TIFF
+  // 2. Load pixels: LibRaw for RAW, ImageDecoder for JPEG/TIFF. Waits for a
+  //    slot while other full decodes run (RAM).
+  const photon::HeavyDecodeSlot slot;
   QImage result;
   lastState["denoiseSecondPass"] =
       ::AppStateManager::instance()->previewDenoiseFull();
@@ -245,7 +249,9 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
     LogManager::instance()->log(
         QString("[ PreviewManager ] - Opening RAW file: %1").arg(rawPath),
         PHOTON_DEBUG);
-    LibRaw processor;
+    // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+    const auto processorOwner = std::make_unique<LibRaw>();
+    LibRaw& processor = *processorOwner;
     photon::raw::configureDevelopDecode(processor);
     processor.imgdata.params.half_size = 1;  // 1080p is enough, half_size is fast
 

@@ -15,7 +15,7 @@ Rectangle {
     // Photos being imported (Android): done of total, 0 when idle.
     property int importDone: 0
     property int importTotal: 0
-    function importPhotos() { importDialog.open() }
+    function importPhotos() { Qt.platform.os === "ios" ? importSourcePopup.open() : importDialog.open() }
     property bool altKeyPressed: KeyTracker.altPressed
 
     // Layout by width, in logical pixels (the same for a desktop window and a
@@ -631,9 +631,62 @@ Rectangle {
                 AppState.importPhotos(selectedFiles)
             }
         }
+        // iOS: photos come from the Photos library or from Files.
+        T.Popup {
+            id: importSourcePopup
+            popupType: T.Popup.Item
+            modal: true
+            parent: T.Overlay.overlay
+            width: Math.min(parent.width - 2 * Theme.spacingLg, 420)
+            x: (parent.width - width) / 2
+            y: parent.height - height - Theme.spacingLg
+            padding: Theme.spacingLg
+            background: Rectangle {
+                color: Theme.secondary
+                border.color: Theme.border
+                radius: Theme.radius
+            }
+
+            ColumnLayout {
+                width: parent.width
+                spacing: Theme.spacingMd
+
+                Text { text: "Import photos from"; color: Theme.mutedFg; font: Theme.fontSmall }
+                PhotonButton {
+                    Layout.fillWidth: true
+                    text: "Photo library"
+                    icon.source: "qrc:/Main/assets/icons/image-plus.svg"
+                    icon.color: Theme.primaryFg
+                    onClicked: {
+                        importSourcePopup.close()
+                        AppState.importFromPhotoLibrary()
+                    }
+                }
+                PhotonButton {
+                    Layout.fillWidth: true
+                    text: "Files"
+                    variantOutline: true
+                    icon.source: "qrc:/Main/assets/icons/folder.svg"
+                    icon.color: Theme.foreground
+                    onClicked: {
+                        importSourcePopup.close()
+                        importDialog.open()
+                    }
+                }
+                PhotonButton {
+                    Layout.fillWidth: true
+                    text: "Cancel"
+                    variantOutline: true
+                    onClicked: importSourcePopup.close()
+                }
+            }
+        }
         Connections {
             target: AppState
-            function onImportProgress(done, total) { window.importDone = done }
+            function onImportProgress(done, total) {
+                window.importDone = done
+                window.importTotal = total
+            }
             function onImportFinished(folder, imported, failed) {
                 window.importTotal = 0
                 if (failed > 0) toaster.show(failed + " photo(s) could not be imported", "error")

@@ -1,5 +1,6 @@
 #include "AiDenoiser.h"
 #include "ColorSpace.h"
+#include "DeviceMemory.h"
 #include "PhotoId.h"
 #include "RawDecode.h"
 #include "ToneMath.h"
@@ -723,6 +724,8 @@ class Engine {
                          : QStringLiteral("CPU");
   }
 
+  static int tileSide() { return kTile; }
+
   // Exclusive access for a whole photo (one job at a time).
   std::mutex& jobMutex() { return m_jobMutex; }
 
@@ -810,7 +813,10 @@ class Engine {
   }
 
  private:
-  static constexpr int kTile = 512;
+  // Model tile side (Bayer: cells). The CPU net's activations grow with its
+  // area: ~1.1 GB at 512 (a 24 MP photo peaked at 2.35 GB with the app), more
+  // than iOS leaves a 4 GB iPhone; 256 needs a quarter for ~1.4x the work.
+  static inline const int kTile = photon::lowMemoryDevice() ? 256 : 512;
 
   // One model: its files, CPU net and (when checked and faster) GPU net.
   struct ModelNet {
@@ -1258,6 +1264,7 @@ Status computeLinear(LibRaw& lr, Product& out, std::atomic<bool>* abort,
   std::vector<float> lin;
   {
     TileParams tp;
+    tp.tile = Engine::tileSide();
     tp.gainNominal = kLinearGainNominal;
     tp.gainMaxDeviation = kLinearGainMaxDeviation;
     QString err;
@@ -1426,23 +1433,11 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
     });
   }
 
-  // Plain LibRaw development of the same file: gives LibRaw's own linear
-  // colour (for the fit), its output curve and orientation.
-  if (lr->dcraw_process() != LIBRAW_SUCCESS) {
-    if (message) *message = QStringLiteral("LibRaw processing failed");
-    return Status::Failed;
-  }
-  if (int(lr->imgdata.sizes.iwidth) != W ||
-      int(lr->imgdata.sizes.iheight) != H || !lr->imgdata.image) {
-    if (message) *message = QStringLiteral("unexpected LibRaw output size");
-    return Status::Unsupported;
-  }
-  if (abort && abort->load()) return Status::Aborted;
-
   // Inference.
   std::vector<float> cam;
   {
     TileParams tp;
+    tp.tile = Engine::tileSide();
     QString err;
     const Status st = denoiseMosaic(
         mosaic.data(), Wa, Ha,
@@ -1465,6 +1460,20 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
           .arg(Ha)
           .arg(timer.elapsed())
           .arg(engine.device(Model::Bayer)));
+
+  // Plain LibRaw development of the same file: gives LibRaw's own linear
+  // colour (for the fit), its output curve and orientation. After the
+  // inference, so its 8 bytes per pixel are not held alongside the model.
+  if (lr->dcraw_process() != LIBRAW_SUCCESS) {
+    if (message) *message = QStringLiteral("LibRaw processing failed");
+    return Status::Failed;
+  }
+  if (int(lr->imgdata.sizes.iwidth) != W ||
+      int(lr->imgdata.sizes.iheight) != H || !lr->imgdata.image) {
+    if (message) *message = QStringLiteral("unexpected LibRaw output size");
+    return Status::Unsupported;
+  }
+  if (abort && abort->load()) return Status::Aborted;
 
   // Dilated clip mask (3x3 cells) for highlight protection.
   const int ncx = Wa / 2, ncy = Ha / 2;
@@ -1663,6 +1672,7 @@ bool computeColor(Product& p, std::atomic<bool>* abort) {
   const float gain = photon::tone::exposureGain(
       photon::raw::baseExposure(p.rgb.data(), p.width, p.height, 3));
   const QImage out = photon::denoiseChromaOnly(img, 1.0f, abort, gain);
+  img = QImage();
   if (out.isNull() || out.width() != p.width || out.height() != p.height)
     return false;
   p.rgbColor.resize(p.rgb.size());

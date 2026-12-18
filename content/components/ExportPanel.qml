@@ -153,10 +153,10 @@ FolderDialog {
                     
                     Text { text: "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
 
-                    // Android: the export is staged in the album, then moved to the gallery.
+                    // Android / iOS: the export is staged in the album, then moved to the gallery (Photos).
                     Text {
-                        visible: Qt.platform.os === "android"
-                        text: "Saved to the gallery (Pictures/Photon)"
+                        visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
+                        text: Qt.platform.os === "ios" ? "Saved to Photos" : "Saved to the gallery (Pictures/Photon)"
                         color: Theme.foreground
                         font: Theme.fontRegular
                         Layout.fillWidth: true
@@ -164,7 +164,7 @@ FolderDialog {
                     }
 
                     RowLayout {
-                        visible: Qt.platform.os !== "android"
+                        visible: Qt.platform.os !== "android" && Qt.platform.os !== "ios"
                         Layout.fillWidth: true
                         spacing: 10
                         PhotonInput {

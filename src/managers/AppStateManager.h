@@ -137,6 +137,8 @@ class AppStateManager : public QObject {
   // into today's album on a worker thread, never replacing a file ("name (2)").
   // Emits importProgress per photo, then importFinished.
   Q_INVOKABLE void importPhotos(const QList<QUrl>& urls);
+  // iOS: the system photo picker, then importPhotos (no-op elsewhere).
+  Q_INVOKABLE void importFromPhotoLibrary();
   // Deletes the workspace's generated data (.PhotonData/cache: thumbnails,
   // library previews, camera looks; .PhotonData/denoise: AI products), never
   // edits or ratings. Everything is rebuilt on demand. Emits cacheCleared.

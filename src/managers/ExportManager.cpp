@@ -32,6 +32,8 @@
 #include "LogManager.h"
 #ifdef Q_OS_ANDROID
 #include "../platform/AndroidGallery.h"
+#elif defined(Q_OS_IOS)
+#include "../platform/IosPhotos.h"
 #endif
 
 namespace photon {
@@ -320,6 +322,14 @@ void ExportManager::processExport(const QStringList& paths,
           fail(QStringLiteral("%1 could not be added to the gallery: %2").arg(name, error));
         QFile::remove(outPath);
       }
+#elif defined(Q_OS_IOS)
+      // iOS: Photos is the destination, as the gallery on Android.
+      else {
+        QString error;
+        if (!photon::ios::addToPhotos(outPath, &error))
+          fail(QStringLiteral("%1 could not be added to Photos: %2").arg(name, error));
+        QFile::remove(outPath);
+      }
 #endif
     }
 
@@ -404,9 +414,13 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
           .arg(canvas.width())
           .arg(canvas.height())
           .arg(encoder.encoderName()));
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  // Android / iOS: the gallery (Photos) is the destination, as for the photos.
 #ifdef Q_OS_ANDROID
-  // Android: the gallery is the destination, as for the photos.
   const bool added = photon::android::addToGallery(outPath, &error);
+#else
+  const bool added = photon::ios::addToPhotos(outPath, &error);
+#endif
   QFile::remove(outPath);
   if (!added) {
     log(QString("video: could not be added to the gallery: %1").arg(error), PHOTON_ERROR);

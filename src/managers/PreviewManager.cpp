@@ -5,6 +5,7 @@
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
+#include "../engine/DeviceMemory.h"
 
 #include <memory>
 #include <libraw/libraw.h>
@@ -34,7 +35,10 @@ PreviewManager* PreviewManager::s_instance = nullptr;
 PreviewManager::PreviewManager(QObject* parent)
     : QObject(parent), m_threadPool(new QThreadPool(this)) {
   s_instance = this;
-  m_threadPool->setMaxThreadCount(std::max(1, QThread::idealThreadCount() / 2));
+  // Each job develops a whole RAW (hundreds of MB): one at a time where the
+  // memory is short, so they fit beside the open photo and AI denoise.
+  m_threadPool->setMaxThreadCount(
+      photon::lowMemoryDevice() ? 1 : std::max(1, QThread::idealThreadCount() / 2));
   m_threadPool->setStackSize(4 * 1024 * 1024);
 }
 

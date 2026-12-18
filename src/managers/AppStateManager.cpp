@@ -1,4 +1,7 @@
 #include "AppStateManager.h"
+#ifdef Q_OS_IOS
+#include "../platform/IosPhotos.h"
+#endif
 #include "../platform/Haptics.h"
 #include "EditStack.h"
 
@@ -197,16 +200,29 @@ QString AppStateManager::createFolder(const QString& parent, const QString& name
 }
 
 QString AppStateManager::libraryFolder() const {
-#ifdef Q_OS_IOS
-  // Documents: the albums and their exports show in the Files app.
-  const QString folder =
-      QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/Library");
-#else
+  // The app's private data (not in the Files app): exports go to the gallery.
   const QString folder =
       QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/Library");
+#ifdef Q_OS_IOS
+  // Earlier iOS builds kept the library in Documents, shown in Files: move it.
+  const QString old =
+      QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/Library");
+  if (QFileInfo::exists(old) && !QFileInfo::exists(folder)) {
+    QDir().mkpath(QFileInfo(folder).absolutePath());
+    const bool moved = QDir().rename(old, folder);
+    LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - library moved out of Documents: %1")
+                                    .arg(moved ? QStringLiteral("done") : QStringLiteral("failed")),
+                                moved ? PHOTON_INFO : PHOTON_ERROR);
+  }
 #endif
   QDir().mkpath(folder);
   return folder;
+}
+
+void AppStateManager::importFromPhotoLibrary() {
+#ifdef Q_OS_IOS
+  photon::ios::pickPhotos([this](const QList<QUrl>& files) { importPhotos(files); });
+#endif
 }
 
 QVariantList AppStateManager::libraryAlbums() const {
@@ -234,6 +250,7 @@ void AppStateManager::importPhotos(const QList<QUrl>& urls) {
     reportError(QStringLiteral("The album %1 could not be created.").arg(album));
     return;
   }
+  emit importProgress(0, int(urls.size()));
   (void)QtConcurrent::run([this, urls, album]() {
     int imported = 0;
     QStringList failed;

@@ -45,10 +45,8 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
-    <!-- The app's Documents (exports) appear in the Files app -->
-    <key>UIFileSharingEnabled</key>
-    <true/>
-    <key>LSSupportsOpeningDocumentsInPlace</key>
-    <true/>
+    <!-- Exports are added to Photos (add-only access) -->
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Photon saves your exported photos and videos to Photos.</string>
 </dict>
 </plist>

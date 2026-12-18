@@ -297,6 +297,11 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
   toDomain(src, exposureGain, r_ch, g_ch, b_ch);
   std::vector<float> y_ch, cb_ch, cr_ch;
   rgb_to_ycbcr(r_ch, g_ch, b_ch, y_ch, cb_ch, cr_ch);
+  // Full-size float planes are ~100 MB each at 24 MP: free each one when it
+  // is no longer read (the pass peaked at 11 of them; a phone ends the app).
+  std::vector<float>().swap(r_ch);
+  std::vector<float>().swap(g_ch);
+  std::vector<float>().swap(b_ch);
   if (abort && abort->load()) return QImage();
 
   // Colour noise is coarse, so the pass works on reduced planes: chroma BM3D
@@ -364,6 +369,8 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
   std::vector<std::vector<float>> cbcr_q = {
       downsample(cb_ch, width, height, kChromaScale, qw, qh),
       downsample(cr_ch, width, height, kChromaScale, qw, qh)};
+  std::vector<float>().swap(cb_ch);
+  std::vector<float>().swap(cr_ch);
   const float chromaNoise = 0.5f * (estimateNoiseSigma(cbcr_q[0], qw, qh) +
                                     estimateNoiseSigma(cbcr_q[1], qw, qh));
   const Bm3dParams chromaParams =
@@ -398,8 +405,8 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
                              kChromaRadius, guided);
   }
   if (abort && abort->load()) return QImage();
-  const std::vector<float> cb_out = upsample(cb_go, gw, gh, width, height);
-  const std::vector<float> cr_out = upsample(cr_go, gw, gh, width, height);
+  std::vector<float> cb_out = upsample(cb_go, gw, gh, width, height);
+  std::vector<float> cr_out = upsample(cr_go, gw, gh, width, height);
 
   LogManager::instance()->log(
       QString("[ Denoiser.cpp ] - colour pass %1x%2: BM3D (1/%3, chroma "
@@ -416,6 +423,9 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
 
   std::vector<float> r_out, g_out, b_out;
   ycbcr_to_rgb(y_ch, cb_out, cr_out, r_out, g_out, b_out);
+  std::vector<float>().swap(y_ch);
+  std::vector<float>().swap(cb_out);
+  std::vector<float>().swap(cr_out);
   return fromDomain(r_out, g_out, b_out, width, height, exposureGain);
 }
 

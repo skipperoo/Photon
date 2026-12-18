@@ -995,3 +995,4 @@ Deferred (candidates, not scheduled; priorities to be discussed):
 - [ ] **Contact-sheet PDF export**.
 - [ ] **SAM 3 / AI masks** — research only; heavy runtime + model licensing.
 - [ ] **Curve presets import/export** (`.lccurve`-style) — small follow-up to 40.4.
+- [ ] **GPU compute on iOS / iPadOS (Apple A and M chips)** — the iOS build has no Vulkan (`PHOTON_NO_VULKAN`): the preview already renders on the GPU through Qt's Metal backend, but the compute paths (`VulkanComputeContext`: guided-filter chroma denoise, patch search) and ncnn (AI denoise, AI masks) run on the CPU. Options to weigh: port the compute shaders to QRhi compute (Metal on Apple, Vulkan elsewhere: one path, also serves macOS), ncnn's Vulkan through MoltenVK, Core ML / the Neural Engine for the AI models (converted models; likely the fastest on Apple). Measure against the CPU on an A-series iPhone and an M-series iPad.

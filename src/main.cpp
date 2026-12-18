@@ -46,6 +46,7 @@ class QVulkanInstance;
 #include "managers/FileScanner.h"
 #include "managers/LogManager.h"
 #include "managers/SystemMemory.h"
+#include "engine/DeviceMemory.h"
 #include "managers/KeyTracker.h"
 #include "managers/PresetManager.h"
 #include "managers/RemoteSession.h"
@@ -110,6 +111,13 @@ void logEnvironment(photon::LogManager* logManager,
                QSysInfo::currentCpuArchitecture(), cpuFeatures(),
                totalMemory()),
       PHOTON_INFO);
+#ifdef Q_OS_IOS
+  // iOS ends the app at its own limit, far below the RAM.
+  logManager->log(QString("[ App ] - iOS memory available to the app: %1 MB, low-memory mode: %2")
+                      .arg(os_proc_available_memory() / (1024 * 1024))
+                      .arg(photon::lowMemoryDevice() ? "on" : "off"),
+                  PHOTON_INFO);
+#endif
   logManager->log(
       QString("[ App ] - GPUs: %1").arg(appState->availableGpus().join(", ")),
       PHOTON_INFO);

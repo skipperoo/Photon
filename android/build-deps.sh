@@ -12,10 +12,12 @@ LIBRAW=0.22.0
 LCMS2=2.16
 TIFF=4.7.0
 JPEG=3.1.0
+FFMPEG=7.1.1
+X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55  # stable branch, 2025-06-08
 
 case $ABI in
-  x86_64) TRIPLE=x86_64-linux-android ;;
-  arm64-v8a) TRIPLE=aarch64-linux-android ;;
+  x86_64) TRIPLE=x86_64-linux-android; ARCH=x86_64 ;;
+  arm64-v8a) TRIPLE=aarch64-linux-android; ARCH=aarch64 ;;
   *) echo "unknown ABI $ABI" >&2; exit 1 ;;
 esac
 
@@ -25,7 +27,7 @@ WORK=$(mktemp -d)
 mkdir -p "$PREFIX"
 cd "$WORK"
 
-fetch() { curl -fsSL "$1" | tar xz; }
+fetch() { curl -fsSL --retry 5 --retry-all-errors "$1" | tar xz; }
 
 cmake_build() {  # <source dir> <extra cmake args...>
   local src=$1; shift
@@ -69,6 +71,25 @@ fetch https://www.libraw.org/data/LibRaw-$LIBRAW.tar.gz
    --enable-static --disable-shared --disable-openmp --disable-examples --enable-jpeg --enable-zlib --disable-lcms --disable-jasper \
    && make -j"$(nproc)" install)
 
+# x264 and a minimal FFmpeg for the edit video: the H.264 encoder, the MP4
+# muxer and swscale (GPL with x264, as the desktop builds' FFmpeg). x86_64
+# (the emulator) without FFmpeg's assembly: its swscale code is not PIC.
+fetch https://code.videolan.org/videolan/x264/-/archive/$X264/x264-$X264.tar.gz
+(cd x264-$X264 && autotools_env && AS=$([ $ARCH = x86_64 ] && echo nasm || echo "$CC") \
+   ./configure --host=$TRIPLE --cross-prefix="$BIN/llvm-" --prefix="$PREFIX" \
+   --enable-static --enable-pic --disable-cli --disable-opencl && make -j"$(nproc)" install)
+fetch https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.gz
+(cd ffmpeg-$FFMPEG && autotools_env && PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" ./configure \
+   --prefix="$PREFIX" --target-os=android --arch=$ARCH --enable-cross-compile \
+   --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --strip="$STRIP" --nm="$BIN/llvm-nm" \
+   --pkg-config=pkg-config --enable-pic --enable-static --disable-shared \
+   --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
+   --disable-everything --enable-gpl --enable-libx264 --enable-encoder=libx264 \
+   --enable-muxer=mp4 --enable-protocol=file --enable-swscale \
+   --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib" \
+   $([ $ARCH = x86_64 ] && echo --disable-asm) \
+   && make -j"$(nproc)" install)
+
 # Every library here is static, so each .pc lists its whole link line in Libs
 # (CMake reads only Libs): the private dependencies move in, and LibRaw's
 # -lstdc++ goes (the NDK's is a stub; Qt and OpenCV use libc++_shared).
@@ -76,6 +97,11 @@ PC=$PREFIX/lib/pkgconfig
 sed -i 's/^Libs: .*/Libs: -L${libdir} -lraw -ljpeg -lz -lm/; /^Libs.private/d; /^Requires.private/d' "$PC/libraw.pc"
 sed -i 's/^Libs: .*/Libs: -L${libdir} -ltiff -ljpeg -lz -lm/; /^Libs.private/d; /^Requires.private/d' "$PC/libtiff-4.pc"
 sed -i 's/^Libs: .*/Libs: -L${libdir} -llcms2 -lm/; /^Libs.private/d' "$PC/lcms2.pc"
+# FFmpeg: its private libraries (x264, libm, ...) onto Libs.
+for f in libavcodec libavformat libavutil libswscale x264; do
+  priv=$(sed -n 's/^Libs.private: *//p' "$PC/$f.pc" | sed 's/-lpthread//g')  # in bionic libc
+  sed -i "s|^Libs: \(.*\)|Libs: \1 $priv|; /^Libs.private/d" "$PC/$f.pc"
+done
 
 # OpenCV: the SDK's static modules (its libopencv_java4.so does not export
 # the stitching classes) and the 3rdparty libraries they need on this ABI.

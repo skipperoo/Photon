@@ -5858,15 +5858,24 @@ void RawEngine::ensureAiMasks() {
       const ushort* src = activeRgbSource(w, h);
       if (!src && !m_isBitmap && m_isLoaded) {
         // Dropped since the load (the load keeps only its statistics, crop
-        // mode drops it): decode again, as the geometry bake does. Failing
-        // here would mark the part failed for good.
+        // mode drops it): decode again for the model only. Half size is
+        // plenty for its 1024 px input, and the decode is freed at once
+        // (a full one kept 1.3 GB on a phone). Failing here would mark the
+        // part failed for good.
+        m_processor->imgdata.params.half_size = 1;
         int ret = m_processor->dcraw_process();
-        if (ret == LIBRAW_SUCCESS) m_processedImage = m_processor->dcraw_make_mem_image(&ret);
-        if (m_processedImage) applyAiBlendLocked();
-        src = activeRgbSource(w, h);
+        libraw_processed_image_t* img =
+            ret == LIBRAW_SUCCESS ? m_processor->dcraw_make_mem_image(&ret) : nullptr;
+        m_processor->free_image();
+        updateProcessingParams();
+        if (!img) return QStringLiteral("the photo is not loaded");
+        in = photon::ai::segment::prepareInput(reinterpret_cast<const ushort*>(img->data),
+                                               img->width, img->height, 3);
+        LibRaw::dcraw_clear_mem(img);
+      } else {
+        if (!src) return QStringLiteral("the photo is not loaded");
+        in = photon::ai::segment::prepareInput(src, w, h, 3);
       }
-      if (!src) return QStringLiteral("the photo is not loaded");
-      in = photon::ai::segment::prepareInput(src, w, h, 3);
     }
     QString error;
     photon::ai::segment::resolveMasks(todo, key, dir, in, nullptr, &error);

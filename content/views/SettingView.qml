@@ -265,6 +265,40 @@ Control {
                 }
             }
 
+            // --- Phone editing (the phone layout's Adjust sheet) ---
+            Card {
+                Layout.fillWidth: true
+                visible: window.phoneLayout
+                ColumnLayout {
+                    spacing: 8
+                    width: parent.width
+                    Text { text: "Editing"; font: Theme.fontMedium; color: Theme.foreground }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Adjust with the ruler"; font: Theme.fontRegular; color: Theme.foreground; Layout.fillWidth: true }
+                        PhotonSwitch {
+                            checked: AppState.phoneRuler
+                            onClicked: AppState.phoneRuler = checked
+                        }
+                    }
+                    Text {
+                        text: "On: one value at a time on a ruler under the photo. Off: all the sliders of a group, in a sheet you can resize."
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        visible: AppState.lowMemoryDevice
+                        text: "This device has less than 4 GB of memory: Subject masks use a smaller AI model, with softer edges."
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
             // --- Pen (brush masks) ---
             Card {
                 Layout.fillWidth: true

@@ -120,6 +120,7 @@ qt_add_executable(Photon
     src/engine/AiDenoiser.h
     src/engine/AiSegmenter.cpp
     src/engine/AiSegmenter.h
+    src/engine/DeviceMemory.h
     src/engine/GpuSearcher.cpp
     src/engine/GpuSearcher.h
     src/engine/GpuChromaFilter.cpp
@@ -401,6 +402,7 @@ qt_add_qml_module(Photon
         assets/icons/folder.svg
         assets/icons/home.svg
         assets/icons/eye.svg
+        assets/icons/eye-off.svg
         assets/icons/history.svg
         assets/icons/compare.svg
         assets/icons/split.svg
@@ -454,6 +456,7 @@ set_target_properties(Photon PROPERTIES
     QT_ANDROID_PACKAGE_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/android/package
 )
 
+target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h)
 if(ANDROID)
     target_sources(Photon PRIVATE src/platform/AndroidGallery.cpp src/platform/AndroidGallery.h)
 endif()

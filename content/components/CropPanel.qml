@@ -207,6 +207,7 @@ Control {
                     spacing: 8
 
                     Text {
+                        visible: !window.phoneLayout  // the phone's top bar says Crop
                         text: "Crop & Geometry"
                         font: Theme.fontLarge
                         color: Theme.foreground
@@ -230,8 +231,43 @@ Control {
                         width: parent.width
                         spacing: 8
 
+                        // Phones: one row of chips.
+                        ListView {
+                            visible: window.phoneLayout
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible ? 40 : 0
+                            orientation: ListView.Horizontal
+                            spacing: 6
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: root.aspectPresets
+                            delegate: T.AbstractButton {
+                                id: aspectChip
+                                required property var modelData
+                                readonly property bool current: root.isPresetActive(modelData.value)
+                                height: 36
+                                width: aspectText.implicitWidth + 24
+                                onClicked: root.selectPreset(modelData.value)
+                                background: Rectangle {
+                                    radius: height / 2
+                                    color: aspectChip.current ? Theme.foreground : "transparent"
+                                    border.width: aspectChip.current ? 0 : 1
+                                    border.color: Theme.border
+                                }
+                                contentItem: Text {
+                                    id: aspectText
+                                    text: aspectChip.modelData.name
+                                    font: Theme.fontSmall
+                                    color: aspectChip.current ? Theme.background : Theme.foreground
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+
                         // Preset grid (3 columns)
                         Grid {
+                            visible: !window.phoneLayout
                             columns: 3
                             spacing: 4
                             Layout.fillWidth: true
@@ -272,6 +308,7 @@ Control {
                             Layout.fillWidth: true
 
                             EditableValueLabel {
+                                visible: !window.phoneLayout  // the ruler shows it
                                 value: root.viewport ? root.viewport.straightenAngle : 0
                                 from: -45
                                 to: 45
@@ -325,8 +362,27 @@ Control {
                             }
                         }
 
+                        // Phones: the ruler (0.1 degree steps, snaps at level).
+                        RulerScrubber {
+                            visible: window.phoneLayout
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible ? implicitHeight : 0
+                            readonly property real angle: root.viewport ? root.viewport.straightenAngle : 0
+                            label: "Straighten"
+                            valueText: (angle > 0 ? "+" : angle < 0 ? "\u2212" : "") + Math.abs(angle).toFixed(1) + "\u00b0"
+                            position: (angle + 45) / 90
+                            onMoved: (t) => { if (root.viewport) root.viewport.straightenAngle = Math.round((t * 90 - 45) * 10) / 10 }
+                            onReleased: if (root.viewport) root.viewport.commitEdit()
+                            onReset: {
+                                if (!root.viewport) return
+                                root.viewport.straightenAngle = 0
+                                root.viewport.commitEdit()
+                            }
+                        }
+
                         PhotonSlider {
                             id: straightenSlider
+                            visible: !window.phoneLayout
                             Layout.fillWidth: true
                             from: -45
                             to: 45

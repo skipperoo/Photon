@@ -404,6 +404,15 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
           .arg(canvas.width())
           .arg(canvas.height())
           .arg(encoder.encoderName()));
+#ifdef Q_OS_ANDROID
+  // Android: the gallery is the destination, as for the photos.
+  const bool added = photon::android::addToGallery(outPath, &error);
+  QFile::remove(outPath);
+  if (!added) {
+    log(QString("video: could not be added to the gallery: %1").arg(error), PHOTON_ERROR);
+    return false;
+  }
+#endif
   return true;
 }
 

@@ -6,7 +6,8 @@ set -euo pipefail
 ABI=${1:-x86_64}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp/home \
+# HOME (Gradle's cache) is kept in build-android/ across builds.
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/src/build-android/.home \
   -v "$ROOT:/src" photon-android bash -c '
 set -euo pipefail
 mkdir -p "$HOME"
@@ -24,7 +25,7 @@ $QT/android_${ABI//-/_}/bin/qt-cmake -S /src -B /src/build-android/$ABI -G Ninja
   -DANDROID_SDK_ROOT=$ANDROID_SDK_ROOT -DANDROID_NDK_ROOT=$ANDROID_NDK_ROOT \
   -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS_DEBUG=-O2 -g" "-DCMAKE_C_FLAGS_DEBUG=-O2 -g" \
   "-DCMAKE_FIND_ROOT_PATH=$DEPS;/opt/opencv-android" \
-  -DPHOTON_ENABLE_REMOTE=OFF -DPHOTON_ENABLE_VIDEO_EXPORT=OFF -DPHOTON_ENABLE_AI_DENOISE=ON \
+  -DPHOTON_ENABLE_REMOTE=OFF -DPHOTON_ENABLE_VIDEO_EXPORT=ON -DPHOTON_ENABLE_AI_DENOISE=ON \
   -DPHOTON_BUILD_TESTS=OFF $MODELS
 cmake --build /src/build-android/$ABI --target apk
 # A debuggable APK (Debug type, optimised code) so `adb shell run-as` can read

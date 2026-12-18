@@ -49,6 +49,8 @@ Rectangle {
     property bool histogramOverlay: true
     // Narrow: the panel sheet's share of the Develop area's height.
     property real sheetFraction: 1 / 3
+    // Phone sheets (lists): their own default, taller than the narrow layout's.
+    property real phoneSheetFraction: 0.45
 
     function toggleFocusMode() {
         window.focusMode = !window.focusMode
@@ -905,9 +907,13 @@ Rectangle {
                 }
                 // Phone: the sheet closes when its tool is tapped again.
                 property bool phoneSheetOpen: true
-                readonly property int phoneSheetHeight: activeSidebar === 1 && phoneAdjust.item
-                    ? phoneAdjust.item.preferredHeight
-                    : Math.round(window.height * (activeSidebar === 2 ? 0.36 : activeSidebar === 5 ? 0.55 : 0.42))
+                // The ruler and Crop have a fixed height; the other sheets follow the
+                // grabber (Export keeps room for its button).
+                readonly property bool phoneRulerSheet: activeSidebar === 1 && phoneAdjust.item && !phoneAdjust.item.showList
+                readonly property bool phoneSheetResizable: phoneSheetOpen && !phoneRulerSheet && activeSidebar !== 2
+                readonly property int phoneSheetHeight: phoneRulerSheet ? phoneAdjust.item.preferredHeight
+                    : activeSidebar === 2 ? Math.round(window.height * 0.36)
+                    : Math.round(window.height * Math.max(window.phoneSheetFraction, activeSidebar === 5 ? 0.55 : 0))
                 // Phone: the name of the open photo and its place in the album.
                 readonly property int currentPhotoIndex: {
                     for (let i = 0; i < rawFilesModel.count; ++i)
@@ -1013,14 +1019,21 @@ Rectangle {
                         }
                         PhoneIconButton {
                             visible: !phoneTopBar.cropping
-                            iconName: "eye"; label: "Hold to see the original"
-                            highlighted: pressed
+                            // Shows what is on screen: the edit (eye) or the original (crossed out).
+                            iconName: window.showOriginal ? "eye-off" : "eye"
+                            label: window.showOriginal ? "Showing the original" : "Hold to see the original"
+                            highlighted: window.showOriginal
                             onPressedChanged: window.showOriginal = pressed
                         }
                         PhoneIconButton {
                             visible: !phoneTopBar.cropping
                             iconName: "ellipsis-vertical"; label: "More"
-                            onClicked: developContextMenu.popup()
+                            onClicked: {
+                                // Under the dots, right-aligned with them.
+                                window.contextMenuSourcePath = AppState.currentImage
+                                const p = mapToItem(null, width, height)
+                                developContextMenu.openAt(Math.max(8, p.x - developContextMenu.width), p.y)
+                            }
                         }
                         PhoneIconButton {
                             visible: phoneTopBar.cropping
@@ -1704,17 +1717,34 @@ Rectangle {
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             scrollGestureEnabled: false
-                            preventStealing: true
+                            // Phones: the pinch must be able to take the first finger over.
+                            preventStealing: !window.phoneLayout
                             
                             property point lastPos
                             property point startPos
                             property bool isDragging: false
+                            // Phone, Adjust: holding the photo shows the original until released.
+                            property bool holdingOriginal: false
+                            pressAndHoldInterval: 700
+                            onPressAndHold: {
+                                if (window.phoneLayout && developLayout.activeSidebar === 1 && !isDragging && !rawViewport.pickingWhiteBalance) {
+                                    holdingOriginal = true
+                                    window.showOriginal = true
+                                }
+                            }
+                            // A pinch took the finger over: no swipe, no hold.
+                            onCanceled: {
+                                if (holdingOriginal) { holdingOriginal = false; window.showOriginal = false }
+                                isDragging = false
+                                rawViewport.isPanning = false
+                            }
 
                             // Touch: two fingers zoom and move the photo. Handlers see the
                             // touches before the MouseArea and only take two of them.
                             PinchHandler {
                                 target: null
                                 enabled: developLayout.activeSidebar !== 2
+                                grabPermissions: PointerHandler.CanTakeOverFromAnything
                                 property real startZoom: 1
                                 property point lastCentroid
                                 onActiveChanged: {
@@ -1764,6 +1794,10 @@ Rectangle {
                             }
                             
                             onReleased: (mouse) => {
+                                if (holdingOriginal) {
+                                    holdingOriginal = false
+                                    window.showOriginal = false
+                                }
                                 if (mouse.button !== Qt.LeftButton || rawViewport.pickingWhiteBalance)
                                     return;
                                 if (rawViewport.isPanning) {
@@ -2341,8 +2375,8 @@ Rectangle {
                         Layout.row: 1
                         Layout.column: 0
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 18
-                        visible: window.narrowLayout && !window.focusMode && !window.phoneLayout
+                        Layout.preferredHeight: window.phoneLayout ? 24 : 18
+                        visible: window.narrowLayout && !window.focusMode && (!window.phoneLayout || developLayout.phoneSheetResizable)
                         color: Theme.background
                         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
                         Rectangle {
@@ -2357,13 +2391,20 @@ Rectangle {
                             preventStealing: true
                             onPositionChanged: (mouse) => {
                                 if (!pressed) return
+                                if (window.phoneLayout) {
+                                    // Phone: the sheet's top follows the finger, above the tool row.
+                                    const bottom = toolStack.mapToItem(window, 0, toolStack.height).y
+                                    const top = mapToItem(window, 0, mouse.y).y + height / 2
+                                    window.phoneSheetFraction = Math.max(0.2, Math.min(0.75, (bottom - top) / window.height))
+                                    return
+                                }
                                 // The sheet's top follows the finger (the tabs sit between the
                                 // grabber and the sheet).
                                 const y = mapToItem(window, 0, mouse.y).y
                                 const sheetTop = y + height / 2 + 48
                                 window.sheetFraction = Math.max(0.2, Math.min(0.7, (window.height - sheetTop) / window.height))
                             }
-                            onDoubleClicked: window.sheetFraction = 1 / 3
+                            onDoubleClicked: if (window.phoneLayout) window.phoneSheetFraction = 0.45; else window.sheetFraction = 1 / 3
                         }
                     }
 

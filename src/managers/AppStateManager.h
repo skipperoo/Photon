@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../engine/DeviceMemory.h"
+
 #include <functional>
 
 #include <QDir>
@@ -63,6 +65,10 @@ class AppStateManager : public QObject {
   // Library photos per row (0 = as many 440 px cells as fit).
   Q_PROPERTY(int libraryColumns READ libraryColumns WRITE setLibraryColumns
                  NOTIFY libraryColumnsChanged)
+  // Phone Adjust: the ruler (true, default) or the full slider lists.
+  Q_PROPERTY(bool phoneRuler READ phoneRuler WRITE setPhoneRuler NOTIFY phoneRulerChanged)
+  // Less than 4 GB of memory: the AI masks use their small models.
+  Q_PROPERTY(bool lowMemoryDevice READ lowMemoryDevice CONSTANT)
   Q_PROPERTY(QString version READ version CONSTANT)
 
  public:
@@ -105,6 +111,11 @@ class AppStateManager : public QObject {
   QString logLevel() const;
   int scanIntervalSeconds() const { return m_scanIntervalSeconds; }
   int libraryColumns() const { return m_libraryColumns; }
+  bool phoneRuler() const { return m_phoneRuler; }
+  bool lowMemoryDevice() const { return photon::lowMemoryDevice(); }
+  // A light haptic tick (phones; nothing on the desktop).
+  Q_INVOKABLE void hapticTick() const;
+  void setPhoneRuler(bool ruler);
   QString version() const;
 
   // Settings operations
@@ -195,6 +206,7 @@ class AppStateManager : public QObject {
   void logLevelChanged();
   void scanIntervalSecondsChanged();
   void libraryColumnsChanged();
+  void phoneRulerChanged();
 
  private:
   void detectGpus();
@@ -219,6 +231,7 @@ class AppStateManager : public QObject {
   QString m_aiDenoiseDevice = QStringLiteral("Auto");
   int m_scanIntervalSeconds = 10;
   int m_libraryColumns = 0;
+  bool m_phoneRuler = true;
 
   QSettings m_settings;
   mutable QMutex m_mutex;
@@ -234,6 +247,7 @@ class AppStateManager : public QObject {
   static constexpr const char* KEY_SCAN_INTERVAL =
       "library/scanIntervalSeconds";
   static constexpr const char* KEY_LIBRARY_COLUMNS = "library/columns";
+  static constexpr const char* KEY_PHONE_RULER = "phone/ruler";
 
  public:
   static constexpr int kMaxLibraryColumns = 10;

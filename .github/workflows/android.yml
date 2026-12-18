@@ -1,0 +1,66 @@
+name: Android APK
+
+# The same build as `android/build.sh` on a workstation: the photon-android
+# image (android/Dockerfile), then the APK for phones (arm64-v8a), with the AI
+# models fetched and converted at configure time.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [master, develop, "android-*", "mobile-*"]
+    tags: ["v*"]
+  pull_request:
+    branches: [master, develop]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    name: APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      # The image (~6 GB) and the build (~5 GB) need more room than the runner
+      # leaves free: drop toolchains this job does not use.
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+
+      # Rebuilt each run (~20 min): cached, its layers would push the Windows
+      # vcpkg cache out of the repository's 10 GB.
+      - name: Build Environment
+        run: docker build --build-arg ABIS=arm64-v8a -t photon-android android
+
+      # Optional stable signing key (else a new debug key per run, and phones
+      # must uninstall before updating): a base64 PKCS12 keystore, store and
+      # key password "android", alias "debug" (see android/build.sh).
+      - name: Signing Key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        if: env.KEYSTORE != ''
+        run: |
+          mkdir -p build-android
+          echo "$KEYSTORE" | base64 -d > build-android/debug.keystore
+
+      - name: Build APK
+        run: android/build.sh arm64-v8a
+
+      - name: Check APK
+        run: |
+          APK=build-android/arm64-v8a/android-build/Photon-signed.apk
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/libPhoton|assets/models/(rawnind_bayer|isnet_general_use|u2netp|efficientvit_sam_l0_encoder)\.ncnn\.bin"
+          test "$(unzip -l "$APK" | grep -cE 'assets/models/.*\.ncnn\.bin')" -ge 6
+          cp "$APK" Photon-arm64-v8a.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Photon-Android
+          path: Photon-arm64-v8a.apk

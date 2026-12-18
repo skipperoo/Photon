@@ -47,13 +47,16 @@ bool addToGallery(const QString& file, QString* error) {
 
   // MediaStore.MediaColumns names; IS_PENDING hides the entry until written.
   QJniObject values("android/content/ContentValues");
+  const QString mime = QMimeDatabase().mimeTypeForFile(info).name();
   put(values, "_display_name", info.fileName());
-  put(values, "mime_type", QMimeDatabase().mimeTypeForFile(info).name());
+  put(values, "mime_type", mime);
   put(values, "relative_path", QStringLiteral("Pictures/Photon"));
   put(values, "is_pending", 1);
 
   QJniObject collection = QJniObject::callStaticObjectMethod(
-      "android/provider/MediaStore$Images$Media", "getContentUri",
+      mime.startsWith(QLatin1String("video/")) ? "android/provider/MediaStore$Video$Media"
+                                               : "android/provider/MediaStore$Images$Media",
+      "getContentUri",
       "(Ljava/lang/String;)Landroid/net/Uri;",
       QJniObject::fromString(QStringLiteral("external_primary")).object<jstring>());
   QJniObject uri = resolver.callObjectMethod(

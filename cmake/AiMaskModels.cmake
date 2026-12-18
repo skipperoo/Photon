@@ -1,5 +1,6 @@
-# AI mask models (Apache-2.0): ISNet general-use (Subject) and
-# EfficientViT-SAM-L0 encoder + decoder (Object). Like the denoise models,
+# AI mask models (Apache-2.0): ISNet general-use (Subject), U2-Net-P (Subject
+# on devices with less than 4 GB) and EfficientViT-SAM-L0 encoder + decoder
+# (Object). Like the denoise models,
 # not stored in git: at configure time this module downloads the pinned ONNX
 # files, verifies them by SHA-256, converts them to ncnn with the pinned pnnx
 # and stages them in ${CMAKE_BINARY_DIR}/models (installed to bin/models).
@@ -19,7 +20,7 @@ if(PHOTON_BUNDLE_AI_MASK_MODELS AND CMAKE_VERSION VERSION_LESS "3.19")
 endif()
 
 set(PHOTON_AI_MODEL_DIR "${CMAKE_BINARY_DIR}/models")
-set(_aimask_models isnet_general_use efficientvit_sam_l0_encoder efficientvit_sam_l0_decoder)
+set(_aimask_models isnet_general_use u2netp efficientvit_sam_l0_encoder efficientvit_sam_l0_decoder)
 
 # Pinned inputs: URL, ONNX hash, pnnx input shapes, expected outputs.
 set(_sam_base "https://huggingface.co/mit-han-lab/efficientvit-sam/resolve/a2f0c5929196a13ef1ffc9338d3f9e482e1e0e68/onnx")
@@ -28,6 +29,11 @@ set(_isnet_general_use_onnx_sha256 "60920e99c45464f2ba57bee2ad08c919a52bbf852739
 set(_isnet_general_use_inputshape "[1,3,1024,1024]")
 set(_isnet_general_use_param_sha256 "57e6bbcd1add009257da9c0821c57a159a7ed9fc92f4a07bd593d7f918d2abaa")
 set(_isnet_general_use_bin_sha256 "0e18c4ace99e3de283db56a7bf2fafa66902e3468c3a6abfd8bc6f0577b1a10c")
+set(_u2netp_url "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx")
+set(_u2netp_onnx_sha256 "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8")
+set(_u2netp_inputshape "[1,3,320,320]")
+set(_u2netp_param_sha256 "faf6e6aa63b8934e7077f4100deeac5f590f64931da03b0000133e5895d1dc42")
+set(_u2netp_bin_sha256 "fffa7e0cebdf2565f9993a8141d223a1ddc487bef2eb22cf4b9b970fb42f0833")
 set(_efficientvit_sam_l0_encoder_url "${_sam_base}/l0_encoder.onnx")
 set(_efficientvit_sam_l0_encoder_onnx_sha256 "7a37ebd16e65c31253416e33897e7e6b07699127765d538e99ecbfaa3ad1e727")
 set(_efficientvit_sam_l0_encoder_inputshape "[1,3,512,512]")

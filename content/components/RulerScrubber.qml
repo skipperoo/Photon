@@ -113,6 +113,9 @@ Item {
             const next = Math.max(0, Math.min(1, root.position - dx / root.rulerLength))
             // Settle on the default when crossing it, so zero is easy to hit.
             const crossed = (root.position - root.defaultPosition) * (next - root.defaultPosition) < 0
+            // A haptic tick on the default and on each long mark (a tenth of the range).
+            if (crossed || Math.floor(next * 10) !== Math.floor(root.position * 10))
+                AppState.hapticTick()
             root.moved(crossed ? root.defaultPosition : next)
         }
         onReleased: if (dragged) root.released()

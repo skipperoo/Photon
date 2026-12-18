@@ -1,4 +1,5 @@
 #include "AppStateManager.h"
+#include "../platform/Haptics.h"
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
@@ -101,6 +102,7 @@ void AppStateManager::loadSettings() {
   m_scanIntervalSeconds = m_settings.value(KEY_SCAN_INTERVAL, 10).toInt();
   m_libraryColumns =
       qBound(0, m_settings.value(KEY_LIBRARY_COLUMNS, 0).toInt(), kMaxLibraryColumns);
+  m_phoneRuler = m_settings.value(KEY_PHONE_RULER, true).toBool();
   m_isDarkMode = m_settings.value(KEY_DARK_MODE, true).toBool();
   m_accentColor = m_settings.value(KEY_ACCENT_COLOR, "#3b82f6").toString();
   m_previewDenoiseFull =
@@ -123,6 +125,7 @@ void AppStateManager::loadSettings() {
   emit accentColorChanged();
   emit scanIntervalSecondsChanged();
   emit libraryColumnsChanged();
+  emit phoneRulerChanged();
 }
 
 void AppStateManager::saveSettings() {
@@ -131,6 +134,7 @@ void AppStateManager::saveSettings() {
   m_settings.setValue(KEY_PREFERRED_GPU, m_preferredGpu);
   m_settings.setValue(KEY_SCAN_INTERVAL, m_scanIntervalSeconds);
   m_settings.setValue(KEY_LIBRARY_COLUMNS, m_libraryColumns);
+  m_settings.setValue(KEY_PHONE_RULER, m_phoneRuler);
   m_settings.setValue(KEY_DARK_MODE, m_isDarkMode);
   m_settings.setValue(KEY_ACCENT_COLOR, m_accentColor);
   m_settings.setValue(KEY_PREVIEW_DENOISE_FULL, m_previewDenoiseFull);
@@ -629,6 +633,15 @@ void AppStateManager::setLogLevel(const QString& level) {
   emit logLevelChanged();
   m_settings.setValue("diagnostics/logLevel", level);
   m_settings.sync();
+}
+
+void AppStateManager::hapticTick() const { photon::haptics::tick(); }
+
+void AppStateManager::setPhoneRuler(bool ruler) {
+  if (m_phoneRuler == ruler) return;
+  m_phoneRuler = ruler;
+  emit phoneRulerChanged();
+  saveSettings();
 }
 
 void AppStateManager::setLibraryColumns(int columns) {

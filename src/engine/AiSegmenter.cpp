@@ -1,4 +1,5 @@
 #include "AiSegmenter.h"
+#include "DeviceMemory.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -40,14 +41,24 @@ void log(const QString& msg, LogLevel level = PHOTON_INFO) {
 }
 
 // Model files (see cmake/AiMaskModels.cmake).
-const char* const kSubjectFiles[2] = {"isnet_general_use.ncnn.param",
-                                      "isnet_general_use.ncnn.bin"};
+// Subject: ISNet (1024 px), or U2-Net-P (320 px, a few MB of weights, a
+// tenth of the memory) on devices with less than 4 GB.
+struct SubjectModel {
+  const char* files[2];
+  int size;           // square input
+  float mean[3];      // rembg's normalization: v / max(v), then (v - mean) / std
+  float stdv[3];
+  bool minMaxOutput;  // the output is stretched to 0..1 (U2-Net)
+};
+const SubjectModel kIsnet{{"isnet_general_use.ncnn.param", "isnet_general_use.ncnn.bin"},
+                          1024, {0.5f, 0.5f, 0.5f}, {1.0f, 1.0f, 1.0f}, false};
+const SubjectModel kU2netp{{"u2netp.ncnn.param", "u2netp.ncnn.bin"},
+                           320, {0.485f, 0.456f, 0.406f}, {0.229f, 0.224f, 0.225f}, true};
 const char* const kEncoderFiles[2] = {"efficientvit_sam_l0_encoder.ncnn.param",
                                       "efficientvit_sam_l0_encoder.ncnn.bin"};
 const char* const kDecoderFiles[2] = {"efficientvit_sam_l0_decoder.ncnn.param",
                                       "efficientvit_sam_l0_decoder.ncnn.bin"};
 
-constexpr int kSubjectSize = 1024;  // ISNet input (square, stretched)
 constexpr int kSamEncoderSize =
     512;  // EfficientViT-SAM-L0 input (long side, padded)
 constexpr int kSamPromptSize = 1024;  // SAM prompt space (long side)
@@ -72,10 +83,18 @@ QString findModelFile(const char* name) {
   return QString();
 }
 
+bool pairPresent(const char* const files[2]) {
+  return !findModelFile(files[0]).isEmpty() && !findModelFile(files[1]).isEmpty();
+}
+
+// The small model when the device is short of memory and it is installed.
+const SubjectModel& subjectModel() {
+  static const bool small = photon::lowMemoryDevice() && pairPresent(kU2netp.files);
+  return small ? kU2netp : kIsnet;
+}
+
 bool filesPresent(Kind kind) {
-  if (kind == Kind::Subject)
-    return !findModelFile(kSubjectFiles[0]).isEmpty() &&
-           !findModelFile(kSubjectFiles[1]).isEmpty();
+  if (kind == Kind::Subject) return pairPresent(subjectModel().files);
   return !findModelFile(kEncoderFiles[0]).isEmpty() &&
          !findModelFile(kEncoderFiles[1]).isEmpty() &&
          !findModelFile(kDecoderFiles[0]).isEmpty() &&
@@ -93,7 +112,7 @@ QString modelId(Kind kind) {
   QCryptographicHash h(QCryptographicHash::Sha256);
   const std::vector<const char* const*> files =
       kind == Kind::Subject
-          ? std::vector<const char* const*>{kSubjectFiles}
+          ? std::vector<const char* const*>{subjectModel().files}
           : std::vector<const char* const*>{kEncoderFiles, kDecoderFiles};
   for (const char* const* pair : files) {
     QFile p(findModelFile(pair[0]));
@@ -223,9 +242,10 @@ class Engine {
 
   QString device() const { return m_device; }
 
-  // ISNet on `in` (3 x 1024 x 1024 planes, normalized); `out` 1024 x 1024.
+  // The subject model on `in` (3 x size x size planes, normalized); `out`
+  // size x size.
   bool runSubject(const ncnn::Mat& in, ncnn::Mat& out, QString* error) {
-    return run(m_subject, kSubjectFiles, false, "in0", in, "out0", out, error);
+    return run(m_subject, subjectModel().files, false, "in0", in, "out0", out, error);
   }
   // SAM encoder on `in` (3 x 512 x 512 planes): 256 x 64 x 64 embedding.
   bool runEncoder(const ncnn::Mat& in, ncnn::Mat& out, QString* error) {
@@ -332,11 +352,33 @@ class Engine {
     return !m.empty();
   }
 
-  // GPU first; a GPU failure or a non-finite output falls back to the CPU
-  // for the rest of the session.
+  // Phones: the subject model and the object encoder run once per photo, so
+  // they are unloaded after each run (ISNet holds ~0.4 GB; reloading takes
+  // well under a second). The small object decoder stays for the clicks.
+#ifdef Q_OS_ANDROID
+  static constexpr bool kReleaseAfterRun = true;
+#else
+  static constexpr bool kReleaseAfterRun = false;
+#endif
+
   bool run(ModelNets& m, const char* const files[2], bool decoder,
            const char* inName, const ncnn::Mat& in, const char* outName,
            ncnn::Mat& out, QString* error) {
+    const bool ok = runLoaded(m, files, decoder, inName, in, outName, out, error);
+    if (kReleaseAfterRun) {
+      m.gpu.reset();
+      m.cpu.reset();  // before the weights it references
+      m.param = QByteArray();
+      m.bin = QByteArray();
+    }
+    return ok;
+  }
+
+  // GPU first; a GPU failure or a non-finite output falls back to the CPU
+  // for the rest of the session.
+  bool runLoaded(ModelNets& m, const char* const files[2], bool decoder,
+                 const char* inName, const ncnn::Mat& in, const char* outName,
+                 ncnn::Mat& out, QString* error) {
     if (!load(m, files, decoder, error)) return false;
     if (m.gpu && !m.gpuFailed) {
       ncnn::Extractor ex = m.gpu->create_extractor();
@@ -377,21 +419,23 @@ void fillPlanes(const QImage& img, ncnn::Mat& m, const float mean[3],
 
 bool subjectRaster(const QImage& input, photon::mask::AiRaster& out,
                    QString* error) {
-  const QImage sq =
-      input.scaled(kSubjectSize, kSubjectSize, Qt::IgnoreAspectRatio,
-                   Qt::SmoothTransformation);
-  // As rembg feeds it: v / max(v) - 0.5.
+  const SubjectModel& model = subjectModel();
+  const int size = model.size;
+  const QImage sq = input.scaled(size, size, Qt::IgnoreAspectRatio,
+                                 Qt::SmoothTransformation);
+  // As rembg feeds it: v / max(v), then (v - mean) / std.
   int peak = 1;
   for (int y = 0; y < sq.height(); ++y) {
     const uchar* row = sq.constScanLine(y);
     for (int x = 0; x < sq.width() * 3; ++x) peak = std::max(peak, int(row[x]));
   }
-  ncnn::Mat in(kSubjectSize, kSubjectSize, 3);
+  ncnn::Mat in(size, size, 3);
   for (int y = 0; y < sq.height(); ++y) {
     const uchar* row = sq.constScanLine(y);
     for (int x = 0; x < sq.width(); ++x)
       for (int c = 0; c < 3; ++c)
-        in.channel(c).row(y)[x] = float(row[x * 3 + c]) / peak - 0.5f;
+        in.channel(c).row(y)[x] =
+            (float(row[x * 3 + c]) / peak - model.mean[c]) / model.stdv[c];
   }
   ncnn::Mat prob;
   Engine& e = Engine::instance();
@@ -399,9 +443,16 @@ bool subjectRaster(const QImage& input, photon::mask::AiRaster& out,
   QElapsedTimer t;
   t.start();
   if (!e.runSubject(in, prob, error)) return false;
-  if (prob.w != kSubjectSize || prob.h != kSubjectSize) {
+  if (prob.w != size || prob.h != size) {
     if (error) *error = QStringLiteral("unexpected subject model output");
     return false;
+  }
+  if (model.minMaxOutput) {
+    // As rembg reads U2-Net: (d - min) / (max - min).
+    float* v = prob.channel(0);
+    const auto [lo, hi] = std::minmax_element(v, v + size * size);
+    const float lo0 = *lo, range = std::max(1e-6f, *hi - *lo);
+    for (int i = 0; i < size * size; ++i) v[i] = (v[i] - lo0) / range;
   }
   log(QStringLiteral("subject mask: %1 ms (%2)")
           .arg(t.elapsed())
@@ -413,9 +464,9 @@ bool subjectRaster(const QImage& input, photon::mask::AiRaster& out,
   for (int y = 0; y < out.height; ++y)
     for (int x = 0; x < out.width; ++x) {
       const float v =
-          sampleBilinear(p, kSubjectSize, kSubjectSize,
-                         (x + 0.5) * kSubjectSize / out.width - 0.5,
-                         (y + 0.5) * kSubjectSize / out.height - 0.5);
+          sampleBilinear(p, size, size,
+                         (x + 0.5) * size / out.width - 0.5,
+                         (y + 0.5) * size / out.height - 0.5);
       out.values[size_t(y) * out.width + x] =
           quint8(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
     }

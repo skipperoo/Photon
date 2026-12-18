@@ -10,6 +10,7 @@ T.Dialog {
     id: root
     anchors.centerIn: T.Overlay.overlay
     modal: true
+    focus: true  // Android Back closes it (else it closes the app)
     closePolicy: T.Popup.CloseOnEscape
     padding: 0
     // Phones (overlay under 640 px): the whole screen.
@@ -134,16 +135,20 @@ T.Dialog {
             color: Theme.border
         }
 
-        RowLayout {
+        // Preview beside the options; on phones, above them.
+        GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: 12
-            spacing: 12
+            columns: root.fullScreen ? 1 : 2
+            rowSpacing: 12
+            columnSpacing: 12
 
             // Preview and playback
             ColumnLayout {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.fillHeight: !root.fullScreen
+                Layout.preferredHeight: root.fullScreen ? Math.round(root.height * 0.4) : -1
                 spacing: 8
 
                 Rectangle {
@@ -255,8 +260,9 @@ T.Dialog {
 
             // Options
             ColumnLayout {
-                Layout.preferredWidth: 300
-                Layout.maximumWidth: 300
+                Layout.fillWidth: root.fullScreen
+                Layout.preferredWidth: root.fullScreen ? -1 : 300
+                Layout.maximumWidth: root.fullScreen ? Number.POSITIVE_INFINITY : 300
                 Layout.fillHeight: true
                 spacing: 12
 

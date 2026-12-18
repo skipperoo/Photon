@@ -170,7 +170,8 @@ ServiceManager::ServiceManager(bool serverMode, QObject* parent)
 }
 
 bool ServiceManager::supported() {
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+// Android defines Q_OS_LINUX too, but has no login services.
+#if (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)) || defined(Q_OS_WIN)
   return true;
 #else
   return false;

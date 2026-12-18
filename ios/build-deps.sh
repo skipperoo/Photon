@@ -17,13 +17,15 @@ FFMPEG=7.1.1
 X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55  # stable branch, 2025-06-08
 OPENCV=4.13.0
 
+# The simulator is x86_64 (run by Rosetta on Apple silicon): Qt's prebuilt
+# iOS libraries have no arm64 simulator slice.
 case $SDK in
-  iphoneos) MINFLAG=-miphoneos-version-min=$IOS_MIN ;;
-  iphonesimulator) MINFLAG=-mios-simulator-version-min=$IOS_MIN ;;
+  iphoneos) MINFLAG=-miphoneos-version-min=$IOS_MIN; ARCH=arm64; CPU=aarch64 ;;
+  iphonesimulator) MINFLAG=-mios-simulator-version-min=$IOS_MIN; ARCH=x86_64; CPU=x86_64 ;;
   *) echo "unknown SDK $SDK" >&2; exit 1 ;;
 esac
 SYSROOT=$(xcrun --sdk "$SDK" --show-sdk-path)
-HOST=aarch64-apple-darwin
+HOST=$CPU-apple-darwin
 JOBS=$(sysctl -n hw.ncpu)
 WORK=$(mktemp -d)
 mkdir -p "$PREFIX/lib/pkgconfig"
@@ -34,7 +36,7 @@ fetch() { curl -fsSL --retry 5 --retry-all-errors "$1" | tar xz; }
 cmake_build() {  # <source dir> <extra cmake args...>
   local src=$1; shift
   cmake -S "$src" -B "$src/build-$SDK" -G Ninja \
-    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=$CPU -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=$ARCH \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_FIND_ROOT_PATH="$PREFIX" "$@"
@@ -43,8 +45,8 @@ cmake_build() {  # <source dir> <extra cmake args...>
 }
 
 autotools_env() {
-  export CC="$(xcrun --sdk "$SDK" -f clang) -arch arm64 -isysroot $SYSROOT $MINFLAG"
-  export CXX="$(xcrun --sdk "$SDK" -f clang++) -arch arm64 -isysroot $SYSROOT $MINFLAG"
+  export CC="$(xcrun --sdk "$SDK" -f clang) -arch $ARCH -isysroot $SYSROOT $MINFLAG"
+  export CXX="$(xcrun --sdk "$SDK" -f clang++) -arch $ARCH -isysroot $SYSROOT $MINFLAG"
   export AR=$(xcrun --sdk "$SDK" -f ar) RANLIB=$(xcrun --sdk "$SDK" -f ranlib)
   export CFLAGS="-O2" CXXFLAGS="-O2"
   export CPPFLAGS="-I$PREFIX/include" LDFLAGS="-L$PREFIX/lib"
@@ -52,7 +54,10 @@ autotools_env() {
 
 # libjpeg-turbo (libtiff and LibRaw use it; Photon links it directly too)
 fetch https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$JPEG/libjpeg-turbo-$JPEG.tar.gz
-cmake_build libjpeg-turbo-$JPEG -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF
+# The simulator builds (x86_64) skip the assembly: no nasm needed, test builds.
+NOASM=$([ $ARCH = x86_64 ] && echo yes || true)
+cmake_build libjpeg-turbo-$JPEG -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF \
+  $([ -n "$NOASM" ] && echo -DWITH_SIMD=OFF)
 
 # libtiff: JPEG and zlib (the SDK's) only
 fetch https://download.osgeo.org/libtiff/tiff-$TIFF.tar.gz
@@ -76,10 +81,10 @@ fetch https://www.libraw.org/data/LibRaw-$LIBRAW.tar.gz
 # muxer and swscale, as on Android. No autodetected system libraries.
 fetch https://code.videolan.org/videolan/x264/-/archive/$X264/x264-$X264.tar.gz
 (cd x264-$X264 && autotools_env && AS="$CC" ./configure --host=$HOST --sysroot="$SYSROOT" --prefix="$PREFIX" \
-   --enable-static --enable-pic --disable-cli --disable-opencl && make -j"$JOBS" install)
+   --enable-static --enable-pic --disable-cli --disable-opencl $([ -n "$NOASM" ] && echo --disable-asm) && make -j"$JOBS" install)
 fetch https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.gz
 (cd ffmpeg-$FFMPEG && autotools_env && PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" ./configure \
-   --prefix="$PREFIX" --target-os=darwin --arch=aarch64 --enable-cross-compile --sysroot="$SYSROOT" \
+   --prefix="$PREFIX" --target-os=darwin --arch=$CPU $([ -n "$NOASM" ] && echo --disable-asm) --enable-cross-compile --sysroot="$SYSROOT" \
    --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" \
    --pkg-config=pkg-config --enable-pic --enable-static --disable-shared --disable-autodetect \
    --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \

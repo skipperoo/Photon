@@ -12,7 +12,11 @@ IOS_MIN=17.0
 LIBRAW=0.22.0
 LCMS2=2.16
 TIFF=4.7.0
-JPEG=3.1.0
+# libjpeg-turbo: Qt's own version and API (qtbase/src/3rdparty/libjpeg, here
+# 3.2.0 with the libjpeg 8 API). Everything is linked statically into one
+# binary on iOS, so Qt's JPEG reader may call these functions: a different
+# API version (struct layout) crashes it. Update both with Qt.
+JPEG=3.2.0
 FFMPEG=7.1.1
 X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55  # stable branch, 2025-06-08
 OPENCV=4.13.0
@@ -56,7 +60,7 @@ autotools_env() {
 fetch https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$JPEG/libjpeg-turbo-$JPEG.tar.gz
 # The simulator builds (x86_64) skip the assembly: no nasm needed, test builds.
 NOASM=$([ $ARCH = x86_64 ] && echo yes || true)
-cmake_build libjpeg-turbo-$JPEG -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF \
+cmake_build libjpeg-turbo-$JPEG -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF -DWITH_JPEG8=ON \
   $([ -n "$NOASM" ] && echo -DWITH_SIMD=OFF)
 
 # libtiff: JPEG and zlib (the SDK's) only

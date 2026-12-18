@@ -104,14 +104,14 @@ Item {
                             Layout.fillWidth: true
                             text: "Open Folder"
                             variantOutline: true
-                            // Android's folder dialog returns content:// addresses, not paths.
-                            onClicked: RemoteSession.active || Qt.platform.os === "android" ? folderPicker.open() : folderDialog.open()
+                            // Android's folder dialog returns content:// addresses, iOS's sandboxed ones.
+                            onClicked: RemoteSession.active || (Qt.platform.os === "android" || Qt.platform.os === "ios") ? folderPicker.open() : folderDialog.open()
                         }
 
                         PhotonButton {
                             id: importButton
                             Layout.fillWidth: true
-                            visible: Qt.platform.os === "android"
+                            visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
                             enabled: window.importTotal === 0
                             text: window.importTotal > 0 ? "Importing " + window.importDone + " / " + window.importTotal + "\u2026"
                                                          : "Import Photos"
@@ -156,7 +156,7 @@ FolderDialog {
     id: folderPicker
     title: folderDialog.title
     currentFolder: AppState.currentFolder !== "" ? AppState.currentFolder
-                   : Qt.platform.os === "android" ? AppState.libraryFolder() : ""
+                   : (Qt.platform.os === "android" || Qt.platform.os === "ios") ? AppState.libraryFolder() : ""
     onAccepted: {
       AppState.setCurrentFolder(selectedFolder)
       AppState.setCurrentView(AppState.ViewState.Library)

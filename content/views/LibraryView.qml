@@ -391,7 +391,7 @@ Control {
 
             // Android: add photos to the library (copied into an album).
             PhotonButton {
-                visible: Qt.platform.os === "android"
+                visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
                 enabled: window.importTotal === 0
                 display: AbstractButton.IconOnly
                 icon.source: "qrc:/Main/assets/icons/image-plus.svg"
@@ -575,7 +575,7 @@ Control {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: Qt.platform.os === "android" ? "Import photos from your phone, or open an album from Home."
+                    text: (Qt.platform.os === "android" || Qt.platform.os === "ios") ? "Import photos from your phone, or open an album from Home."
                                                        : "Open a folder from Home."
                     font: Theme.fontRegular
                     color: Theme.mutedFg
@@ -583,7 +583,7 @@ Control {
                     wrapMode: Text.Wrap
                 }
                 PhotonButton {
-                    visible: Qt.platform.os === "android"
+                    visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
                     Layout.alignment: Qt.AlignHCenter
                     text: "Import Photos"
                     icon.source: "qrc:/Main/assets/icons/image-plus.svg"

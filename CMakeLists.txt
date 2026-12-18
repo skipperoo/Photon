@@ -546,14 +546,14 @@ endif()
 
 # x86 builds use AVX2/FMA directly; other CPUs (ARM) get the same intrinsics
 # through SIMDe (src/engine/Simd.h).
-# iOS always takes SIMDe: its x86_64 simulator build runs under Rosetta.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86|x86)$" AND NOT IOS)
+# CMAKE_OSX_ARCHITECTURES: the iOS simulator build (x86_64, run by Rosetta,
+# which has AVX2 since macOS 15).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86|x86)$" OR CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
     if(NOT MSVC)
         target_compile_options(Photon PRIVATE -mavx2 -mfma)
     endif()
 else()
     include(cmake/Simde.cmake)
-    target_compile_definitions(Photon PRIVATE PHOTON_USE_SIMDE=1)
 endif()
 
 # Performance Optimizations

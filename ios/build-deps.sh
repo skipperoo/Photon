@@ -34,7 +34,7 @@ fetch() { curl -fsSL --retry 5 --retry-all-errors "$1" | tar xz; }
 cmake_build() {  # <source dir> <extra cmake args...>
   local src=$1; shift
   cmake -S "$src" -B "$src/build-$SDK" -G Ninja \
-    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_FIND_ROOT_PATH="$PREFIX" "$@"

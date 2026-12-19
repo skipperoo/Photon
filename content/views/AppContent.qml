@@ -34,6 +34,9 @@ Rectangle {
     // phone bars at the bottom extend under it and pad their content by it,
     // the other layouts stay above it.
     readonly property real safeBottom: SafeArea.margins.bottom
+    // Bottom bars sit down into the home-indicator inset (as iOS tab bars do),
+    // keeping a small gap above the indicator.
+    readonly property real barInset: Math.max(0, safeBottom - 20)
     // An album's title: imported albums are named by date (yyyy-MM-dd).
     function albumTitle(folder) {
         const name = folder.substring(folder.lastIndexOf("/") + 1)
@@ -2763,13 +2766,13 @@ Rectangle {
                                 Layout.row: 4
                                 Layout.column: 0
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 60 + window.safeBottom
+                                Layout.preferredHeight: 60 + window.barInset
                                 color: Theme.background
                                 Rectangle { width: parent.width; height: 1; color: Theme.border }
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.topMargin: 2
-                                    anchors.bottomMargin: window.safeBottom
+                                    anchors.bottomMargin: window.barInset
                                     spacing: 0
                                     Repeater {
                                         model: [

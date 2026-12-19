@@ -1335,6 +1335,12 @@ class RawEngine : public QObject {
   // With m_processorMutex held: write plain + amount * (product - plain)
   // into m_processedImage (captures the plain pixels on first use).
   void applyAiBlendLocked();
+  // Builds m_processedImage from the unpacked RAW (seconds at full size);
+  // m_processorMutex held. False when LibRaw fails.
+  bool ensureProcessedImageLocked();
+  // The same on a worker, for the render thread (which never decodes: iOS
+  // kills an app whose frame waits that long).
+  void requestProcessedImage();
   void setAiStatus(const QString& status);
   void onDenoiseEngineChanged();
 
@@ -1450,6 +1456,8 @@ class RawEngine : public QObject {
   QString m_cameraLookSource;
   bool m_cameraLookFitting = false;
   QFuture<void> m_histogramFuture;
+  QFuture<void> m_processFuture;  // requestProcessedImage()
+  QMutex m_processFutureMutex;    // render thread and GUI thread start it
 
   // Debounce timer for preview refresh (avoid piling up heavy tasks)
   QTimer m_previewRefreshTimer;

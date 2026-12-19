@@ -889,6 +889,7 @@ RawEngine::~RawEngine() {
   m_aiWatcher.waitForFinished();
   m_aiMaskWatcher.waitForFinished();  // a model run finishes (seconds at most)
   m_histogramFuture.waitForFinished();
+  m_processFuture.waitForFinished();
 
   releaseGpuResources();
   {
@@ -3479,8 +3480,15 @@ void RawEngine::loadRawFileAsync(const QString& path) {
           setSceneWhite(
               computeSceneWhite(rgb, img->width, img->height, img->colors));
           computeSceneStats(rgb, img->width, img->height, img->colors);
-          LibRaw::dcraw_clear_mem(img);
+          // Kept as the displayed source: the first paint would decode it
+          // again (seconds, on the render thread).
+          m_processedImage = img;
           img = nullptr;
+          applyAiBlendLocked();
+          QMetaObject::invokeMethod(this, &RawEngine::requestHistogramUpdate,
+                                    Qt::QueuedConnection);
+          QMetaObject::invokeMethod(this, &RawEngine::updateMaskFrame,
+                                    Qt::QueuedConnection);
         }
         return LoadResult{ok, loadId};
       });
@@ -3826,18 +3834,15 @@ QImage RawEngine::getProcessedImage(QImage::Format format, bool* busy,
   }
 
   if (!m_processedImage) {
-    int ret = m_processor->dcraw_process();
-    if (ret != LIBRAW_SUCCESS) return QImage();
-
-    m_processedImage = m_processor->dcraw_make_mem_image(&ret);
-    if (!m_processedImage) return QImage();
-    applyAiBlendLocked();
-    // The histogram reads this image: the request made when the photo
-    // finished loading came before it existed (it is built on first paint,
-    // possibly on the render thread).
-    QMetaObject::invokeMethod(this, &RawEngine::requestHistogramUpdate, Qt::QueuedConnection);
-    // The brush masks' frame is this image's size (same reason).
-    QMetaObject::invokeMethod(this, &RawEngine::updateMaskFrame, Qt::QueuedConnection);
+    // The render thread (busy set) never decodes: a worker does, and the
+    // viewport keeps its texture and asks again next frame.
+    if (busy) {
+      locker.unlock();
+      requestProcessedImage();
+      *busy = true;
+      return QImage();
+    }
+    if (!ensureProcessedImageLocked()) return QImage();
   }
 
   const int width = m_processedImage->width;
@@ -3850,6 +3855,33 @@ QImage RawEngine::getProcessedImage(QImage::Format format, bool* busy,
   }
 
   return output(m_processedImage->data, width, height);
+}
+
+bool RawEngine::ensureProcessedImageLocked() {
+  if (m_processedImage) return true;
+  if (m_isBitmap || !m_isLoaded) return false;
+  int ret = m_processor->dcraw_process();
+  if (ret != LIBRAW_SUCCESS) return false;
+  m_processedImage = m_processor->dcraw_make_mem_image(&ret);
+  if (!m_processedImage) return false;
+  applyAiBlendLocked();
+  // The histogram reads this image, and the brush masks' frame is its size:
+  // requests made before it existed are made again.
+  QMetaObject::invokeMethod(this, &RawEngine::requestHistogramUpdate, Qt::QueuedConnection);
+  QMetaObject::invokeMethod(this, &RawEngine::updateMaskFrame, Qt::QueuedConnection);
+  return true;
+}
+
+void RawEngine::requestProcessedImage() {
+  QMutexLocker guard(&m_processFutureMutex);
+  if (m_processFuture.isRunning()) return;
+  m_processFuture = QtConcurrent::run([this]() {
+    QMutexLocker locker(&m_processorMutex);
+    if (!ensureProcessedImageLocked()) return;
+    LogManager::instance()->log(
+        QStringLiteral("[ RawEngine ] - processed image built off the render thread"),
+        PHOTON_DEBUG);
+  });
 }
 
 bool RawEngine::sampleSourceLinear(const QRectF& rect, float linear[3]) const {
@@ -5517,13 +5549,7 @@ void RawEngine::reloadWithGeometry(bool showLoading) {
       }
 
       // Get processed image from LibRaw
-      if (!m_processedImage) {
-        int ret = m_processor->dcraw_process();
-        if (ret != LIBRAW_SUCCESS) return LoadResult{false, loadId};
-        m_processedImage = m_processor->dcraw_make_mem_image(&ret);
-        if (!m_processedImage) return LoadResult{false, loadId};
-        applyAiBlendLocked();
-      }
+      if (!ensureProcessedImageLocked()) return LoadResult{false, loadId};
 
       int w = m_processedImage->width;
       int h = m_processedImage->height;

@@ -33,6 +33,7 @@
 #include "LensFun.h"
 #include "CameraLook.h"
 #include "DevelopProfile.h"
+#include "DeviceMemory.h"
 #include "GpuSearcher.h"
 
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86_FP)
@@ -1040,9 +1041,10 @@ QImage ImageDeveloper::develop(const ushort* src, int width, int height,
     CrashReporter::setBreadcrumb(
         QString("develop %1x%2: %3").arg(width).arg(height).arg(name));
     LogManager::instance()->log(
-        QString("[ ImageDeveloper ] - develop stage: %1 (%2 ms)")
+        QString("[ ImageDeveloper ] - develop stage: %1 (%2 ms, app memory %3 MB)")
             .arg(name)
-            .arg(stageTimer.elapsed()),
+            .arg(stageTimer.elapsed())
+            .arg(photon::appFootprint() >> 20),
         PHOTON_DEBUG);
     stageTimer.restart();
   };

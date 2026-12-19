@@ -863,13 +863,13 @@ Control {
         Rectangle {
             visible: root.phone && root.selecting
             Layout.fillWidth: true
-            Layout.preferredHeight: 60 + window.safeBottom
+            Layout.preferredHeight: 60 + window.barInset
             color: Theme.background
             Rectangle { width: parent.width; height: 1; color: Theme.border }
             RowLayout {
                 anchors.fill: parent
                 anchors.topMargin: 2
-                anchors.bottomMargin: window.safeBottom
+                anchors.bottomMargin: window.barInset
                 spacing: 0
                 PhoneIconButton {
                     Layout.fillWidth: true; Layout.fillHeight: true

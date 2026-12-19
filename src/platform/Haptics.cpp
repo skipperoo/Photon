@@ -1,5 +1,7 @@
 #include "Haptics.h"
 
+#include <QtGlobal>  // Q_OS_*
+
 #ifdef Q_OS_ANDROID
 #include <QCoreApplication>
 #include <QJniEnvironment>

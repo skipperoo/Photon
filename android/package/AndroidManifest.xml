@@ -27,11 +27,6 @@
             android:screenOrientation="unspecified"
             android:theme="@style/PhotonTheme"
             android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-
           <meta-data
                 android:name="android.app.lib_name"
                 android:value="-- %%INSERT_APP_LIB_NAME%% --" />
@@ -40,6 +35,519 @@
                 android:name="android.app.arguments"
                 android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
         </activity>
+
+        <!-- PHOTON-ICON-ALIASES: one launcher entry per app icon (scripts/app-icons.py) -->
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_p"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_p"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_aperture"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_aperture"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_atom"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_atom"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_camera_classic"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_camera_classic"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_camera"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_camera"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_color"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_color"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_crop"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_crop"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_histogram_mono"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_histogram_mono"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_histogram"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_histogram"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_instant_pink"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_instant_pink"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_instant"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_instant"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_prism"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_prism"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_rgb"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_rgb"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_sliders_mono"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_sliders_mono"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_dark_sliders"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_dark_sliders"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_aperture"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_aperture"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_atom"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_atom"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_camera_classic"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_camera_classic"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_camera"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_camera"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_color"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_color"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_crop"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_crop"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_histogram_mono"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_histogram_mono"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_histogram"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_histogram"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_instant_pink"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_instant_pink"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_instant"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_instant"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_p"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_p"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_prism"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_prism"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_rgb"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_rgb"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_sliders_mono"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_sliders_mono"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <activity-alias
+            android:name="net.rblabs.photon.Icon_light_sliders"
+            android:targetActivity="net.rblabs.photon.PhotonActivity"
+            android:icon="@mipmap/ic_launcher_light_sliders"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity-alias>
+        <!-- /PHOTON-ICON-ALIASES -->
 
         <provider
             android:name="androidx.core.content.FileProvider"

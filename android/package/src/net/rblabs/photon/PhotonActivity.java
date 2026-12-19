@@ -1,5 +1,7 @@
 package net.rblabs.photon;
 
+import android.content.ComponentName;
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.ErrnoException;
@@ -23,6 +25,30 @@ public class PhotonActivity extends QtActivity {
                 Log.w("Photon", "[ PhotonActivity.java ] - Could not disable Qt accessibility: " + e);
             }
         }
+        // The launcher starts an alias (one per app icon, AppIcons.java). Qt
+        // takes any launch whose component is not this class for a secondary
+        // alias and skips loading its libraries: point the intent at this class.
+        Intent intent = getIntent();
+        if (intent != null && intent.getComponent() != null
+                && !intent.getComponent().getClassName().equals(getClass().getName())) {
+            intent.setComponent(new ComponentName(this, getClass()));
+            setIntent(intent);
+        }
         super.onCreate(savedInstanceState);
+    }
+
+    // A new app icon (Settings) is applied when the user leaves Photon (Home,
+    // Recents) or closes it: not on onStop, which also runs under the photo
+    // picker, and the switch would close Photon there.
+    @Override
+    protected void onUserLeaveHint() {
+        AppIcons.applyPending(this);
+        super.onUserLeaveHint();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (isFinishing()) AppIcons.applyPending(this);
+        super.onDestroy();
     }
 }

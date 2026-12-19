@@ -5,6 +5,7 @@
 #include "../platform/IosPhotos.h"
 #endif
 #include "../platform/Haptics.h"
+#include "../platform/AppIcon.h"
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
@@ -111,6 +112,8 @@ void AppStateManager::loadSettings() {
       qBound(0, m_settings.value(KEY_LIBRARY_COLUMNS, 0).toInt(), kMaxLibraryColumns);
   m_phoneRuler = m_settings.value(KEY_PHONE_RULER, true).toBool();
   m_haptics = m_settings.value(KEY_HAPTICS, true).toBool();
+  // The system's, not a setting: it stays right after a reinstall.
+  m_appIcon = photon::appicon::current();
   m_isDarkMode = m_settings.value(KEY_DARK_MODE, true).toBool();
   m_accentColor = m_settings.value(KEY_ACCENT_COLOR, "#3b82f6").toString();
   m_previewDenoiseFull =
@@ -684,6 +687,17 @@ void AppStateManager::setHaptics(bool on) {
   emit hapticsChanged();
   saveSettings();
 }
+
+void AppStateManager::setAppIcon(const QString& id) {
+  if (id == m_appIcon) return;
+  photon::appicon::set(id, [this, id](bool ok) {
+    if (!ok || id == m_appIcon) return;
+    m_appIcon = id;
+    emit appIconChanged();
+  });
+}
+
+bool AppStateManager::appIconSupported() const { return photon::appicon::supported(); }
 
 void AppStateManager::setPhoneRuler(bool ruler) {
   if (m_phoneRuler == ruler) return;

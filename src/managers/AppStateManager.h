@@ -68,6 +68,9 @@ class AppStateManager : public QObject {
   // Phone Adjust: the ruler (true, default) or the full slider lists.
   Q_PROPERTY(bool phoneRuler READ phoneRuler WRITE setPhoneRuler NOTIFY phoneRulerChanged)
   Q_PROPERTY(bool haptics READ haptics WRITE setHaptics NOTIFY hapticsChanged)
+  // The home-screen icon ("dark-p", see AppIcon.h); phones and tablets only.
+  Q_PROPERTY(QString appIcon READ appIcon WRITE setAppIcon NOTIFY appIconChanged)
+  Q_PROPERTY(bool appIconSupported READ appIconSupported CONSTANT)
   // Less than 4 GB of memory: the AI masks use their small models.
   Q_PROPERTY(bool lowMemoryDevice READ lowMemoryDevice CONSTANT)
   Q_PROPERTY(QString version READ version CONSTANT)
@@ -120,6 +123,9 @@ class AppStateManager : public QObject {
   Q_INVOKABLE void hapticDetent() const;
   bool haptics() const { return m_haptics; }
   void setHaptics(bool on);
+  QString appIcon() const { return m_appIcon; }
+  void setAppIcon(const QString& id);
+  bool appIconSupported() const;
   void setPhoneRuler(bool ruler);
   QString version() const;
 
@@ -215,6 +221,7 @@ class AppStateManager : public QObject {
   void libraryColumnsChanged();
   void phoneRulerChanged();
   void hapticsChanged();
+  void appIconChanged();
 
  private:
   void detectGpus();
@@ -241,6 +248,7 @@ class AppStateManager : public QObject {
   int m_libraryColumns = 0;
   bool m_phoneRuler = true;
   bool m_haptics = true;
+  QString m_appIcon;  // the system's, read at start
 
   QSettings m_settings;
   mutable QMutex m_mutex;

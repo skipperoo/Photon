@@ -61,6 +61,7 @@ add_executable(tst_RawEngine
     ../src/managers/LogManager.h
     ../src/managers/AppStateManager.cpp
     ../src/platform/Haptics.cpp
+    ../src/platform/AppIcon.cpp
     ../src/managers/AppStateManager.h
 )
 
@@ -134,6 +135,7 @@ add_executable(tst_AppStateManager
     auto/tst_AppStateManager.cpp
     ../src/managers/AppStateManager.cpp
     ../src/platform/Haptics.cpp
+    ../src/platform/AppIcon.cpp
     ../src/platform/Background.cpp
     ../src/managers/AppStateManager.h
     ../src/engine/CameraLook.cpp

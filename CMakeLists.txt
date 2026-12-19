@@ -487,21 +487,30 @@ if(IOS)
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER net.rblabs.photon
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
-        # The app icon: ios/Assets.xcassets (a single 1024 px icon).
+        # The app icon: ios/Assets.xcassets (1024 px icons). AppIcon is the
+        # default; the AppIcon-* sets are the alternates (Settings > App icon),
+        # listed in Info.plist by actool.
         XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS YES
     )
     target_sources(Photon PRIVATE ios/Assets.xcassets)
     set_source_files_properties(ios/Assets.xcassets PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 endif()
 
-target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h)
+target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h
+    src/platform/AppIcon.cpp src/platform/AppIcon.h)
+# Settings > App icon: thumbnails of the variants (scripts/app-icons.py).
+file(GLOB PHOTON_APP_ICON_THUMBS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS assets/app-icons/*.png)
+qt_add_resources(Photon "app_icons" PREFIX "/Main" FILES ${PHOTON_APP_ICON_THUMBS})
 if(ANDROID)
     target_sources(Photon PRIVATE src/platform/AndroidGallery.cpp src/platform/AndroidGallery.h)
 endif()
 if(IOS)
     enable_language(OBJCXX)
-    target_sources(Photon PRIVATE src/platform/IosPhotos.mm src/platform/IosPhotos.h src/platform/IosHaptics.mm)
-    set_source_files_properties(src/platform/IosPhotos.mm src/platform/IosHaptics.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(Photon PRIVATE src/platform/IosPhotos.mm src/platform/IosPhotos.h src/platform/IosHaptics.mm
+        src/platform/IosAppIcon.mm)
+    set_source_files_properties(src/platform/IosPhotos.mm src/platform/IosHaptics.mm src/platform/IosAppIcon.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(Photon PRIVATE "-framework Photos" "-framework PhotosUI" "-framework UniformTypeIdentifiers")
     # Background jobs; FFmpeg's VideoToolbox encoder.
     target_sources(Photon PRIVATE src/platform/IosBackground.mm)

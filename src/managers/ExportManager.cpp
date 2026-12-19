@@ -1,5 +1,6 @@
 #include "../engine/RawDecode.h"
 #include "ExportManager.h"
+#include "../platform/Background.h"
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
@@ -120,6 +121,11 @@ void ExportManager::startExport(const QStringList& paths,
   m_watcher.setFuture(QtConcurrent::run([this, paths, folder, format, quality,
                                          bitDepth, colorSpace,
                                          denoiseEngine]() {
+    // Keeps going with the screen locked (iOS).
+    const photon::background::Activity activity(
+        paths.size() == 1 ? QStringLiteral("Exporting a photo")
+                          : QStringLiteral("Exporting %1 photos").arg(paths.size()),
+        [this]() { return double(progress()); }, [this]() { m_abortExport = true; });
     processExport(paths, folder, format, quality, bitDepth, colorSpace,
                   denoiseEngine);
   }));
@@ -133,6 +139,9 @@ void ExportManager::startVideoExport(const QString& path,
   const QString folder = localFolder(outputFolder);
   m_watcher.setFuture(QtConcurrent::run([this, path, folder, options]() {
     CrashReporter::setBreadcrumb(QString("video export %1").arg(path));
+    const photon::background::Activity activity(
+        QStringLiteral("Exporting a video"), [this]() { return double(progress()); },
+        [this]() { m_abortExport = true; });
     const QString name = photon::photo::displayName(path);
     setCurrent(name, QStringLiteral("Rendering video"), 0.0f);
     if (!QDir().mkpath(folder)) {
@@ -382,30 +391,33 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
   // Compose and encode.
   const ev::Composer composer(std::move(steps), canvas, ev::Timing(),
                               options.pill, options.showLine);
+  // A hardware encoder can fail mid-way (iOS: VideoToolbox once the app is
+  // in the background): the clip is encoded again in software.
   photon::video::Encoder encoder;
   QString error;
-  if (!encoder.open(outPath, canvas, composer.fps(), &error)) {
-    log(QString("video: %1").arg(error), PHOTON_ERROR);
-    return false;
-  }
   const int frames = composer.frameCount();
-  for (int i = 0; i < frames; ++i) {
-    if (m_abortExport) {
-      encoder.finish(nullptr);
-      QFile::remove(outPath);
-      return false;
-    }
-    if (!encoder.write(composer.frame(i), &error)) {
+  for (bool softwareOnly : {false, true}) {
+    if (!encoder.open(outPath, canvas, composer.fps(), &error, softwareOnly)) {
       log(QString("video: %1").arg(error), PHOTON_ERROR);
-      encoder.finish(nullptr);
-      QFile::remove(outPath);
       return false;
     }
-    if (i % 10 == 0) setProgress(0.5f + 0.5f * float(i) / float(frames));
-  }
-  if (!encoder.finish(&error)) {
-    log(QString("video: %1").arg(error), PHOTON_ERROR);
-    return false;
+    bool ok = true;
+    for (int i = 0; i < frames && ok; ++i) {
+      if (m_abortExport) {
+        encoder.finish(nullptr);
+        QFile::remove(outPath);
+        return false;
+      }
+      ok = encoder.write(composer.frame(i), &error);
+      if (ok && i % 10 == 0) setProgress(0.5f + 0.5f * float(i) / float(frames));
+    }
+    if (ok) ok = encoder.finish(&error);
+    else encoder.finish(nullptr);
+    if (ok) break;
+    QFile::remove(outPath);
+    log(QString("video: %1 (%2)").arg(error, encoder.encoderName()), PHOTON_ERROR);
+    if (softwareOnly || !encoder.isHardware()) return false;
+    log("video: encoding again in software", PHOTON_WARNING);
   }
   log(QString("video: wrote %1 (%2 steps, %3 frames, %4x%5, %6)")
           .arg(outPath)

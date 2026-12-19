@@ -12,14 +12,21 @@ import Main
 T.Dialog {
     id: root
     popupType: T.Popup.Item
-    anchors.centerIn: T.Overlay.overlay
+    // In window coordinates (x / y below), wherever it is declared.
+    parent: T.Overlay.overlay
+    anchors.centerIn: fullScreen ? undefined : T.Overlay.overlay
     modal: true
     closePolicy: T.Popup.CloseOnEscape
     padding: 0
     // Phones (overlay under 640 px): the whole screen.
     readonly property bool fullScreen: T.Overlay.overlay ? T.Overlay.overlay.width < 640 : false
     width: fullScreen ? T.Overlay.overlay.width : Math.min(560, T.Overlay.overlay ? T.Overlay.overlay.width - 40 : 560)
-    height: fullScreen ? T.Overlay.overlay.height : Math.min(620, T.Overlay.overlay ? T.Overlay.overlay.height - 60 : 620)
+    // Full screen keeps out of the status bar and the home indicator (iOS
+    // draws edge to edge; the margins are 0 elsewhere).
+    readonly property var safe: T.Overlay.overlay ? T.Overlay.overlay.SafeArea.margins : null
+    x: 0
+    y: fullScreen && safe ? safe.top : 0
+    height: fullScreen ? T.Overlay.overlay.height - (safe ? safe.top + safe.bottom : 0) : Math.min(620, T.Overlay.overlay ? T.Overlay.overlay.height - 60 : 620)
 
     title: "Select a folder"
     header: null  // the title is drawn in contentItem (styles add their own otherwise)

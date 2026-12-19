@@ -2,7 +2,8 @@
 # Cross-builds Photon's C libraries for iOS (arm64) on macOS into a prefix,
 # static, with pkg-config files the main CMake reads as on the desktop: LibRaw,
 # lcms2, libtiff, libjpeg-turbo, x264, a minimal FFmpeg and OpenCV (the
-# modules Photon uses). The iOS twin of android/build-deps.sh.
+# modules Photon uses), and MoltenVK (Vulkan on Metal, device only: GPU
+# compute and ncnn). The iOS twin of android/build-deps.sh.
 #   build-deps.sh <sdk> <prefix>      sdk: iphoneos | iphonesimulator
 set -euo pipefail
 
@@ -20,6 +21,10 @@ JPEG=3.2.0
 FFMPEG=7.1.1
 X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55  # stable branch, 2025-06-08
 OPENCV=4.13.0
+# MoltenVK's release has no simulator slice in its iOS archive: the
+# simulator build runs the compute paths on the CPU.
+MOLTENVK=1.4.2
+MOLTENVK_SHA256=b5d947b1660e6e9fed40b9cd2387e160aaab9e80b775c0cef7e14059405178c1
 
 # The simulator is x86_64 (run by Rosetta on Apple silicon): Qt's prebuilt
 # iOS libraries have no arm64 simulator slice.
@@ -81,8 +86,9 @@ fetch https://www.libraw.org/data/LibRaw-$LIBRAW.tar.gz
    --enable-static --disable-shared --disable-openmp --disable-examples --enable-jpeg --enable-zlib --disable-lcms --disable-jasper \
    && make -j"$JOBS" install)
 
-# x264 and a minimal FFmpeg for the edit video: the H.264 encoder, the MP4
-# muxer and swscale, as on Android. No autodetected system libraries.
+# x264 and a minimal FFmpeg for the edit video: the H.264 encoders (the
+# hardware VideoToolbox one first, libx264 as the fallback), the MP4 muxer and
+# swscale. No autodetected system libraries.
 fetch https://code.videolan.org/videolan/x264/-/archive/$X264/x264-$X264.tar.gz
 (cd x264-$X264 && autotools_env && AS="$CC" ./configure --host=$HOST --sysroot="$SYSROOT" --prefix="$PREFIX" \
    --enable-static --enable-pic --disable-cli --disable-opencl $([ -n "$NOASM" ] && echo --disable-asm) && make -j"$JOBS" install)
@@ -93,6 +99,7 @@ fetch https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.gz
    --pkg-config=pkg-config --enable-pic --enable-static --disable-shared --disable-autodetect \
    --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
    --disable-everything --enable-gpl --enable-libx264 --enable-encoder=libx264 \
+   --enable-videotoolbox --enable-encoder=h264_videotoolbox \
    --enable-muxer=mp4 --enable-protocol=file --enable-swscale \
    --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib" \
    && make -j"$JOBS" install)
@@ -106,14 +113,26 @@ cmake_build opencv-$OPENCV -DBUILD_LIST=core,imgproc,features2d,flann,calib3d,st
   -DWITH_OPENCL=OFF -DWITH_EIGEN=OFF -DWITH_LAPACK=OFF -DWITH_PROTOBUF=OFF -DWITH_FFMPEG=OFF -DWITH_AVFOUNDATION=OFF \
   -DWITH_ADE=OFF -DOPENCV_GENERATE_PKGCONFIG=OFF
 
+# MoltenVK (Apache-2.0): the static library; the Vulkan headers come from
+# Homebrew's vulkan-headers.
+if [ "$SDK" = iphoneos ]; then
+  curl -fsSL --retry 5 --retry-all-errors -o MoltenVK-ios.tar \
+    https://github.com/KhronosGroup/MoltenVK/releases/download/v$MOLTENVK/MoltenVK-ios.tar
+  echo "$MOLTENVK_SHA256  MoltenVK-ios.tar" | shasum -a 256 -c -
+  tar xf MoltenVK-ios.tar
+  cp MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a "$PREFIX/lib/"
+  mkdir -p "$PREFIX/share/licenses" && cp MoltenVK/LICENSE "$PREFIX/share/licenses/MoltenVK.txt"
+fi
+
 # Every library here is static, so each .pc lists its whole link line in Libs
-# (CMake reads only Libs).
+# (CMake reads only Libs). Apple frameworks are linked by CMakeLists.txt.
 PC=$PREFIX/lib/pkgconfig
 sed -i '' 's/^Libs: .*/Libs: -L${libdir} -lraw -ljpeg -lz -lm -lc++/; /^Libs.private/d; /^Requires.private/d' "$PC/libraw.pc"
 sed -i '' 's/^Libs: .*/Libs: -L${libdir} -ltiff -ljpeg -lz -lm/; /^Libs.private/d; /^Requires.private/d' "$PC/libtiff-4.pc"
 sed -i '' 's/^Libs: .*/Libs: -L${libdir} -llcms2 -lm/; /^Libs.private/d' "$PC/lcms2.pc"
 for f in libavcodec libavformat libavutil libswscale x264; do
   priv=$(sed -n 's/^Libs.private: *//p' "$PC/$f.pc")
+  priv=$(echo "$priv" | sed -E 's/-framework [A-Za-z]+//g')
   sed -i '' "s|^Libs: \(.*\)|Libs: \1 $priv|; /^Libs.private/d" "$PC/$f.pc"
 done
 OCV_LIBS="-lopencv_stitching -lopencv_calib3d -lopencv_features2d -lopencv_flann -lopencv_imgproc -lopencv_core"

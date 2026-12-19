@@ -8,15 +8,26 @@ import Main
 // exporting it.
 T.Dialog {
     id: root
-    anchors.centerIn: T.Overlay.overlay
+    // In window coordinates (x / y below), wherever it is declared.
+    parent: T.Overlay.overlay
+    anchors.centerIn: fullScreen ? undefined : T.Overlay.overlay
     modal: true
     focus: true  // Android Back closes it (else it closes the app)
     closePolicy: T.Popup.CloseOnEscape
     padding: 0
     // Phones (overlay under 640 px): the whole screen.
     readonly property bool fullScreen: T.Overlay.overlay ? T.Overlay.overlay.width < 640 : false
+    // Full screen keeps out of the status bar and the home indicator (iOS draws
+    // edge to edge; the margins are 0 elsewhere).
+    readonly property var safe: T.Overlay.overlay ? T.Overlay.overlay.SafeArea.margins : null
+    x: 0
+    y: fullScreen && safe ? safe.top : 0
     width: fullScreen ? T.Overlay.overlay.width : Math.min(1100, T.Overlay.overlay ? T.Overlay.overlay.width - 40 : 1100)
-    height: fullScreen ? T.Overlay.overlay.height : Math.min(760, T.Overlay.overlay ? T.Overlay.overlay.height - 60 : 760)
+    height: fullScreen ? T.Overlay.overlay.height - (safe ? safe.top + safe.bottom : 0)
+                       : Math.min(760, T.Overlay.overlay ? T.Overlay.overlay.height - 60 : 760)
+
+    // Phones: two options per row, sized from the dialog (12 px margins, 8 px gap).
+    readonly property real cellWidth: fullScreen ? Math.floor((width - 24 - 8) / 2) : -1
 
     property string photoPath: ""
     property string outputFolder: ""
@@ -103,14 +114,14 @@ T.Dialog {
 
         Item {
             Layout.fillWidth: true
-            implicitHeight: header.implicitHeight + 24
+            implicitHeight: header.implicitHeight + (root.fullScreen ? 16 : 24)
 
             ColumnLayout {
                 id: header
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 12
+                anchors.margins: root.fullScreen ? 8 : 12
                 spacing: 2
 
                 Text {
@@ -120,6 +131,7 @@ T.Dialog {
                 }
 
                 Text {
+                    visible: !root.fullScreen  // phones: the room goes to the preview
                     text: "The edit applied step by step, then a before/after slider. The preview is rendered at reduced resolution; the export uses the full photo."
                     color: Theme.mutedFg
                     font: Theme.fontSmall
@@ -148,7 +160,7 @@ T.Dialog {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: !root.fullScreen
-                Layout.preferredHeight: root.fullScreen ? Math.round(root.height * 0.4) : -1
+                Layout.preferredHeight: root.fullScreen ? Math.round(root.height * 0.36) : -1
                 spacing: 8
 
                 Rectangle {
@@ -276,8 +288,16 @@ T.Dialog {
                         width: parent.width
                         spacing: 12
 
+                        // Phones: two choices per row.
+                        GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.fullScreen ? 2 : 1
+                        rowSpacing: root.fullScreen ? 8 : 12
+                        columnSpacing: 8
+
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: root.cellWidth
                             spacing: 5
                             Text { text: "Aspect ratio"; color: Theme.mutedFg; font: Theme.fontSmall }
                             PhotonComboBox {
@@ -292,6 +312,7 @@ T.Dialog {
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: root.cellWidth
                             spacing: 5
                             Text { text: "Resolution"; color: Theme.mutedFg; font: Theme.fontSmall }
                             PhotonComboBox {
@@ -306,6 +327,7 @@ T.Dialog {
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: root.cellWidth
                             spacing: 5
                             Text { text: "Label style"; color: Theme.mutedFg; font: Theme.fontSmall }
                             PhotonComboBox {
@@ -320,6 +342,7 @@ T.Dialog {
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: root.cellWidth
                             spacing: 5
                             Text { text: "Label shape"; color: Theme.mutedFg; font: Theme.fontSmall }
                             PhotonComboBox {
@@ -334,6 +357,7 @@ T.Dialog {
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: root.cellWidth
                             spacing: 5
                             Text { text: "Label position"; color: Theme.mutedFg; font: Theme.fontSmall }
                             PhotonComboBox {
@@ -347,9 +371,11 @@ T.Dialog {
                         }
 
                         PhotonCheckbox {
+                            Layout.alignment: Qt.AlignBottom
                             text: "Show slider line"
                             checked: EditVideo.showLine
                             onToggled: EditVideo.showLine = checked
+                        }
                         }
 
                         ColumnLayout {

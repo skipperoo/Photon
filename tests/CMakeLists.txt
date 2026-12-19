@@ -41,6 +41,8 @@ add_executable(tst_RawEngine
  ../src/engine/LensFun.h
  ../src/engine/VulkanComputeContext.cpp
  ../src/engine/VulkanComputeContext.h
+ ../src/platform/Background.cpp
+ ../src/platform/Background.h
     ../src/managers/PreviewManager.cpp
     ../src/managers/PreviewManager.h
     ../src/managers/CrashReporter.cpp
@@ -132,6 +134,7 @@ add_executable(tst_AppStateManager
     auto/tst_AppStateManager.cpp
     ../src/managers/AppStateManager.cpp
     ../src/platform/Haptics.cpp
+    ../src/platform/Background.cpp
     ../src/managers/AppStateManager.h
     ../src/engine/CameraLook.cpp
     ../src/engine/CameraLook.h
@@ -167,6 +170,8 @@ add_executable(tst_AppStateManager
  ../src/engine/GpuChromaFilter.h
  ../src/engine/VulkanComputeContext.cpp
  ../src/engine/VulkanComputeContext.h
+ ../src/platform/Background.cpp
+ ../src/platform/Background.h
 )
 
 if(WIN32)
@@ -367,6 +372,8 @@ add_executable(tst_AiSegmenter
     ../src/engine/GpuChromaFilter.h
     ../src/engine/VulkanComputeContext.cpp
     ../src/engine/VulkanComputeContext.h
+    ../src/platform/Background.cpp
+    ../src/platform/Background.h
     ../src/engine/Mask.cpp
     ../src/engine/Mask.h
     ../src/managers/LogManager.cpp

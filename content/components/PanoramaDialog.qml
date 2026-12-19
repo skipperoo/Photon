@@ -8,7 +8,9 @@ import Main
 T.Dialog {
     id: root
     popupType: T.Popup.Item
-    anchors.centerIn: T.Overlay.overlay
+    // In window coordinates (x / y below), wherever it is declared.
+    parent: T.Overlay.overlay
+    anchors.centerIn: fullScreen ? undefined : T.Overlay.overlay
     modal: true
     // Esc / outside clicks cannot close it while a stitch runs (Cancel stops it).
     closePolicy: Panorama.busy ? T.Popup.NoAutoClose : T.Popup.CloseOnEscape
@@ -16,7 +18,12 @@ T.Dialog {
     // Phones (overlay under 640 px): the whole screen.
     readonly property bool fullScreen: T.Overlay.overlay ? T.Overlay.overlay.width < 640 : false
     width: fullScreen ? T.Overlay.overlay.width : Math.min(1000, T.Overlay.overlay ? T.Overlay.overlay.width - 40 : 1000)
-    height: fullScreen ? T.Overlay.overlay.height : Math.min(660, T.Overlay.overlay ? T.Overlay.overlay.height - 60 : 660)
+    // Full screen keeps out of the status bar and the home indicator (iOS
+    // draws edge to edge; the margins are 0 elsewhere).
+    readonly property var safe: T.Overlay.overlay ? T.Overlay.overlay.SafeArea.margins : null
+    x: 0
+    y: fullScreen && safe ? safe.top : 0
+    height: fullScreen ? T.Overlay.overlay.height - (safe ? safe.top + safe.bottom : 0) : Math.min(660, T.Overlay.overlay ? T.Overlay.overlay.height - 60 : 660)
 
     property int photoCount: 0
     property string previewSource: ""

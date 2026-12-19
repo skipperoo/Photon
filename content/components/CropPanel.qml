@@ -541,8 +541,9 @@ Control {
                     }
                 }
 
-                // Bottom spacer
-                Item { Layout.fillHeight: true }
+                // Bottom spacer (phones: clear of the home indicator; the tool
+                // row, which pads for it, is hidden while cropping)
+                Item { Layout.fillHeight: true; Layout.preferredHeight: window.phoneLayout ? window.safeBottom : 0 }
             }
         }
     }

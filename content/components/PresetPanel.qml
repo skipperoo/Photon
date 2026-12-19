@@ -17,6 +17,10 @@ Rectangle {
     border.width: 0
 
     // Left border
+    // No hover on touch screens: the row buttons that appear on hover there
+    // are always shown.
+    readonly property bool touchUi: window.phoneLayout || Qt.platform.os === "android" || Qt.platform.os === "ios"
+
     Rectangle { visible: !window.phoneLayout; anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }  // phones: no frame
 
     property var viewport: null
@@ -323,7 +327,7 @@ Rectangle {
                 visible: !folderHover.hovered
             }
             HeaderButton {
-                visible: folderHover.hovered
+                visible: folderHover.hovered || fh.panel.touchUi
                 icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                 tip: "Folder options"
                 onClicked: fh.panel.openFolderMenu(fh.scope, fh.folder)
@@ -405,14 +409,14 @@ Rectangle {
                 }
             }
             HeaderButton {
-                visible: row.scope === "global" && (row.favorite || rowHover.hovered)
+                visible: row.scope === "global" && (row.favorite || rowHover.hovered || row.panel.touchUi)
                 icon.source: "qrc:/Main/assets/icons/star.svg"
                 active: row.favorite
                 tip: row.favorite ? "Remove from favorites" : "Add to favorites"
                 onClicked: PresetManager.setFavorite(row.folder, row.name, !row.favorite)
             }
             HeaderButton {
-                visible: rowHover.hovered
+                visible: rowHover.hovered || row.panel.touchUi
                 icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                 tip: "Preset options"
                 onClicked: row.panel.openPresetMenu(row.scope, row.folder, row.name)

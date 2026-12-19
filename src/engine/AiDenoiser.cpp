@@ -1,4 +1,5 @@
 #include "AiDenoiser.h"
+#include "../platform/Background.h"
 #include "ColorSpace.h"
 #include "DeviceMemory.h"
 #include "PhotoId.h"
@@ -734,7 +735,10 @@ class Engine {
     if (!ensureLocked()) return false;
     ModelNet& n = net(m);
     if (!n.cpu) return false;
-    return runOn(n.useGpu ? *n.gpu : *n.cpu, m, in, out);
+    // The GPU only in the foreground (iOS refuses it in the background); a
+    // tile it fails (the app just left the foreground) runs on the CPU.
+    if (n.useGpu && photon::background::gpuAllowed() && runOn(*n.gpu, m, in, out)) return true;
+    return runOn(*n.cpu, m, in, out);
   }
 
   // The Vulkan device for other ncnn models (segmentation), following the
@@ -774,10 +778,13 @@ class Engine {
     if (best < 0) return -1;
     // Auto: a discrete GPU only. An integrated one ran the segmentation
     // models 2x slower than the CPU (UHD 630: ISNet 3.3 s vs 1.5 s), after
-    // ~6 s of pipeline compilation.
+    // ~6 s of pipeline compilation. Not on iOS: Apple's GPUs are integrated
+    // (unified memory) and the phone's CPU is the scarcer resource.
+#ifndef Q_OS_IOS
     if (wanted.isEmpty() && forced != QLatin1String("gpu") &&
         ncnn::get_gpu_info(best).type() != 0)
       return -1;
+#endif
     if (release) m_releaseHooks.push_back(release);
     if (name) *name = QString::fromUtf8(ncnn::get_gpu_info(best).device_name());
     return best;

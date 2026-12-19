@@ -1,4 +1,6 @@
 #include "AppStateManager.h"
+#include "../platform/Background.h"
+#include <atomic>
 #ifdef Q_OS_IOS
 #include "../platform/IosPhotos.h"
 #endif
@@ -73,7 +75,7 @@ void AppStateManager::detectGpus() {
   m_availableGpus.clear();
   m_availableGpus.append("Auto");
 
-#ifndef PHOTON_NO_VULKAN  // iOS: Metal only, "Auto" is the one choice
+#if !defined(PHOTON_NO_VULKAN) || defined(PHOTON_MOLTENVK)  // iOS: MoltenVK's device
   VkInstance instance = VK_NULL_HANDLE;
   VkInstanceCreateInfo createInfo = {};
   createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -255,6 +257,10 @@ void AppStateManager::importPhotos(const QList<QUrl>& urls) {
   }
   emit importProgress(0, int(urls.size()));
   (void)QtConcurrent::run([this, urls, album]() {
+    std::atomic<int> done{0};
+    const photon::background::Activity activity(
+        QStringLiteral("Importing %1 photos").arg(urls.size()),
+        [&done, total = urls.size()]() { return double(done) / double(total); });
     int imported = 0;
     QStringList failed;
     for (int i = 0; i < urls.size(); ++i) {
@@ -276,6 +282,7 @@ void AppStateManager::importPhotos(const QList<QUrl>& urls) {
         LogManager::instance()->log(
             QStringLiteral("[ AppStateManager.cpp ] - import failed: %1 -> %2").arg(source, target));
       }
+      done = i + 1;
       emit importProgress(i + 1, int(urls.size()));
     }
     LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - imported %1 of %2 photos into %3")

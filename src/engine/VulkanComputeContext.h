@@ -83,6 +83,14 @@ private:
     VulkanComputeContext() = default;
     ~VulkanComputeContext() { cleanup(); }
 
+    // The device functions, queue and command pool, once the device is set.
+    bool finishInit();
+    // iOS: an instance and device of our own on MoltenVK.
+    bool createStandaloneDevice();
+
+    std::mutex m_initMutex;
+    bool m_ownsDevice = false;
+    bool m_standaloneFailed = false;
     VkInstance m_instance = VK_NULL_HANDLE;
     VkPhysicalDevice m_physDevice = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;

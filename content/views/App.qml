@@ -27,7 +27,8 @@ Window {
     Loader {
         anchors.fill: parent
         anchors.topMargin: parent.SafeArea.margins.top
-        anchors.bottomMargin: parent.SafeArea.margins.bottom
+        // The bottom inset is AppContent's (window.safeBottom): phone bars
+        // reach the screen's edge and pad themselves.
         anchors.leftMargin: parent.SafeArea.margins.left
         anchors.rightMargin: parent.SafeArea.margins.right
         active: !RemoteSession.active

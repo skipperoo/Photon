@@ -55,6 +55,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            bottomMargin: window.safeBottom  // clear of the home indicator
             spacing: 4
             model: root.albums
             boundsBehavior: Flickable.StopAtBounds

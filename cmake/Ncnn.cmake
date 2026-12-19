@@ -16,9 +16,10 @@ set(PHOTON_NCNN_SHA256
     "699d9acc67489eee0993a551ca1ebc247bbf0f4e33babe1dec810e6a9a52b988")
 
 # Library-only build: no tools, examples, benchmark, tests, bindings or install.
-# Without Photon's Vulkan (iOS) ncnn runs on the CPU, without OpenMP
-# (Apple's clang has none).
-if(PHOTON_ENABLE_VULKAN)
+# iOS: Vulkan through MoltenVK, linked statically (Vulkan_LIBRARY, see
+# CMakeLists.txt; ncnn's simplevk falls back to it on Apple), or the CPU
+# without it (the simulator); no OpenMP (Apple's clang has none).
+if(PHOTON_ENABLE_VULKAN OR PHOTON_MOLTENVK_LIBRARY)
     set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
     set(NCNN_SIMPLEVK ON CACHE BOOL "" FORCE)
 else()

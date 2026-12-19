@@ -30,6 +30,10 @@ Rectangle {
     // Phones in portrait (and any window as narrow): the phone UI, with a
     // top bar, an albums home, bottom sheets and a row of tools.
     readonly property bool phoneLayout: compactLayout
+    // The home indicator's strip (iOS; 0 elsewhere and in remote sessions):
+    // phone bars at the bottom extend under it and pad their content by it,
+    // the other layouts stay above it.
+    readonly property real safeBottom: SafeArea.margins.bottom
     // An album's title: imported albums are named by date (yyyy-MM-dd).
     function albumTitle(folder) {
         const name = folder.substring(folder.lastIndexOf("/") + 1)
@@ -866,6 +870,7 @@ Rectangle {
         StackLayout {
             id: mainStack
             anchors.fill: parent
+            anchors.bottomMargin: window.phoneLayout ? 0 : window.safeBottom
             currentIndex: {
                 switch (AppState.currentView) {
                     case AppState.ViewState.Welcome: return window.phoneLayout ? 4 : 0
@@ -1074,9 +1079,10 @@ Rectangle {
                             visible: !phoneTopBar.cropping
                             // Shows what is on screen: the edit (eye) or the original (crossed out).
                             iconName: window.showOriginal ? "eye-off" : "eye"
-                            label: window.showOriginal ? "Showing the original" : "Hold to see the original"
+                            // A toggle (holding the photo is the momentary before / after).
+                            label: window.showOriginal ? "Show the edit" : "Show the original"
                             highlighted: window.showOriginal
-                            onPressedChanged: window.showOriginal = pressed
+                            onClicked: window.showOriginal = !window.showOriginal
                         }
                         PhoneIconButton {
                             visible: !phoneTopBar.cropping
@@ -1780,7 +1786,9 @@ Rectangle {
                             property bool holdingOriginal: false
                             pressAndHoldInterval: 700
                             onPressAndHold: {
-                                if (window.phoneLayout && developLayout.activeSidebar === 1 && !isDragging && !rawViewport.pickingWhiteBalance) {
+                                // Not while the eye button shows the original (the release would end it).
+                                if (window.phoneLayout && developLayout.activeSidebar === 1 && !isDragging
+                                        && !rawViewport.pickingWhiteBalance && !window.showOriginal) {
                                     holdingOriginal = true
                                     window.showOriginal = true
                                 }
@@ -2755,12 +2763,13 @@ Rectangle {
                                 Layout.row: 4
                                 Layout.column: 0
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 60
+                                Layout.preferredHeight: 60 + window.safeBottom
                                 color: Theme.background
                                 Rectangle { width: parent.width; height: 1; color: Theme.border }
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.topMargin: 2
+                                    anchors.bottomMargin: window.safeBottom
                                     spacing: 0
                                     Repeater {
                                         model: [

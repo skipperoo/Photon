@@ -557,6 +557,8 @@ Control {
             cellWidth: Math.max(1, Math.floor(parent.width / columns))
             cellHeight: root.phone ? cellWidth : Math.round(cellWidth * 400 / 440)
             clip: true
+            // Phones: the last row scrolls clear of the home indicator.
+            bottomMargin: root.phone && !root.selecting ? window.safeBottom : 0
 
             // Nothing to show: say why, and how to add photos.
             ColumnLayout {
@@ -861,12 +863,13 @@ Control {
         Rectangle {
             visible: root.phone && root.selecting
             Layout.fillWidth: true
-            Layout.preferredHeight: 60
+            Layout.preferredHeight: 60 + window.safeBottom
             color: Theme.background
             Rectangle { width: parent.width; height: 1; color: Theme.border }
             RowLayout {
                 anchors.fill: parent
                 anchors.topMargin: 2
+                anchors.bottomMargin: window.safeBottom
                 spacing: 0
                 PhoneIconButton {
                     Layout.fillWidth: true; Layout.fillHeight: true

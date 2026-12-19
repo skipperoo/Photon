@@ -1,4 +1,5 @@
 #include "AiSegmenter.h"
+#include "../platform/Background.h"
 #include "DeviceMemory.h"
 
 #include <QCryptographicHash>
@@ -382,7 +383,8 @@ class Engine {
                  const char* inName, const ncnn::Mat& in, const char* outName,
                  ncnn::Mat& out, QString* error) {
     if (!load(m, files, decoder, error)) return false;
-    if (m.gpu && !m.gpuFailed) {
+    // The GPU only in the foreground (iOS refuses it in the background).
+    if (m.gpu && !m.gpuFailed && photon::background::gpuAllowed()) {
       ncnn::Extractor ex = m.gpu->create_extractor();
       ex.input(inName, in);
       if (ex.extract(outName, out) == 0 && finite(out)) return true;

@@ -45,6 +45,16 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <!-- Exports and imports keep running with the screen locked (continued
+         processing tasks, src/platform/IosBackground.mm) -->
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>${MACOSX_BUNDLE_GUI_IDENTIFIER}.job.*</string>
+    </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>processing</string>
+    </array>
     <!-- Exports are added to Photos (add-only access) -->
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Photon saves your exported photos and videos to Photos.</string>

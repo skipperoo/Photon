@@ -47,6 +47,7 @@ class QVulkanInstance;
 #include "managers/LogManager.h"
 #include "managers/SystemMemory.h"
 #include "engine/DeviceMemory.h"
+#include "platform/Background.h"
 #include "managers/KeyTracker.h"
 #include "managers/PresetManager.h"
 #include "managers/RemoteSession.h"
@@ -307,6 +308,11 @@ int main(int argc, char* argv[]) {
   if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) QQuickStyle::setStyle("Fusion");
 #endif
   QApplication app(argc, argv);
+  // iOS: no GPU work once the app is in the background (Background.h).
+  QObject::connect(&app, &QGuiApplication::applicationStateChanged, [](Qt::ApplicationState state) {
+    photon::background::setForeground(state != Qt::ApplicationSuspended &&
+                                      state != Qt::ApplicationHidden);
+  });
 
   // One Photon per user. A later launch shows the running one's window; a
   // server started while the desktop app is open takes its place (the app

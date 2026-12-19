@@ -38,10 +38,17 @@ option(PHOTON_ENABLE_AI_DENOISE "Build AI denoise (ncnn + RawNIND model)" ON)
 # Network: the single-instance socket (and remote mode); Widgets: the tray icon.
 find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 ShaderTools Gui Concurrent GuiPrivate Network Widgets)
 # Vulkan: Qt's renderer and the GPU compute paths. Off on iOS (Qt renders
-# with Metal there; the compute paths fall back to the CPU): only the Vulkan
-# headers are used, for the types in the compute code's interfaces.
+# with Metal there): the compute paths (VulkanComputeContext, ncnn) run on
+# MoltenVK when ios/build-deps.sh put it in the prefix (device builds), else
+# on the CPU.
 if(IOS)
     set(PHOTON_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
+    find_library(PHOTON_MOLTENVK_LIBRARY NAMES MoltenVK)
+    if(PHOTON_MOLTENVK_LIBRARY)
+        # ncnn links it statically too (its simplevk fallback on Apple).
+        set(Vulkan_LIBRARY ${PHOTON_MOLTENVK_LIBRARY})
+        message(STATUS "[ CMakeLists.txt ] - MoltenVK: ${PHOTON_MOLTENVK_LIBRARY}")
+    endif()
 endif()
 option(PHOTON_ENABLE_VULKAN "Vulkan renderer and GPU compute" ON)
 if(PHOTON_ENABLE_VULKAN)
@@ -171,6 +178,8 @@ qt_add_executable(Photon
     src/components/MaskTexture.h
     src/engine/VulkanComputeContext.cpp
     src/engine/VulkanComputeContext.h
+    src/platform/Background.cpp
+    src/platform/Background.h
     src/engine/patch_search.comp
     src/engine/Panorama.cpp
     src/engine/Panorama.h
@@ -289,6 +298,8 @@ qt_add_qml_module(Photon
         src/engine/Panorama.h
         src/engine/VulkanComputeContext.cpp
         src/engine/VulkanComputeContext.h
+        src/platform/Background.cpp
+        src/platform/Background.h
         src/managers/AppStateManager.cpp
         src/managers/AppStateManager.h
         src/managers/ThumbnailProvider.cpp
@@ -492,6 +503,17 @@ if(IOS)
     target_sources(Photon PRIVATE src/platform/IosPhotos.mm src/platform/IosPhotos.h src/platform/IosHaptics.mm)
     set_source_files_properties(src/platform/IosPhotos.mm src/platform/IosHaptics.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(Photon PRIVATE "-framework Photos" "-framework PhotosUI" "-framework UniformTypeIdentifiers")
+    # Background jobs; FFmpeg's VideoToolbox encoder.
+    target_sources(Photon PRIVATE src/platform/IosBackground.mm)
+    set_source_files_properties(src/platform/IosBackground.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(Photon PRIVATE "-framework BackgroundTasks" "-framework VideoToolbox"
+        "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
+    if(PHOTON_MOLTENVK_LIBRARY)
+        target_compile_definitions(Photon PRIVATE PHOTON_MOLTENVK=1)
+        target_link_libraries(Photon PRIVATE ${PHOTON_MOLTENVK_LIBRARY} "-framework Metal"
+            "-framework QuartzCore" "-framework IOSurface" "-framework CoreGraphics"
+            "-framework Foundation" "-framework UIKit")
+    endif()
 endif()
 
 if(WIN32)

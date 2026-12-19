@@ -111,6 +111,13 @@ void blendRgb16(const ushort* plain, const ushort* product, ushort* dst,
 // `aiColor` (AI + full colour pass) may be null: then colour follows luma.
 void blendDenoised(const ushort* plain, const ushort* ai, const ushort* aiColor,
                    ushort* dst, size_t pixelCount, float luma, float color);
+// blendDenoised with `product` at any size: its rows are resampled
+// (resampleRgb16's filter) as they are blended, never the whole image.
+// `dst` may be `plain`.
+void blendDenoisedResampled(const ushort* plain, ushort* dst, int width, int height,
+                            const Product& product, float luma, float color);
+// `product` resampled to width x height (resampleRgb16).
+std::shared_ptr<Product> resizedProduct(const Product& product, int width, int height);
 
 // --- Disk cache --------------------------------------------------------------
 

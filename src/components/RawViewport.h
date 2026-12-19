@@ -1042,9 +1042,12 @@ class RawViewport : public QQuickItem {
   QSharedPointer<QQuickItemGrabResult> m_colorGrab;
   QPointF m_panOffset = QPointF(0, 0);
   QRectF m_imageRect;
-  // The normalized part of the image the current texture covers (render
-  // thread; a partial denoise result covers a sub-rectangle).
-  QRectF m_textureRoi{0, 0, 1, 1};
+  // The detail layer (render thread): the normalized part of the image it
+  // covers (empty: none), whether it is a preview denoise result (else a
+  // full-resolution tile of the visible part), and whether to cut it again.
+  QRectF m_detailRoi;
+  bool m_detailDenoise = false;
+  bool m_detailDirty = false;
   bool m_imageDirty = false;
   bool m_textureDirty = false;
   bool m_showingPreview = false;
@@ -1060,4 +1063,5 @@ class RawViewport : public QQuickItem {
   void updateMaskDetail();
   QPointF viewToFrame(qreal x, qreal y) const;
   QTimer m_maskDetailTimer;
+  QTimer m_resolutionTimer;
 };

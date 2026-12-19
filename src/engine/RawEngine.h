@@ -845,6 +845,16 @@ class RawEngine : public QObject {
   // partial denoise result covers less than the whole).
   QImage getProcessedImage(QImage::Format format = QImage::Format_Invalid,
                            bool* busy = nullptr, QRectF* roi = nullptr);
+  // The viewport's half-float texture: `region` (normalised, empty = all)
+  // of the displayed source, box-averaged by the largest whole step that
+  // keeps its long edge at least `minLongEdge` (0: full resolution).
+  // `Denoised`: the finished preview denoise result instead (whole, its own
+  // region; null without one). Never waits (`busy`, as getProcessedImage).
+  // `roi`: the
+  // part of the image returned; `sourceSize`: the whole source's size.
+  enum class DisplayLayer { Source, Denoised };
+  QImage displayTexture(const QRectF& region, int minLongEdge, DisplayLayer layer, bool* busy,
+                        QRectF* roi, QSize* sourceSize);
 
   QVariantMap currentSettings() const;
 
@@ -1335,6 +1345,21 @@ class RawEngine : public QObject {
   // With m_processorMutex held: write plain + amount * (product - plain)
   // into m_processedImage (captures the plain pixels on first use).
   void applyAiBlendLocked();
+  // The buffer the viewport shows (m_processorMutex held). `pending`: the
+  // develop source is not built and `mayDecode` is false.
+  struct DisplaySource {
+    const ushort* data = nullptr;
+    int width = 0;
+    int height = 0;
+    int channels = 3;
+    QRectF roi{0, 0, 1, 1};
+    bool pending = false;
+    bool denoised = false;  // the preview denoise result
+  };
+  DisplaySource displaySourceLocked(bool withDenoised, bool mayDecode);
+  // Low memory: swaps the AI product for one at the source's size (the
+  // cached full-size one, or a smaller copy), in a worker.
+  void matchAiProductSize();
   // Builds m_processedImage from the unpacked RAW (seconds at full size);
   // m_processorMutex held. False when LibRaw fails.
   bool ensureProcessedImageLocked();
@@ -1350,10 +1375,6 @@ class RawEngine : public QObject {
   std::shared_ptr<photon::ai::Product> m_aiProduct;
   QString m_aiProductSource;
   std::vector<ushort> m_aiPlain;   // plain pixels of m_processedImage
-  std::vector<ushort> m_aiScaled;  // product resampled to m_processedImage
-  std::vector<ushort> m_aiScaledColor;  // colour product, same size
-  int m_aiScaledW = 0;
-  int m_aiScaledH = 0;
   // Blend wanted by the GUI thread / blend currently in m_processedImage.
   // Atomic: applyAiBlendLocked() may run on the render or load thread.
   // GPU preview tone mask: computed (debounced, on a worker) for the
@@ -1457,6 +1478,7 @@ class RawEngine : public QObject {
   bool m_cameraLookFitting = false;
   QFuture<void> m_histogramFuture;
   QFuture<void> m_processFuture;  // requestProcessedImage()
+  QFuture<void> m_aiResizeFuture;  // matchAiProductSize(), under m_processFutureMutex
   QMutex m_processFutureMutex;    // render thread and GUI thread start it
 
   // Debounce timer for preview refresh (avoid piling up heavy tasks)

@@ -717,13 +717,16 @@ RawEngine::RawEngine(QObject* parent)
         m_aiTargetColor = wantsAiDenoise() ? m_denoiseColor / 100.0f : 0.0f;
         {
           // Short: the panel line is narrow. "AI · Linear · GPU"
+          // The device only when the model ran now (a cached result: none).
           const photon::ai::Model model = r.product->model;
-          const bool gpu = photon::ai::deviceDescription(model).startsWith(
-              QLatin1String("GPU"));
-          setAiStatus(QStringLiteral("AI · %1 · %2")
-                          .arg(QLatin1String(photon::ai::modelName(model)),
-                               gpu ? QStringLiteral("GPU")
-                                   : QStringLiteral("CPU")));
+          const QString device = photon::ai::deviceDescription(model);
+          const QString name = QLatin1String(photon::ai::modelName(model));
+          setAiStatus(device.isEmpty()
+                          ? QStringLiteral("AI · %1").arg(name)
+                          : QStringLiteral("AI · %1 · %2")
+                                .arg(name, device.startsWith(QLatin1String("GPU"))
+                                               ? QStringLiteral("GPU")
+                                               : QStringLiteral("CPU")));
         }
         if (m_hasDenoisedResult) clearDenoisedResult();
         scheduleAiBlend();

@@ -775,19 +775,29 @@ class Engine {
 
   bool has(Model m) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return ensureLocked() && net(m).cpu != nullptr;
+    return ensureLocked() && !net(m).bin.isEmpty();
   }
 
   QString fingerprint(Model m) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return ensureLocked() && net(m).cpu ? net(m).fingerprint : QString();
+    return ensureLocked() && !net(m).bin.isEmpty() ? net(m).fingerprint : QString();
   }
 
+  // Empty until the model has run (its device is chosen then).
   QString device(Model m) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!ensureLocked() || !net(m).cpu) return QString();
+    if (!ensureLocked() || !net(m).netsTried || !(net(m).cpu || net(m).gpu)) return QString();
     return net(m).useGpu ? QStringLiteral("GPU: ") + m_gpuName
                          : QStringLiteral("CPU");
+  }
+
+  // Low memory: the nets go once a photo is done (~1 GB with the GPU's
+  // pools and pipelines on an iPhone); the next run builds them again.
+  void releaseAfterJob() {
+    if (!photon::lowMemoryDevice()) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    releaseNets();
+    log(QStringLiteral("models released, app memory %1 MB").arg(photon::appFootprint() >> 20));
   }
 
   static int tileSide() { return kTile; }
@@ -799,10 +809,17 @@ class Engine {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!ensureLocked()) return false;
     ModelNet& n = net(m);
-    if (!n.cpu) return false;
+    if (!netsLocked(m)) return false;
     // The GPU only in the foreground (iOS refuses it in the background); a
     // tile it fails (the app just left the foreground) runs on the CPU.
     if (n.useGpu && photon::background::gpuAllowed() && runOn(*n.gpu, m, in, out)) return true;
+    if (!n.cpu) {  // dropped once the GPU passed its check (low memory)
+      n.cpu = std::make_unique<ncnn::Net>();
+      if (!loadNet(*n.cpu, n, false, -1)) {
+        n.cpu.reset();
+        return false;
+      }
+    }
     return runOn(*n.cpu, m, in, out);
   }
 
@@ -899,6 +916,7 @@ class Engine {
     std::unique_ptr<ncnn::Net> cpu;
     std::unique_ptr<ncnn::Net> gpu;
     bool useGpu = false;
+    bool netsTried = false;  // netsLocked() ran since the last release
   };
 
   ModelNet& net(Model m) { return m_nets[modelIndex(m)]; }
@@ -908,6 +926,7 @@ class Engine {
       n.gpu.reset();
       n.cpu.reset();
       n.useGpu = false;
+      n.netsTried = false;
     }
   }
 
@@ -1018,17 +1037,29 @@ class Engine {
                       QStringLiteral("-v%1-d%2")
                           .arg(kAlgorithmVersion)
                           .arg(photon::raw::kDevelopDecodeVersion);
-      n.cpu = std::make_unique<ncnn::Net>();
-      if (!loadNet(*n.cpu, n, false, -1)) {
-        log(QStringLiteral("failed to load the %1 model on the CPU")
-                .arg(QLatin1String(modelName(m))),
-            PHOTON_ERROR);
-        n.cpu.reset();
-        continue;
-      }
       ++loaded;
     }
-    if (loaded == 0) return false;
+    m_ok = loaded > 0;
+    return m_ok;
+  }
+
+  // The nets of one model, built on its first tile (a cached product needs
+  // only the files' fingerprint): the CPU net, and the GPU one when it is
+  // chosen, correct and faster. Low memory: the CPU net goes once the GPU
+  // passed (it is built again if a tile has to fall back).
+  bool netsLocked(Model m) {
+    ModelNet& n = net(m);
+    if (n.netsTried) return n.cpu || n.gpu;
+    n.netsTried = true;
+    if (n.bin.isEmpty()) return false;
+    n.cpu = std::make_unique<ncnn::Net>();
+    if (!loadNet(*n.cpu, n, false, -1)) {
+      log(QStringLiteral("failed to load the %1 model on the CPU")
+              .arg(QLatin1String(modelName(m))),
+          PHOTON_ERROR);
+      n.cpu.reset();
+      return false;
+    }
 
     // Environment override (diagnostics) wins over the Settings choice.
     const QString forced =
@@ -1037,25 +1068,21 @@ class Engine {
     if (forced == QLatin1String("cpu")) {
       // CPU only.
     } else if (forced == QLatin1String("gpu")) {
-      tryGpu(true, QString());
+      tryGpu(m, true, QString());
     } else if (pref.compare(QLatin1String("CPU"), Qt::CaseInsensitive) == 0) {
       // CPU only (Settings).
     } else if (pref.isEmpty() ||
                pref.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0) {
-      if (!kAutoUsesCpu) tryGpu(false, QString());
+      if (!kAutoUsesCpu) tryGpu(m, false, QString());
     } else {
-      tryGpu(true, pref);  // a specific GPU chosen in Settings
+      tryGpu(m, true, pref);  // a specific GPU chosen in Settings
     }
+    if (n.useGpu && photon::lowMemoryDevice()) n.cpu.reset();
 
-    for (const Model m : kModels) {
-      const ModelNet& n = net(m);
-      if (!n.cpu) continue;
-      log(QStringLiteral("%1 model loaded from %2, device: %3")
-              .arg(QLatin1String(modelName(m)), n.dir,
-                   n.useGpu ? QStringLiteral("GPU: ") + m_gpuName
-                            : QStringLiteral("CPU")));
-    }
-    m_ok = true;
+    log(QStringLiteral("%1 model loaded from %2, device: %3, app memory %4 MB")
+            .arg(QLatin1String(modelName(m)), n.dir,
+                 n.useGpu ? QStringLiteral("GPU: ") + m_gpuName : QStringLiteral("CPU"))
+            .arg(photon::appFootprint() >> 20));
     return true;
   }
 
@@ -1072,7 +1099,7 @@ class Engine {
 
   // forceGpu: keep the GPU even when it is slower (explicit choice);
   // wantedName: use the GPU with this Vulkan device name (empty = best).
-  void tryGpu(bool forceGpu, const QString& wantedName) {
+  void tryGpu(Model m, bool forceGpu, const QString& wantedName) {
     const QString marker = gpuCrashMarker();
     if (QFileInfo::exists(marker)) {
       log(QStringLiteral("GPU initialisation crashed in a previous session; "
@@ -1086,7 +1113,7 @@ class Engine {
       QFile f(marker);
       if (f.open(QIODevice::WriteOnly)) f.write("ncnn GPU init in progress\n");
     }
-    tryGpuUnguarded(forceGpu, wantedName);
+    tryGpuUnguarded(m, forceGpu, wantedName);
     QFile::remove(marker);  // survived: the GPU path is safe to try again
   }
 
@@ -1137,8 +1164,9 @@ class Engine {
 #endif
   }
 
-  void tryGpuUnguarded(bool forceGpu, const QString& wantedName) {
+  void tryGpuUnguarded(Model m, bool forceGpu, const QString& wantedName) {
 #if !NCNN_VULKAN
+    Q_UNUSED(m);
     Q_UNUSED(forceGpu);
     Q_UNUSED(wantedName);
 #else
@@ -1152,16 +1180,15 @@ class Engine {
         QString::fromUtf8(ncnn::get_gpu_info(best).device_name());
     m_gpuName = name;
 
-    for (const Model m : kModels) {
+    {
       ModelNet& n = net(m);
-      if (!n.cpu) continue;
       const QString model = QLatin1String(modelName(m));
       auto gpuNet = std::make_unique<ncnn::Net>();
       if (!loadNet(*gpuNet, n, true, best)) {
         log(QStringLiteral("failed to load the %1 model on GPU %2")
                 .arg(model, name),
             PHOTON_WARNING);
-        continue;
+        return;
       }
       const std::vector<float> in = checkTile(m);
       std::vector<float> outGpu, outCpu;
@@ -1169,13 +1196,13 @@ class Engine {
       if (!runOn(*gpuNet, m, in.data(), outGpu)) {  // warm-up (compile)
         log(QStringLiteral("GPU %1 failed the %2 check tile").arg(name, model),
             PHOTON_WARNING);
-        continue;
+        return;
       }
       timer.start();
       runOn(*gpuNet, m, in.data(), outGpu);
       const qint64 gpuMs = timer.elapsed();
       timer.restart();
-      if (!runOn(*n.cpu, m, in.data(), outCpu)) continue;
+      if (!runOn(*n.cpu, m, in.data(), outCpu)) return;
       const qint64 cpuMs = timer.elapsed();
 
       double diff = 0.0, ref = 0.0, inSum = 0.0, outSum = 0.0;
@@ -1202,13 +1229,13 @@ class Engine {
         log(QStringLiteral("GPU %1 result differs from the CPU; using the CPU")
                 .arg(model),
             PHOTON_WARNING);
-        continue;
+        return;
       }
       if (!forceGpu && gpuMs >= cpuMs) {
         log(QStringLiteral("GPU is not faster than the CPU for the %1 model; "
                            "using the CPU")
                 .arg(model));
-        continue;
+        return;
       }
       n.gpu = std::move(gpuNet);
       n.useGpu = true;
@@ -1830,6 +1857,7 @@ Status obtainProduct(const QString& path, Product& out, bool computeIfMissing,
           if (progress) progress(0.85f * f);
         },
         message);
+    engine.releaseAfterJob();
     if (st != Status::Ok) return st;
     if (!saveProduct(file, p)) {
       log(QStringLiteral("could not write the cache file %1").arg(file),

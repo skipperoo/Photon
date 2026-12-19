@@ -6,6 +6,8 @@
 #include "../engine/AiDenoiser.h"
 #include "AppStateManager.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <libraw/libraw.h>
 
@@ -362,23 +364,43 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
   EditVideoSource source;
   if (!source.load(path, 0, m_rhi, m_window)) return false;
 
-  // Develop each planned step at full resolution, as the export would.
   const std::vector<ev::StepPlan> plan =
       ev::planSteps(options.shownGroups, options.tweaks);
+  if (plan.empty()) return false;
+  // The frame, from the developed photo's shape (crop included).
+  const QSize developedSize = source.renderedSize(plan.front().groups);
+  if (developedSize.isEmpty()) {
+    log(QString("video: develop failed for %1").arg(path), PHOTON_WARNING);
+    return false;
+  }
+  const QSize canvas = ev::canvasSize(ev::aspectFromString(options.aspect), developedSize,
+                                      options.shortSide);
+  const QSize fitted = developedSize.scaled(canvas, Qt::KeepAspectRatio);
+  // Each step is developed at twice the frame's size, not the photo's (a
+  // 24 MP develop for a 1080p frame took ~20 s per step on a phone): the
+  // final downscale still smooths it, and the develop is resolution
+  // independent.
+  const double frameScale = 2.0 * double(fitted.width()) / developedSize.width();
+  if (frameScale < 1.0) {
+    const QSize full = source.size();
+    source.downscale(int(std::lround(std::max(full.width(), full.height()) * frameScale)));
+    log(QString("video: developing at %1x%2 (photo %3x%4, frame %5x%6)")
+            .arg(source.size().width())
+            .arg(source.size().height())
+            .arg(full.width())
+            .arg(full.height())
+            .arg(fitted.width())
+            .arg(fitted.height()),
+        PHOTON_INFO);
+  }
+
   std::vector<ev::Step> steps;
-  QSize canvas;
-  QSize fitted;
   for (size_t i = 0; i < plan.size(); ++i) {
     if (m_abortExport) return false;
     const QImage developed = source.render(plan[i].groups);
     if (developed.isNull()) {
       log(QString("video: develop failed for %1").arg(path), PHOTON_WARNING);
       return false;
-    }
-    if (i == 0) {
-      canvas = ev::canvasSize(ev::aspectFromString(options.aspect),
-                              developed.size(), options.shortSide);
-      fitted = developed.size().scaled(canvas, Qt::KeepAspectRatio);
     }
     steps.push_back({plan[i].name,
                      developed

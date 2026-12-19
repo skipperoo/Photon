@@ -106,10 +106,15 @@ struct Encoder::Impl {
       }
       av_packet_rescale_ts(packet, codec->time_base, stream->time_base);
       packet->stream_index = stream->index;
+      const int64_t pts = packet->pts, dts = packet->dts;
       ret = av_interleaved_write_frame(format, packet);
       av_packet_unref(packet);
       if (ret < 0) {
-        if (error) *error = QStringLiteral("writing failed: ") + averror(ret);
+        if (error)
+          *error = QStringLiteral("writing failed: %1 (packet pts %2, dts %3)")
+                       .arg(averror(ret))
+                       .arg(qlonglong(pts))
+                       .arg(qlonglong(dts));
         return false;
       }
     }
@@ -193,6 +198,9 @@ bool Encoder::open(const QString& path, QSize size, int fps, QString* error,
     av_dict_set(&opts, "allow_sw", "0", 0);
     av_dict_set(&opts, "realtime", "0", 0);
     av_dict_set(&opts, "profile", "high", 0);
+    // No B-frames: with them its packets' decode timestamps start before
+    // the first one the MP4 muxer accepts (EINVAL on the first write).
+    c->max_b_frames = 0;
     c->bit_rate = bitRate;
     c->rc_max_rate = bitRate * 3 / 2;
     c->rc_buffer_size = int(bitRate);

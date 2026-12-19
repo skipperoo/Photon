@@ -30,6 +30,7 @@
 #include <numeric>
 
 #include "../managers/LogManager.h"
+#include "../managers/SystemMemory.h"
 #include "DenoiseChroma.h"
 #include "SceneWhite.h"
 
@@ -1291,11 +1292,12 @@ Status computeLinear(LibRaw& lr, Product& out, std::atomic<bool>* abort,
       return st;
     }
   }
-  log(QStringLiteral("linear inference %1x%2 done in %3 ms on %4")
+  log(QStringLiteral("linear inference %1x%2 done in %3 ms on %4, app memory %5 MB")
           .arg(W)
           .arg(H)
           .arg(timer.elapsed())
-          .arg(Engine::instance().device(Model::Linear)));
+          .arg(Engine::instance().device(Model::Linear))
+          .arg(photon::appFootprint() >> 20));
 
   // Highlight protection: pixels with a clipped channel (dilated by 2 px)
   // keep the plain rendering.
@@ -1462,11 +1464,12 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
     }
   }
   std::vector<float>().swap(mosaic);
-  log(QStringLiteral("inference %1x%2 done in %3 ms on %4")
+  log(QStringLiteral("inference %1x%2 done in %3 ms on %4, app memory %5 MB")
           .arg(Wa)
           .arg(Ha)
           .arg(timer.elapsed())
-          .arg(engine.device(Model::Bayer)));
+          .arg(engine.device(Model::Bayer))
+          .arg(photon::appFootprint() >> 20));
 
   // Plain LibRaw development of the same file: gives LibRaw's own linear
   // colour (for the fit), its output curve and orientation. After the
@@ -1587,10 +1590,11 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
   out.rgb.resize(size_t(mem->width) * mem->height * 3);
   std::memcpy(out.rgb.data(), mem->data, out.rgb.size() * sizeof(ushort));
   LibRaw::dcraw_clear_mem(mem);
-  log(QStringLiteral("product %1x%2 ready in %3 ms")
+  log(QStringLiteral("product %1x%2 ready in %3 ms, app memory %4 MB")
           .arg(out.width)
           .arg(out.height)
-          .arg(timer.elapsed()));
+          .arg(timer.elapsed())
+          .arg(photon::appFootprint() >> 20));
   return Status::Ok;
 }
 
@@ -1691,10 +1695,11 @@ bool computeColor(Product& p, std::atomic<bool>* abort) {
       p.rgbColor[i * 3 + 2] = src[i].blue();
     }
   });
-  log(QStringLiteral("colour pass %1x%2 done in %3 ms")
+  log(QStringLiteral("colour pass %1x%2 done in %3 ms, app memory %4 MB")
           .arg(p.width)
           .arg(p.height)
-          .arg(timer.elapsed()));
+          .arg(timer.elapsed())
+          .arg(photon::appFootprint() >> 20));
   return true;
 }
 
@@ -1744,6 +1749,12 @@ Status obtainProduct(const QString& path, Product& out, bool computeIfMissing,
 
   Engine& engine = Engine::instance();
   std::lock_guard<std::mutex> job(engine.jobMutex());
+  // A model run holds a full decode's RAM budget: on small devices the
+  // previews (which only read the cache, never compute) wait for it.
+  const photon::HeavyDecodeSlot slot;
+  log(QStringLiteral("computing the product for %1, app memory %2 MB")
+          .arg(path)
+          .arg(photon::appFootprint() >> 20));
   Product p;
   // Another job may have produced it while we waited.
   if (loadProduct(file, p)) {

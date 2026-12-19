@@ -31,6 +31,12 @@ class EditVideoSource {
   std::vector<int> editedGroups() const;
   // The photo with only `groups` applied (8-bit sRGB, Format_RGB32).
   QImage render(editvideo::GroupMask groups) const;
+  // The size render(groups) returns (crop included), from a small develop.
+  QSize renderedSize(editvideo::GroupMask groups) const;
+  // The source's size; downscale() makes it smaller (long edge at most
+  // `maxLongEdge`, AI variant included).
+  QSize size() const { return QSize(m_width, m_height); }
+  void downscale(int maxLongEdge);
 
  private:
   QString m_path;

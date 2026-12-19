@@ -158,7 +158,7 @@ FolderDialog {
                     // Android / iOS: the export is staged in the album, then moved to the gallery (Photos).
                     Text {
                         visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
-                        text: Qt.platform.os === "ios" ? "Saved to Photos" : "Saved to the gallery (Pictures/Photon)"
+                        text: Qt.platform.os === "ios" ? "Saved to Photos" : (root.video ? "Saved to the gallery (Movies/Photon)" : "Saved to the gallery (Pictures/Photon)")
                         color: Theme.foreground
                         font: Theme.fontRegular
                         Layout.fillWidth: true

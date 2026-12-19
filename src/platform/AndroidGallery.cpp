@@ -50,11 +50,13 @@ bool addToGallery(const QString& file, QString* error) {
   const QString mime = QMimeDatabase().mimeTypeForFile(info).name();
   put(values, "_display_name", info.fileName());
   put(values, "mime_type", mime);
-  put(values, "relative_path", QStringLiteral("Pictures/Photon"));
+  // Videos in Movies/: Android 10 refuses them under Pictures/ (11+ allows it).
+  const bool video = mime.startsWith(QLatin1String("video/"));
+  put(values, "relative_path", video ? QStringLiteral("Movies/Photon") : QStringLiteral("Pictures/Photon"));
   put(values, "is_pending", 1);
 
   QJniObject collection = QJniObject::callStaticObjectMethod(
-      mime.startsWith(QLatin1String("video/")) ? "android/provider/MediaStore$Video$Media"
+      video ? "android/provider/MediaStore$Video$Media"
                                                : "android/provider/MediaStore$Images$Media",
       "getContentUri",
       "(Ljava/lang/String;)Landroid/net/Uri;",

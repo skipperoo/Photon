@@ -17,7 +17,7 @@ Rectangle {
     border.width: 0
 
     // Left border
-    Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }
+    Rectangle { visible: !window.phoneLayout; anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }  // phones: no frame
 
     property var viewport: null
     // Vertical layouts: no histogram here (it is shown over the photo instead).

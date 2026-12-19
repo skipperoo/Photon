@@ -67,6 +67,7 @@ class AppStateManager : public QObject {
                  NOTIFY libraryColumnsChanged)
   // Phone Adjust: the ruler (true, default) or the full slider lists.
   Q_PROPERTY(bool phoneRuler READ phoneRuler WRITE setPhoneRuler NOTIFY phoneRulerChanged)
+  Q_PROPERTY(bool haptics READ haptics WRITE setHaptics NOTIFY hapticsChanged)
   // Less than 4 GB of memory: the AI masks use their small models.
   Q_PROPERTY(bool lowMemoryDevice READ lowMemoryDevice CONSTANT)
   Q_PROPERTY(QString version READ version CONSTANT)
@@ -113,8 +114,12 @@ class AppStateManager : public QObject {
   int libraryColumns() const { return m_libraryColumns; }
   bool phoneRuler() const { return m_phoneRuler; }
   bool lowMemoryDevice() const { return photon::lowMemoryDevice(); }
-  // A light haptic tick (phones; nothing on the desktop).
+  // A light haptic tick and a firmer bump on the default (phones; nothing on
+  // the desktop). Off with the Haptics setting.
   Q_INVOKABLE void hapticTick() const;
+  Q_INVOKABLE void hapticDetent() const;
+  bool haptics() const { return m_haptics; }
+  void setHaptics(bool on);
   void setPhoneRuler(bool ruler);
   QString version() const;
 
@@ -209,6 +214,7 @@ class AppStateManager : public QObject {
   void scanIntervalSecondsChanged();
   void libraryColumnsChanged();
   void phoneRulerChanged();
+  void hapticsChanged();
 
  private:
   void detectGpus();
@@ -234,6 +240,7 @@ class AppStateManager : public QObject {
   int m_scanIntervalSeconds = 10;
   int m_libraryColumns = 0;
   bool m_phoneRuler = true;
+  bool m_haptics = true;
 
   QSettings m_settings;
   mutable QMutex m_mutex;
@@ -250,6 +257,7 @@ class AppStateManager : public QObject {
       "library/scanIntervalSeconds";
   static constexpr const char* KEY_LIBRARY_COLUMNS = "library/columns";
   static constexpr const char* KEY_PHONE_RULER = "phone/ruler";
+  static constexpr const char* KEY_HAPTICS = "phone/haptics";
 
  public:
   static constexpr int kMaxLibraryColumns = 10;

@@ -23,8 +23,10 @@ Control {
     
     background: Rectangle {
         color: Theme.background
+        // Phones: the sheet is the frame.
         border.color: Theme.border
-        radius: Theme.radius
+        border.width: window.phoneLayout ? 0 : 1
+        radius: window.phoneLayout ? 0 : Theme.radius
     }
 
 FolderDialog {

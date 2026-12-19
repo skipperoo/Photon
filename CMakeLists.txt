@@ -470,13 +470,17 @@ set_target_properties(Photon PROPERTIES
 )
 
 if(IOS)
-    # iPhone and iPad; exports in Documents, visible in the Files app.
+    # iPhone and iPad; the library is private, exports go to Photos.
     set_target_properties(Photon PROPERTIES
         MACOSX_BUNDLE_GUI_IDENTIFIER net.rblabs.photon
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER net.rblabs.photon
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+        # The app icon: ios/Assets.xcassets (a single 1024 px icon).
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon
     )
+    target_sources(Photon PRIVATE ios/Assets.xcassets)
+    set_source_files_properties(ios/Assets.xcassets PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 endif()
 
 target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h)
@@ -485,8 +489,8 @@ if(ANDROID)
 endif()
 if(IOS)
     enable_language(OBJCXX)
-    target_sources(Photon PRIVATE src/platform/IosPhotos.mm src/platform/IosPhotos.h)
-    set_source_files_properties(src/platform/IosPhotos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(Photon PRIVATE src/platform/IosPhotos.mm src/platform/IosPhotos.h src/platform/IosHaptics.mm)
+    set_source_files_properties(src/platform/IosPhotos.mm src/platform/IosHaptics.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(Photon PRIVATE "-framework Photos" "-framework PhotosUI" "-framework UniformTypeIdentifiers")
 endif()
 

@@ -12,10 +12,12 @@ import "../views"
 // (point curve) shows its list.
 //
 // Entries of a group:
-//   slider  {title, key, from, to, def, dec, get?, set?, toPos?, fromPos?, step?, suffix?, after?, preview?}
-//   colour  {title, color, modes: [slider with `tab`]}: Hue / Sat / Lum tabs over the ruler
-//   options {type: "options", title, options: [{label, value}], get, set}: buttons instead of the ruler
-//   action  {type: "action", title, isOn, run, hint}: a toggle chip (white balance picker)
+//   slider  {title, key, from, to, def, dec, get?, set?, toPos?, fromPos?, step?, suffix?, after?, preview?,
+//            labels?}: `labels` makes a stepped ruler (one stop per label, see options())
+//   tabbed  {title, color?, modes: [slider with `tab`], toggle?: {get, set}}: tabs over the ruler
+//           (Hue / Sat / Lum, Sharpening's parts...); `toggle` adds an on / off switch beside them
+//   lens    {type: "lens", title}: the lens profile switch and pickers instead of the ruler
+// A `stacked` group (Color) shows all its sliders as rulers, without chips.
 Item {
     id: root
 
@@ -26,7 +28,8 @@ Item {
     property var tabs: ({})
     // Height the sheet asks for in ruler mode: constants, not the children's
     // heights (those follow the sheet's height).
-    readonly property int preferredHeight: 44 + 1 + 6 + 48 + 4 + ruler.implicitHeight + 14
+    readonly property int preferredHeight: stacked ? 44 + 1 + 6 + 2 * ruler.implicitHeight + 8 + 14
+                                                   : 44 + 1 + 6 + 48 + 4 + ruler.implicitHeight + 14
 
     readonly property bool blackAndWhite: viewport ? viewport.profileIndex === 2 : false
     // HSL and grading have no effect on black and white.
@@ -45,9 +48,10 @@ Item {
     readonly property var group: groups[Math.min(groupIndex, groups.length - 1)]
     readonly property var params: paramsFor(group.name)
     readonly property bool showList: !AppState.phoneRuler || params.length === 0
+    readonly property bool stacked: !showList && group.name === "Color" && !blackAndWhite
     readonly property int paramIndex: Math.min(selected[group.name] || 0, Math.max(0, params.length - 1))
     readonly property var entry: params.length > 0 ? params[paramIndex] : null
-    readonly property int tabIndex: entry && entry.modes ? Math.min(tabs[group.name] || 0, entry.modes.length - 1) : 0
+    readonly property int tabIndex: entry && entry.modes ? Math.min(tabs[group.name + "/" + paramIndex] || 0, entry.modes.length - 1) : 0
     // The slider on the ruler (an entry, or its tab).
     readonly property var param: !entry || entry.type ? null : entry.modes ? entry.modes[tabIndex] : entry
 
@@ -56,9 +60,19 @@ Item {
         for (const k in extra || {}) o[k] = extra[k]
         return o
     }
-    function colour(title, color, modes) { return { title: title, color: color, modes: modes } }
-    function options(title, opts, get, set) { return { type: "options", title: title, options: opts, get: get, set: set } }
-    readonly property var onOff: [{ label: "Off", value: false }, { label: "On", value: true }]
+    function colour(title, color, modes, extra) {
+        const o = { title: title, color: color, modes: modes }
+        for (const k in extra || {}) o[k] = extra[k]
+        return o
+    }
+    // A choice as a stepped ruler: one stop per option, the label as its value.
+    function options(title, opts, get, set, def) {
+        const index = (v) => Math.max(0, opts.findIndex(o => o.value === v))
+        return p(title, "", 0, opts.length - 1, index(def), {
+            step: 1, labels: opts.map(o => o.label),
+            get: () => index(get()),
+            set: (i) => { const v = opts[Math.round(i)].value; if (v !== get()) set(v) } })
+    }
 
     function denoiseAfter() {
         if (viewport.denoiseEnabled && viewport.denoiseAmount > 0)
@@ -77,11 +91,9 @@ Item {
             const kelvin = !viewport.isBitmapSource
             return [
                 options("Profile", viewport.profileOptions, () => viewport.profile || "normal",
-                        (v) => viewport.profile = v),
+                        (v) => viewport.profile = v, "normal"),
                 p("Camera look", "cameraLookAmount", 0, 100, 0),
-                { type: "action", title: "Pick white", isOn: () => viewport.pickingWhiteBalance,
-                  run: () => viewport.pickingWhiteBalance = !viewport.pickingWhiteBalance,
-                  hint: "Tap a neutral grey or white in the photo" },
+                // The white balance picker is a button on Temp's ruler.
                 kelvin ? p("Temp", "temperatureKelvin", SliderRamps.kelvinMin, SliderRamps.kelvinMax, viewport.asShotKelvin,
                            { toPos: SliderRamps.kelvinToPosition, fromPos: SliderRamps.positionToKelvin, step: 10, suffix: " K", unsigned: true })
                        : p("Temp", "temperature", -100, 100, 0),
@@ -100,17 +112,10 @@ Item {
             if (blackAndWhite)
                 return bandNames.map((b, i) => p(b, "bwMix" + b, -100, 100, 0, { color: bandColors[i] }))
             return [p("Vibrance", "vibrance", -100, 100, 0), p("Saturation", "saturation", -100, 100, 0)]
-        case "Curve": {
-            const mode = options("Mode", [{ label: "Points", value: "manual" }, { label: "Parametric", value: "parametric" }],
-                                 () => viewport.toneCurveMode, (v) => viewport.toneCurveMode = v)
-            // Points are edited on the curve: the list shows it.
-            if (viewport.toneCurveMode !== "parametric") return []
-            return [mode,
-                p("Highlights", "toneCurveHighlights", -100, 100, 0), p("Lights", "toneCurveLights", -100, 100, 0),
-                p("Darks", "toneCurveDarks", -100, 100, 0), p("Shadows", "toneCurveShadows", -100, 100, 0),
-                p("Shadows split", "toneCurveSplitShadows", 10, 70, 25), p("Mid split", "toneCurveSplitMid", 20, 80, 50),
-                p("Highlights split", "toneCurveSplitHighlights", 30, 90, 75)]
-        }
+        case "Curve":
+            // Points are edited on the curve: the list shows it (points only on
+            // phones, see ToneCurve).
+            return []
         case "HSL":
             return bandNames.map((b, i) => colour(b, bandColors[i], [
                 p("Hue", "hsl" + b + "Hue", -100, 100, 0, { tab: "Hue" }),
@@ -124,30 +129,37 @@ Item {
                 .concat([p("Balance", "cgBalance", -100, 100, 0), p("Blending", "cgBlending", 0, 100, 50)])
         case "Detail":
             return [
-                p("Sharpening", "sharpness", 0, 100, 0),
-                // The edge mask shows in black and white while these move (Alt on the desktop).
-                p("Masking", "sharpenMask", 0, 100, 0, { preview: true }),
-                p("Feather", "maskFeather", 0, 100, 0, { preview: true }),
-                p("Focus", "focusDetect", 0, 100, 0, { preview: true }),
-                options("Denoise", onOff, () => viewport.denoiseEnabled,
-                        (v) => { viewport.denoiseEnabled = v; if (v) denoiseAfter() }),
-                p("Noise", "denoiseAmount", 0, 100, 0, {
-                    // A strength above zero turns denoise on.
-                    set: (v) => { viewport.denoiseAmount = v; if (v > 0 && !viewport.denoiseEnabled) viewport.denoiseEnabled = true },
-                    after: denoiseAfter }),
-                p("Color noise", "denoiseColor", 0, 100, 50, { after: denoiseAfter })]
+                colour("Sharpening", null, [
+                    p("Amount", "sharpness", 0, 100, 0, { tab: "Amount" }),
+                    // The edge mask shows in black and white while these move (Alt on the desktop).
+                    p("Masking", "sharpenMask", 0, 100, 0, { tab: "Masking", preview: true }),
+                    p("Feather", "maskFeather", 0, 100, 0, { tab: "Feather", preview: true }),
+                    p("Focus", "focusDetect", 0, 100, 0, { tab: "Focus", preview: true })]),
+                colour("Denoise", null, [
+                    p("Noise", "denoiseAmount", 0, 100, 0, {
+                        tab: "Noise",
+                        // A strength above zero turns denoise on.
+                        set: (v) => { viewport.denoiseAmount = v; if (v > 0 && !viewport.denoiseEnabled) viewport.denoiseEnabled = true },
+                        after: denoiseAfter }),
+                    p("Color", "denoiseColor", 0, 100, 50, { tab: "Color", after: denoiseAfter })], {
+                    toggle: { get: () => viewport.denoiseEnabled,
+                              set: (v) => { viewport.denoiseEnabled = v; if (v) denoiseAfter(); viewport.commitEdit() } } })]
         case "Effects":
             return [
                 p("Clarity", "clarity", -100, 100, 0), p("Dehaze", "dehaze", -100, 100, 0),
                 p("Structure", "structure", -100, 100, 0), p("Centrè", "centre", -100, 100, 0),
-                p("Vignette", "vignetteAmount", -100, 100, 0), p("Midpoint", "vignetteMidpoint", 0, 100, 50),
-                p("Roundness", "vignetteRoundness", -100, 100, 0), p("Feather", "vignetteFeather", 1, 100, 50),
-                p("Grain", "grainAmount", 0, 100, 0), p("Grain size", "grainSize", 0.1, 5, 1, { dec: 1 }),
-                p("Roughness", "grainRoughness", 0, 1, 0.5, { dec: 2 })]
+                colour("Vignette", null, [
+                    p("Amount", "vignetteAmount", -100, 100, 0, { tab: "Amount" }),
+                    p("Midpoint", "vignetteMidpoint", 0, 100, 50, { tab: "Midpoint" }),
+                    p("Roundness", "vignetteRoundness", -100, 100, 0, { tab: "Round" }),
+                    p("Feather", "vignetteFeather", 1, 100, 50, { tab: "Feather" })]),
+                colour("Grain", null, [
+                    p("Amount", "grainAmount", 0, 100, 0, { tab: "Amount" }),
+                    p("Size", "grainSize", 0.1, 5, 1, { tab: "Size", dec: 1 }),
+                    p("Roughness", "grainRoughness", 0, 1, 0.5, { tab: "Rough", dec: 2 })])]
         case "Lens":
-            // Brand and lens are chosen in the list (Settings: ruler off).
             return [
-                options("Profile", onOff, () => viewport.lensProfileEnabled, (v) => viewport.lensProfileEnabled = v),
+                { type: "lens", title: "Profile" },
                 p("Distortion", "lensProfileDistortion", 0, 100, 50),
                 p("Aberration", "lensProfileCA", 0, 100, 50),
                 p("Vignetting", "lensProfileVignetting", 0, 100, 50)]
@@ -176,19 +188,19 @@ Item {
         return e.modes ? e.modes.some(changedSlider) : changedSlider(e)
     }
     function format(q, v) {
+        if (q.labels) return q.labels[Math.round(v)] || ""
         const s = Math.abs(v).toFixed(q.dec)
         const sign = q.unsigned || q.from >= 0 || Number(s) === 0 ? "" : v > 0 ? "+" : "−"
         return sign + s + (q.suffix || "")
     }
     function chipValue(e) {
-        if (e.type === "options") {
-            const v = e.get()
-            const o = e.options.find(x => x.value === v)
-            return o ? o.label : ""
-        }
-        if (e.type === "action" || e.modes) return ""
+        if (e.type === "lens") return viewport.lensProfileEnabled ? "On" : "Off"
+        if (e.toggle) return e.toggle.get() ? "" : "Off"
+        if (e.modes) return ""
         return format(e, valueOf(e))
     }
+    readonly property bool tempParam: !!param && (param.key === "temperatureKelvin" || param.key === "temperature")
+    readonly property bool picking: !!viewport && viewport.pickingWhiteBalance
     function commit(q) {
         if (q.after) q.after()
         viewport.commitEdit()
@@ -200,7 +212,7 @@ Item {
     }
     function selectTab(index) {
         const t = Object.assign({}, tabs)
-        t[group.name] = index
+        t[group.name + "/" + paramIndex] = index  // per entry: Sharpening and Denoise keep their own
         tabs = t
     }
 
@@ -258,10 +270,10 @@ Item {
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
-        // Ruler mode: the group's entries, then the ruler (or the entry's options).
+        // Ruler mode: the group's entries, then the ruler (or the lens picker).
         ListView {
             id: chipsRow
-            visible: !root.showList
+            visible: !root.showList && !root.stacked
             Layout.fillWidth: true
             Layout.preferredHeight: visible ? 48 : 0
             Layout.topMargin: 6
@@ -279,14 +291,10 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool current: index === root.paramIndex
-                readonly property bool on: modelData.type === "action" && modelData.isOn()
                 height: 36
                 y: (ListView.view.height - height) / 2
                 width: chipRow.implicitWidth + 24
-                onClicked: {
-                    root.select(index)
-                    if (modelData.type === "action") modelData.run()
-                }
+                onClicked: root.select(index)
                 // Double-tap resets a value (every tab of a colour).
                 onDoubleClicked: {
                     if (modelData.type) return
@@ -296,8 +304,6 @@ Item {
                 background: Rectangle {
                     radius: height / 2
                     color: chip.current ? Theme.foreground : Theme.secondary
-                    border.width: chip.on ? 2 : 0
-                    border.color: Theme.accent
                 }
                 contentItem: Item {
                     Row {
@@ -333,7 +339,7 @@ Item {
         }
 
         Item {
-            visible: !root.showList
+            visible: !root.showList && !root.stacked
             Layout.fillWidth: true
             Layout.preferredHeight: ruler.implicitHeight
             Layout.topMargin: 4
@@ -342,9 +348,14 @@ Item {
                 id: ruler
                 anchors.fill: parent
                 visible: root.param !== null
-                // Colour entries: the tabs take the label's place.
-                label: root.param && !root.entry.modes ? root.param.title : ""
-                valueText: root.param && !root.entry.modes ? root.format(root.param, root.valueOf(root.param)) : ""
+                stops: root.param && root.param.labels ? root.param.labels.length : 0
+                // Tabbed entries: the tabs take the label's place. Picking the
+                // white balance: the hint takes it.
+                label: !root.param || root.entry.modes ? ""
+                       : root.tempParam && root.picking ? "Tap a neutral spot for white balance"
+                       : root.param.title
+                valueText: !root.param || root.entry.modes || (root.tempParam && root.picking) ? ""
+                           : root.format(root.param, root.valueOf(root.param))
                 position: root.param ? root.toPos(root.param, root.valueOf(root.param)) : 0.5
                 defaultPosition: root.param ? root.toPos(root.param, root.param.def) : 0.5
                 onMoved: (t) => {
@@ -361,12 +372,38 @@ Item {
                 }
             }
 
-            // Hue / Sat / Lum of a colour entry, with the value of the open tab.
+            // Temp: the white balance picker, on the label's line, at the right.
+            PhoneIconButton {
+                visible: root.tempParam
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                y: ruler.labelCenterY - height / 2
+                iconName: "pipette"
+                label: "Pick the white balance"
+                highlighted: root.picking
+                background: Rectangle {
+                    radius: Theme.radiusLg
+                    color: root.picking ? Theme.secondary : parent.pressed ? Theme.highlight : "transparent"
+                }
+                onClicked: root.viewport.pickingWhiteBalance = !root.picking
+            }
+
+            // The tabs of a tabbed entry (with the value of the open one), and
+            // its switch when it has one (Denoise).
             Row {
                 visible: root.param !== null && !!root.entry.modes
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
                 spacing: 4
+                PhotonSwitch {
+                    id: entrySwitch
+                    visible: !!root.entry && !!root.entry.toggle
+                    anchors.verticalCenter: parent.verticalCenter
+                    padding: 0
+                    checked: visible && root.entry.toggle.get()
+                    onToggled: root.entry.toggle.set(checked)
+                }
+                Item { visible: entrySwitch.visible; width: 6; height: 1 }
                 Repeater {
                     model: root.entry && root.entry.modes ? root.entry.modes : []
                     delegate: T.AbstractButton {
@@ -393,50 +430,95 @@ Item {
                 }
             }
 
-            // Options of a selector entry (profile, curve mode, on / off).
-            Flow {
-                visible: !!root.entry && root.entry.type === "options"
-                anchors.centerIn: parent
-                width: parent.width - 24
-                spacing: 8
-                Repeater {
-                    model: root.entry && root.entry.type === "options" ? root.entry.options : []
-                    delegate: T.AbstractButton {
-                        id: option
-                        required property var modelData
-                        readonly property bool current: root.entry.get() === modelData.value
-                        height: 40
-                        width: Math.max(72, optionText.implicitWidth + 28)
-                        onClicked: {
-                            root.entry.set(modelData.value)
+            // Lens: corrections on / off and the profile (brand, lens).
+            ColumnLayout {
+                visible: !!root.entry && root.entry.type === "lens"
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 6
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    PhotonSwitch {
+                        padding: 0
+                        checked: root.viewport ? root.viewport.lensProfileEnabled : false
+                        onToggled: {
+                            root.viewport.lensProfileEnabled = checked
                             root.viewport.commitEdit()
                         }
-                        background: Rectangle {
-                            radius: height / 2
-                            color: option.current ? Theme.foreground : Theme.secondary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        text: !root.viewport ? ""
+                              : root.viewport.lensProfileName !== "" ? root.viewport.lensProfileName
+                              : "No matching lens profile"
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    PhotonComboBox {
+                        id: brandCombo
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        model: ["Auto brand"].concat(root.viewport ? root.viewport.lensProfileMakers : [])
+                        Binding on currentIndex {
+                            value: {
+                                if (!root.viewport || !root.viewport.lensProfileEffectiveMaker) return 0
+                                return root.viewport.lensProfileMakers.indexOf(root.viewport.lensProfileEffectiveMaker) + 1
+                            }
                         }
-                        contentItem: Text {
-                            id: optionText
-                            text: option.modelData.label
-                            font: Theme.fontRegular
-                            color: option.current ? Theme.background : Theme.foreground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
+                        onActivated: (index) => {
+                            root.viewport.lensProfileMaker = index === 0 ? "" : brandCombo.textAt(index)
+                            root.viewport.commitEdit()
+                        }
+                    }
+                    PhotonComboBox {
+                        id: lensCombo
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 2
+                        model: ["Auto lens"].concat(root.viewport ? root.viewport.lensProfileLenses : [])
+                        Binding on currentIndex {
+                            value: {
+                                if (!root.viewport || !root.viewport.lensProfileEffectiveLens) return 0
+                                return root.viewport.lensProfileLenses.indexOf(root.viewport.lensProfileEffectiveLens) + 1
+                            }
+                        }
+                        onActivated: (index) => {
+                            root.viewport.lensProfileLens = index === 0 ? "" : lensCombo.textAt(index)
+                            root.viewport.commitEdit()
                         }
                     }
                 }
             }
+        }
 
-            Text {
-                visible: !!root.entry && root.entry.type === "action"
-                anchors.centerIn: parent
-                width: parent.width - 32
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                text: root.entry && root.entry.type === "action"
-                      ? (root.entry.isOn() ? root.entry.hint : "Tap " + root.entry.title + " again to pick another spot") : ""
-                font: Theme.fontRegular
-                color: Theme.mutedFg
+        // Stacked group (Color): every slider on its own ruler.
+        Column {
+            visible: root.stacked
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            spacing: 8
+            Repeater {
+                model: root.stacked ? root.params : []
+                delegate: RulerScrubber {
+                    required property var modelData
+                    width: parent.width
+                    label: modelData.title
+                    valueText: root.format(modelData, root.valueOf(modelData))
+                    position: root.toPos(modelData, root.valueOf(modelData))
+                    defaultPosition: root.toPos(modelData, modelData.def)
+                    onMoved: (t) => root.setValue(modelData, root.fromPos(modelData, t))
+                    onReleased: root.commit(modelData)
+                    onReset: {
+                        root.setValue(modelData, modelData.def)
+                        root.commit(modelData)
+                    }
+                }
             }
         }
 

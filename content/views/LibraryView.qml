@@ -906,9 +906,11 @@ Control {
                     showLabel: true; iconName: "ellipsis"; label: "More"
                     enabled: AppState.selectionCount > 0
                     onClicked: {
+                        // Above the button (the bottom bar), right-aligned with it.
                         root.menuSourcePath = AppState.selectedImages[0]
-                        const p = moreButton.mapToItem(null, 0, 0)
-                        thumbnailContextMenu.openAt(p.x, p.y)
+                        const p = moreButton.mapToItem(null, moreButton.width, 0)
+                        thumbnailContextMenu.openAt(Math.max(8, p.x - thumbnailContextMenu.width),
+                                                    Math.max(8, p.y - thumbnailContextMenu.implicitHeight - 4))
                     }
                 }
             }

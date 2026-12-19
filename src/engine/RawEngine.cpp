@@ -513,6 +513,9 @@ static Vec3fHist apply_photon001_tone_ranges_hist(
 RawEngine::RawEngine(QObject* parent)
     : QObject(parent), m_processor(std::make_unique<LibRaw>()) {
   m_denoiseEnabled = true;
+  // Low memory (a 4 GB iPhone allows the app ~2.3 GB): edit a half-size
+  // source, like a phone editor's smart preview; exports decode full size.
+  m_halfSize = photon::lowMemoryDevice();
   updateProcessingParams();
 
   // Initialize default tone curve (identity: endpoints only)
@@ -675,7 +678,13 @@ RawEngine::RawEngine(QObject* parent)
     requestHistogramUpdate();
   });
   connect(&m_aiWatcher, &QFutureWatcher<AiJobResult>::finished, this, [this]() {
-    const AiJobResult r = m_aiWatcher.result();
+    if (m_aiWatcher.future().resultCount() == 0) return;  // the emptied watcher (below)
+    AiJobResult r = m_aiWatcher.result();
+    // The finished future keeps its result (the full-size product) until the
+    // next job: drop it once this handler is done.
+    QTimer::singleShot(0, this, [this]() {
+      if (!m_aiWatcher.isRunning()) m_aiWatcher.setFuture(QFuture<AiJobResult>());
+    });
     if (r.source == m_aiRunningSource) {
       m_aiRunning = false;
       m_aiRunningSource.clear();
@@ -691,6 +700,28 @@ RawEngine::RawEngine(QObject* parent)
       case Status::Ok:
         {
           QMutexLocker locker(&m_processorMutex);
+          // Low memory: keep the product at the (half-size) source's size, so
+          // the full-size one (~300 MB at 24 MP) is not held while editing;
+          // previews of this photo develop at that size too.
+          if (photon::lowMemoryDevice() && m_processedImage &&
+              (m_processedImage->width != r.product->width ||
+               m_processedImage->height != r.product->height)) {
+            auto small = std::make_shared<photon::ai::Product>();
+            small->model = r.product->model;
+            small->width = m_processedImage->width;
+            small->height = m_processedImage->height;
+            const size_t n = size_t(small->width) * size_t(small->height) * 3;
+            small->rgb.resize(n);
+            photon::ai::resampleRgb16(r.product->rgb.data(), r.product->width, r.product->height,
+                                      small->rgb.data(), small->width, small->height);
+            if (r.product->hasColor()) {
+              small->rgbColor.resize(n);
+              photon::ai::resampleRgb16(r.product->rgbColor.data(), r.product->width,
+                                        r.product->height, small->rgbColor.data(), small->width,
+                                        small->height);
+            }
+            r.product = small;
+          }
           m_aiProduct = r.product;
           m_aiProductSource = r.source;
         }

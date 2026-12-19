@@ -288,6 +288,21 @@ Control {
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Haptics"; font: Theme.fontRegular; color: Theme.foreground; Layout.fillWidth: true }
+                        PhotonSwitch {
+                            checked: AppState.haptics
+                            onClicked: AppState.haptics = checked
+                        }
+                    }
+                    Text {
+                        text: "A light tick as the ruler moves, a firmer one when it reaches the default value."
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
                     Text {
                         visible: AppState.lowMemoryDevice
                         text: "This device leaves apps less than 4 GB of memory: Subject masks use a smaller AI model, with softer edges."

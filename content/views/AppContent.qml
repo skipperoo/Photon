@@ -1851,7 +1851,15 @@ Rectangle {
                                     holdingOriginal = false
                                     window.showOriginal = false
                                 }
-                                if (mouse.button !== Qt.LeftButton || rawViewport.pickingWhiteBalance)
+                                // Picking: the release sets the white point (also after a press-and-move,
+                                // where no click comes: the area handles press-and-hold), then the pick ends.
+                                if (rawViewport.pickingWhiteBalance) {
+                                    if (mouse.button === Qt.LeftButton && containsMouse
+                                            && rawViewport.applyWhiteBalanceAt(mouse.x, mouse.y, wbLoupe.sampleSize))
+                                        rawViewport.pickingWhiteBalance = false
+                                    return;
+                                }
+                                if (mouse.button !== Qt.LeftButton)
                                     return;
                                 if (rawViewport.isPanning) {
                                     rawViewport.isPanning = false;
@@ -1869,12 +1877,6 @@ Rectangle {
                             }
 
                             onClicked: (mouse) => {
-                                if (rawViewport.pickingWhiteBalance) {
-                                    // Click picks the white point (one step), then leaves pipette mode.
-                                    if (mouse.button === Qt.LeftButton && rawViewport.applyWhiteBalanceAt(mouse.x, mouse.y, wbLoupe.sampleSize))
-                                        rawViewport.pickingWhiteBalance = false
-                                    return;
-                                }
                                 if (mouse.button !== Qt.RightButton || !AppState.currentImage)
                                     return;
                                 if (AppState.selectedImages.indexOf(AppState.currentImage) === -1) {
@@ -2013,8 +2015,10 @@ Rectangle {
                             // edge; never outside the viewport.
                             x: rawViewport.x + Math.max(0, Math.min(rawViewport.width - width,
                                    cursorX + gap + width <= rawViewport.width ? cursorX + gap : cursorX - gap - width))
+                            // Phones: above the finger, which would cover it.
                             y: rawViewport.y + Math.max(0, Math.min(rawViewport.height - height,
-                                   cursorY + gap + height <= rawViewport.height ? cursorY + gap : cursorY - gap - height))
+                                   window.phoneLayout ? (cursorY - 3 * gap - height >= 0 ? cursorY - 3 * gap - height : cursorY + 3 * gap)
+                                   : cursorY + gap + height <= rawViewport.height ? cursorY + gap : cursorY - gap - height))
                             onVisibleChanged: if (visible) requestSample()
 
                             Rectangle {

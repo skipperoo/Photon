@@ -4,7 +4,9 @@ import Main
 // Phone adjust control: a tick ruler that slides under a fixed needle.
 // Works on a 0..1 position (callers map it to their value range, linear or
 // not); dragging the full ruler length covers the whole range, so a drag
-// across the screen is about half of it. Double-tap resets.
+// across the screen is about half of it. Double-tap resets. Haptics: a light
+// tick per mark, a firm bump and a short hold on the default. With `stops`
+// (a choice), only the stops are marked and the caller snaps to them.
 Item {
     id: root
 
@@ -13,8 +15,12 @@ Item {
     property string label: ""
     property string valueText: ""
     property bool active: true
-    // Pixels for the whole range: fine enough for one-unit steps on ±100.
-    readonly property real rulerLength: Math.max(600, width * 1.6)
+    property int stops: 0
+    // Pixels for the whole range: fine enough for one-unit steps on ±100; a
+    // choice moves a stop every ~120 px.
+    readonly property real rulerLength: stops > 1 ? (stops - 1) * 120 : Math.max(600, width * 1.6)
+    // The label line's vertical centre (for a button beside it).
+    readonly property real labelCenterY: labelRow.y + labelRow.height / 2
 
     signal moved(real position)
     signal released()
@@ -24,6 +30,7 @@ Item {
     opacity: active ? 1 : 0.4
 
     Row {
+        id: labelRow
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         spacing: 8
@@ -57,13 +64,13 @@ Item {
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            const steps = 50
-            const gap = root.rulerLength / steps
+            const choice = root.stops > 1
+            const steps = choice ? root.stops - 1 : 50
             const centre = width / 2
             for (let i = 0; i <= steps; ++i) {
                 const x = Math.round(centre + (i / steps - pos) * root.rulerLength) + 0.5
                 if (x < -2 || x > width + 2) continue
-                const major = i % 5 === 0
+                const major = choice || i % 5 === 0
                 // Ticks fade towards the edges so the needle stays the focus.
                 const fade = 1 - Math.min(1, Math.abs(x - centre) / centre) * 0.75
                 ctx.globalAlpha = fade
@@ -104,19 +111,50 @@ Item {
         preventStealing: true
         property real lastX: 0
         property bool dragged: false
-        onPressed: (mouse) => { lastX = mouse.x; dragged = false }
+        // The finger's own position: the caller may round or snap `position`
+        // (steps, stops), so small moves must add up here.
+        property real raw: 0
+        // On the default the ruler holds until the finger has moved this far
+        // (a detent: zero is easy to hit and to keep).
+        readonly property real detentPx: 24
+        property real hold: 0
+        onPressed: (mouse) => {
+            lastX = mouse.x
+            dragged = false
+            raw = root.position
+            hold = root.stops <= 1 && Math.abs(raw - root.defaultPosition) < 1e-6 ? detentPx : 0
+        }
         onPositionChanged: (mouse) => {
-            const dx = mouse.x - lastX
+            let dx = mouse.x - lastX
             if (!dragged && Math.abs(dx) < 3) return
             dragged = true
             lastX = mouse.x
-            const next = Math.max(0, Math.min(1, root.position - dx / root.rulerLength))
-            // Settle on the default when crossing it, so zero is easy to hit.
-            const crossed = (root.position - root.defaultPosition) * (next - root.defaultPosition) < 0
-            // A haptic tick on the default and on each long mark (a tenth of the range).
-            if (crossed || Math.floor(next * 10) !== Math.floor(root.position * 10))
-                AppState.hapticTick()
-            root.moved(crossed ? root.defaultPosition : next)
+            if (hold > 0) {
+                hold -= Math.abs(dx)
+                if (hold > 0) return
+                dx = Math.sign(dx) * -hold  // what is left once the detent lets go
+                hold = 0
+            }
+            const prev = raw
+            raw = Math.max(0, Math.min(1, raw - dx / root.rulerLength))
+            if (root.stops > 1) {
+                // A choice: the nearest stop, a tick when it changes.
+                const n = root.stops - 1
+                const stop = Math.round(raw * n) / n
+                if (Math.abs(stop - root.position) > 1e-6) AppState.hapticTick()
+                root.moved(stop)
+                return
+            }
+            // Landing on (or crossing) the default: settle there, a firm bump, the detent.
+            const d = root.defaultPosition
+            if ((prev - d) * (raw - d) <= 0 && Math.abs(prev - d) > 1e-6) {
+                raw = d
+                hold = detentPx
+                AppState.hapticDetent()
+            } else if (Math.floor(raw * 50) !== Math.floor(prev * 50)) {
+                AppState.hapticTick()  // a light tick on each mark
+            }
+            root.moved(raw)
         }
         onReleased: if (dragged) root.released()
         onDoubleClicked: root.reset()

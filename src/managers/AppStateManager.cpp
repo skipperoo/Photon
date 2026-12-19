@@ -108,6 +108,7 @@ void AppStateManager::loadSettings() {
   m_libraryColumns =
       qBound(0, m_settings.value(KEY_LIBRARY_COLUMNS, 0).toInt(), kMaxLibraryColumns);
   m_phoneRuler = m_settings.value(KEY_PHONE_RULER, true).toBool();
+  m_haptics = m_settings.value(KEY_HAPTICS, true).toBool();
   m_isDarkMode = m_settings.value(KEY_DARK_MODE, true).toBool();
   m_accentColor = m_settings.value(KEY_ACCENT_COLOR, "#3b82f6").toString();
   m_previewDenoiseFull =
@@ -131,6 +132,7 @@ void AppStateManager::loadSettings() {
   emit scanIntervalSecondsChanged();
   emit libraryColumnsChanged();
   emit phoneRulerChanged();
+  emit hapticsChanged();
 }
 
 void AppStateManager::saveSettings() {
@@ -140,6 +142,7 @@ void AppStateManager::saveSettings() {
   m_settings.setValue(KEY_SCAN_INTERVAL, m_scanIntervalSeconds);
   m_settings.setValue(KEY_LIBRARY_COLUMNS, m_libraryColumns);
   m_settings.setValue(KEY_PHONE_RULER, m_phoneRuler);
+  m_settings.setValue(KEY_HAPTICS, m_haptics);
   m_settings.setValue(KEY_DARK_MODE, m_isDarkMode);
   m_settings.setValue(KEY_ACCENT_COLOR, m_accentColor);
   m_settings.setValue(KEY_PREVIEW_DENOISE_FULL, m_previewDenoiseFull);
@@ -660,7 +663,20 @@ void AppStateManager::setLogLevel(const QString& level) {
   m_settings.sync();
 }
 
-void AppStateManager::hapticTick() const { photon::haptics::tick(); }
+void AppStateManager::hapticTick() const {
+  if (m_haptics) photon::haptics::tick();
+}
+
+void AppStateManager::hapticDetent() const {
+  if (m_haptics) photon::haptics::detent();
+}
+
+void AppStateManager::setHaptics(bool on) {
+  if (m_haptics == on) return;
+  m_haptics = on;
+  emit hapticsChanged();
+  saveSettings();
+}
 
 void AppStateManager::setPhoneRuler(bool ruler) {
   if (m_phoneRuler == ruler) return;

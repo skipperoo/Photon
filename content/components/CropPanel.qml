@@ -174,7 +174,7 @@ Control {
         color: Theme.background
         border.color: Theme.border
         border.width: 0
-        Rectangle { width: 1; height: parent.height; color: Theme.border }
+        Rectangle { visible: !window.phoneLayout; width: 1; height: parent.height; color: Theme.border }  // phones: no frame
     }
 
     ColumnLayout {
@@ -226,6 +226,7 @@ Control {
                     Layout.fillWidth: true
                     title: "Aspect Ratio"
                     expanded: true
+                    flat: window.phoneLayout  // phones: one after the other, no frames
 
                     ColumnLayout {
                         width: parent.width
@@ -299,13 +300,16 @@ Control {
                     Layout.fillWidth: true
                     title: "Straighten"
                     expanded: true
+                    flat: window.phoneLayout  // phones: one after the other, no frames
 
                     ColumnLayout {
                         width: parent.width
                         spacing: 8
 
+                        // Phones: the tool and reset buttons centred (the ruler shows the value).
                         RowLayout {
-                            Layout.fillWidth: true
+                            Layout.fillWidth: !window.phoneLayout
+                            Layout.alignment: Qt.AlignHCenter
 
                             EditableValueLabel {
                                 visible: !window.phoneLayout  // the ruler shows it
@@ -324,7 +328,7 @@ Control {
                                     }
                                 }
                             }
-                            Item { Layout.fillWidth: true }
+                            Item { visible: !window.phoneLayout; Layout.fillWidth: true }
 
                             // Straighten tool button
                             PhotonButton {
@@ -416,6 +420,7 @@ Control {
                     Layout.fillWidth: true
                     title: "Orientation"
                     expanded: true
+                    flat: window.phoneLayout  // phones: one after the other, no frames
 
                     ColumnLayout {
                         width: parent.width
@@ -505,8 +510,10 @@ Control {
                     }
                 }
 
-                // Apply / Cancel (on a tablet there is no Enter or Esc)
+                // Apply / Cancel (on a tablet there is no Enter or Esc). Phones
+                // have them in the top bar.
                 RowLayout {
+                    visible: !window.phoneLayout
                     Layout.fillWidth: true
                     Layout.leftMargin: 16
                     Layout.rightMargin: 16

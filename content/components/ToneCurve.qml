@@ -11,6 +11,11 @@ Item {
 
     readonly property bool parametricMode: root.viewport
                                            && root.viewport.toneCurveMode === "parametric"
+    // Phones edit points only: a parametric curve (from the desktop) becomes
+    // points when the curve is shown there.
+    readonly property bool pointsOnly: window.phoneLayout
+    // Touch needs a larger target than the mouse (points and the curve).
+    readonly property real hitRadius: window.phoneLayout ? 22 : 10
     readonly property var channelNames: ["L", "R", "G", "B"]
     readonly property var channelColors: ["#ffffff", "#ef4444", "#22c55e", "#3b82f6"]
     readonly property var channelKeys: ["toneCurveLuma", "toneCurveRed", "toneCurveGreen", "toneCurveBlue"]
@@ -88,6 +93,26 @@ Item {
         }
         return [{x: 0, y: 0}, {x: 1, y: 1}];
     }
+
+    // The parametric curve as luminance points (same shape, sampled), the
+    // colour curves as in parametric mode (identity), in points mode.
+    function convertParametricToPoints() {
+        if (!root.viewport || !root.parametricMode) return;
+        var pts = [];
+        for (var i = 0; i <= 4; i++) {
+            var x = i / 4;
+            pts.push({x: x, y: evalParametric(x)});
+        }
+        var identity = [{x: 0, y: 0}, {x: 1, y: 1}];
+        root.viewport.toneCurveMode = "manual";
+        root.viewport.toneCurveLuma = pts;
+        root.viewport.toneCurveRed = identity;
+        root.viewport.toneCurveGreen = identity;
+        root.viewport.toneCurveBlue = identity;
+        root.viewport.commitEdit();
+    }
+    onVisibleChanged: if (visible && pointsOnly) convertParametricToPoints()
+    Component.onCompleted: if (visible && pointsOnly) convertParametricToPoints()
 
     function setPoints(pts) {
         if (!root.viewport) return;
@@ -186,17 +211,15 @@ Item {
             var curvePoints = evalSpline(pts, 200);
 
             // Compose the parametric region curve before the point curve so
-            // the drawn line matches the rendered result.
+            // the drawn line matches the rendered result (the engine does not
+            // force the point curve upwards: it passes through every point).
             var composed = [];
-            var composedMax = 0.0;
             for (var s = 0; s < curvePoints.length; s++) {
                 var xx = curvePoints[s].x;
                 var p = evalParametric(xx);
                 var idx = Math.max(0, Math.min(curvePoints.length - 1,
                                                Math.round(p * (curvePoints.length - 1))));
-                var yy = Math.max(composedMax, curvePoints[idx].y);
-                composedMax = yy;
-                composed.push({x: xx, y: yy});
+                composed.push({x: xx, y: curvePoints[idx].y});
             }
 
             // Draw curve
@@ -300,23 +323,38 @@ Item {
             enabled: !root.parametricMode
 
             onPressed: function(mouse) {
-                mouse.accepted = true;
                 var pts = root.getPoints();
                 var w = canvas.width;
                 var h = canvas.height;
-                var mx = mouse.x / w;
+                var mx = Math.max(0, Math.min(1, mouse.x / w));
                 var my = 1.0 - mouse.y / h;
 
-                // Check if clicking an existing point
+                // The nearest existing point within reach takes the press.
+                var best = -1;
+                var bestDist = root.hitRadius;
                 for (var i = 0; i < pts.length; i++) {
                     var dx = (pts[i].x - mx) * w;
                     var dy = (pts[i].y - my) * h;
-                    if (Math.sqrt(dx*dx + dy*dy) < canvas.pointRadius * 2) {
-                        canvas.dragIndex = i;
-                        canvas.requestPaint();
-                        return;
-                    }
+                    var dist = Math.sqrt(dx*dx + dy*dy);
+                    if (dist < bestDist) { best = i; bestDist = dist; }
                 }
+                if (best >= 0) {
+                    mouse.accepted = true;
+                    canvas.dragIndex = best;
+                    canvas.requestPaint();
+                    return;
+                }
+
+                // A new point only on (or next to) the curve, placed on it;
+                // elsewhere the press is not taken, so a drag scrolls the panel.
+                var curve = canvas.evalSpline(pts, 201);
+                var cy = curve[Math.round(mx * 200)].y;
+                if (Math.abs(cy - my) * h > root.hitRadius) {
+                    mouse.accepted = false;
+                    return;
+                }
+                mouse.accepted = true;
+                my = cy;
 
                 // Add new point (sorted by x)
                 var newPts = [];

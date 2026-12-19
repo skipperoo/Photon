@@ -28,7 +28,7 @@ Rectangle {
         if (root.current) root.viewport.setSpotParam(root.selected, key, value, commit)
     }
 
-    Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }
+    Rectangle { visible: !window.phoneLayout; anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }  // phones: no frame
 
     ColumnLayout {
         anchors.fill: parent

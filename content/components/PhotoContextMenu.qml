@@ -40,9 +40,12 @@ T.Menu {
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
  
+    // x, y: window (scene) coordinates; the menu is placed in its parent's,
+    // which may be offset (iOS safe area).
     function openAt(x, y) {
-        root.x = x
-        root.y = y
+        const p = root.parent ? root.parent.mapFromItem(null, x, y) : Qt.point(x, y)
+        root.x = p.x
+        root.y = p.y
         open()
     }
 

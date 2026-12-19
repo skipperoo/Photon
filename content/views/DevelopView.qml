@@ -409,7 +409,9 @@ Control {
 
                         property bool parametricMode: root.viewport ? root.viewport.toneCurveMode === "parametric" : false
 
+                        // Phones edit points only (ToneCurve converts a parametric curve).
                         RowLayout {
+                            visible: !window.phoneLayout
                             Layout.fillWidth: true
                             spacing: 20
                             Layout.alignment: Qt.AlignHCenter
@@ -446,7 +448,7 @@ Control {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 16
-                            visible: parent.parametricMode
+                            visible: parent.parametricMode && !window.phoneLayout
 
                             Rectangle { Layout.fillWidth: true; height: 1; color: "#1A1A1C"; Layout.topMargin: 4; Layout.bottomMargin: 4 }
 

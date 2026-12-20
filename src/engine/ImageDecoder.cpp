@@ -5,6 +5,9 @@
 #include <tiffio.h>
 
 #include <QDateTime>
+#include <QHash>
+#include <QPair>
+#include <QtCore/qfloat16.h>
 #include <QFile>
 #include <QFileInfo>
 #include <algorithm>
@@ -15,7 +18,9 @@
 #include <cstring>
 #include <functional>
 
+#include "ColorSpace.h"
 #include "CrashReporter.h"
+#include "HeifDecoder.h"
 #include "LogManager.h"
 
 namespace photon {
@@ -995,6 +1000,240 @@ BitmapImage decodeTiff(const QString& path, bool workingSpace = false) {
   return image;
 }
 
+// ---------------------------------------------------------------------------
+// HEIC / HEIF
+// ---------------------------------------------------------------------------
+
+bool isHeif(const QString& extension) {
+  return extension == "heic" || extension == "heif" || extension == "hif";
+}
+
+// Bounds-checked big-endian reads over a box's bytes.
+struct BoxReader {
+  const QByteArray& data;
+  qint64 pos = 0;
+  bool ok = true;
+  quint64 read(int bytes) {
+    if (bytes == 0) return 0;
+    if (pos < 0 || pos + bytes > data.size()) {
+      ok = false;
+      return 0;
+    }
+    quint64 value = 0;
+    for (int i = 0; i < bytes; ++i)
+      value = (value << 8) | quint8(data[int(pos + i)]);
+    pos += bytes;
+    return value;
+  }
+};
+
+// Child boxes of data[begin, end): type -> [body start, body end).
+QHash<quint32, QPair<qint64, qint64>> childBoxes(const QByteArray& data,
+                                                 qint64 begin, qint64 end) {
+  QHash<quint32, QPair<qint64, qint64>> boxes;
+  BoxReader r{data, begin};
+  while (r.ok && r.pos + 8 <= end) {
+    const qint64 start = r.pos;
+    quint64 size = r.read(4);
+    const quint32 type = quint32(r.read(4));
+    if (size == 1)
+      size = r.read(8);
+    else if (size == 0)
+      size = quint64(end - start);
+    if (!r.ok || size < quint64(r.pos - start) || start + qint64(size) > end)
+      break;
+    if (!boxes.contains(type))
+      boxes.insert(type, {r.pos, start + qint64(size)});
+    r.pos = start + qint64(size);
+  }
+  return boxes;
+}
+
+constexpr quint32 fourCc(const char (&s)[5]) {
+  return (quint32(quint8(s[0])) << 24) | (quint32(quint8(s[1])) << 16) |
+         (quint32(quint8(s[2])) << 8) | quint32(quint8(s[3]));
+}
+
+// The TIFF data of a HEIF file's 'Exif' item (ISO/IEC 23008-12: the meta
+// box's iinf names the item, iloc places it in the file).
+QByteArray heifExifBlob(const QString& path) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) return {};
+  // The top-level 'meta' box (a few KB); mdat with the pixels is skipped.
+  QByteArray meta;
+  for (qint64 pos = 0; pos + 8 <= file.size();) {
+    if (!file.seek(pos)) return {};
+    const QByteArray header = file.read(16);
+    BoxReader r{header};
+    quint64 size = r.read(4);
+    const quint32 type = quint32(r.read(4));
+    if (size == 1)
+      size = r.read(8);
+    else if (size == 0)
+      size = quint64(file.size() - pos);
+    if (!r.ok || size < quint64(r.pos)) return {};
+    if (type == fourCc("meta")) {
+      if (size > (16u << 20)) return {};
+      file.seek(pos);
+      meta = file.read(qint64(size));
+      meta = meta.mid(int(r.pos));  // the body
+      break;
+    }
+    pos += qint64(size);
+  }
+  if (meta.size() < 4) return {};
+  const auto boxes = childBoxes(meta, 4, meta.size());  // after version / flags
+  const auto iinf = boxes.value(fourCc("iinf"), {-1, -1});
+  const auto iloc = boxes.value(fourCc("iloc"), {-1, -1});
+  if (iinf.first < 0 || iloc.first < 0) return {};
+
+  quint32 exifId = 0;
+  {
+    BoxReader r{meta, iinf.first};
+    const int version = int(r.read(1));
+    r.read(3);
+    const quint32 count = quint32(r.read(version == 0 ? 2 : 4));
+    for (quint32 i = 0; i < count && r.ok && r.pos + 8 <= iinf.second; ++i) {
+      const qint64 start = r.pos;
+      const quint64 size = r.read(4);
+      const quint32 type = quint32(r.read(4));
+      if (!r.ok || size < 8 || start + qint64(size) > iinf.second) break;
+      if (type == fourCc("infe")) {
+        const int infeVersion = int(r.read(1));
+        r.read(3);
+        if (infeVersion >= 2) {
+          const quint32 id = quint32(r.read(infeVersion == 2 ? 2 : 4));
+          r.read(2);  // protection index
+          if (r.ok && quint32(r.read(4)) == fourCc("Exif")) exifId = id;
+        }
+      }
+      r.pos = start + qint64(size);
+    }
+  }
+  if (exifId == 0) return {};
+
+  BoxReader r{meta, iloc.first};
+  const int version = int(r.read(1));
+  r.read(3);
+  const int sizes = int(r.read(1));
+  const int offsetSize = sizes >> 4, lengthSize = sizes & 15;
+  const int sizes2 = int(r.read(1));
+  const int baseOffsetSize = sizes2 >> 4,
+            indexSize = version >= 1 ? sizes2 & 15 : 0;
+  const quint32 count = quint32(r.read(version < 2 ? 2 : 4));
+  for (quint32 i = 0; i < count && r.ok; ++i) {
+    const quint32 id = quint32(r.read(version < 2 ? 2 : 4));
+    const int method = version >= 1 ? int(r.read(2) & 15) : 0;
+    r.read(2);  // data reference index
+    const quint64 base = r.read(baseOffsetSize);
+    const int extents = int(r.read(2));
+    QByteArray item;
+    for (int e = 0; e < extents && r.ok; ++e) {
+      r.read(indexSize);
+      const quint64 offset = r.read(offsetSize);
+      const quint64 length = r.read(lengthSize);
+      if (id == exifId && method == 0 && length > 0 && length < (16u << 20) &&
+          file.seek(qint64(base + offset)))
+        item += file.read(qint64(length));
+    }
+    if (id != exifId || !r.ok) continue;
+    // A 4-byte offset to the TIFF header, then the EXIF data.
+    BoxReader header{item};
+    const qint64 tiff = 4 + qint64(header.read(4));
+    return header.ok && tiff < item.size() ? item.mid(int(tiff)) : QByteArray();
+  }
+  return {};
+}
+
+ParsedMetadata parseHeifMetadata(const QString& path) {
+  const QByteArray blob = heifExifBlob(path);
+  ParsedMetadata parsed;
+  if (blob.isEmpty()) return parsed;
+  TiffReader reader(
+      [&blob](qint64 pos, void* dst, qint64 len) {
+        if (pos < 0 || len < 0 || pos + len > blob.size()) return false;
+        std::memcpy(dst, blob.constData() + pos, size_t(len));
+        return true;
+      },
+      blob.size());
+  if (reader.init(0)) parsed = parseMetadataFromReader(reader);
+  return parsed;
+}
+
+// The platform decoder's linear extended sRGB half floats -> 16-bit sRGB, or
+// the working space (wide-gamut colours kept), on the sRGB curve.
+BitmapImage decodeHeif(const QString& path, int maxEdge, bool workingSpace) {
+  CrashReporter::setBreadcrumb(QString("heif %1").arg(path));
+  heif::LinearImage linear = heif::decode(path, maxEdge);
+  if (linear.rgba.empty()) {
+    logError(QString("Cannot decode %1: %2").arg(path, linear.error));
+    return {};
+  }
+  // Half -> float, and the sRGB curve, by half bit pattern (values clamped
+  // to [0, 1] first): tables instead of per-pixel conversions and pow().
+  struct Tables {
+    std::vector<float> toFloat = std::vector<float>(65536);
+    std::vector<uint16_t> encode = std::vector<uint16_t>(65536);
+  };
+  static const Tables tables = [] {
+    Tables t;
+    for (int i = 0; i < 65536; ++i) {
+      const quint16 bits = quint16(i);
+      qfloat16 h;
+      std::memcpy(&h, &bits, 2);
+      t.toFloat[size_t(i)] = float(h);
+      const float x = std::clamp(float(h), 0.0f, 1.0f);
+      t.encode[size_t(i)] =
+          uint16_t(std::lround(colorspace::encodeSrgb(x) * 65535.0f));
+    }
+    return t;
+  }();
+  auto encode = [](float x) {
+    x = std::min(x, 1.0f);
+    // Below the smallest normal half: the curve's linear segment.
+    if (x < 6.1035e-5f)
+      return uint16_t(std::max(x, 0.0f) * 12.92f * 65535.0f + 0.5f);
+    return tables.encode[heif::toHalfBits(x)];
+  };
+
+  BitmapImage image;
+  image.width = linear.width;
+  image.height = linear.height;
+  const size_t count = size_t(image.width) * size_t(image.height);
+  image.pixels.resize(count * 3);
+  const uint16_t* src = linear.rgba.data();
+  heif::forRowBands(image.height, [&](int firstRow, int endRow) {
+    for (size_t i = size_t(firstRow) * size_t(image.width);
+         i < size_t(endRow) * size_t(image.width); ++i) {
+      float r = tables.toFloat[src[i * 4]], g = tables.toFloat[src[i * 4 + 1]],
+            b = tables.toFloat[src[i * 4 + 2]];
+      float y;
+      if (workingSpace) {
+        colorspace::srgbToRec2020(r, g, b);
+        y = colorspace::luma(r, g, b);
+      } else {
+        y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+      }
+      colorspace::gamutMapToPositive(r, g, b, std::max(y, 0.0f));
+      image.pixels[i * 3] = encode(r);
+      image.pixels[i * 3 + 1] = encode(g);
+      image.pixels[i * 3 + 2] = encode(b);
+    }
+  });
+  linear.rgba = {};
+  downscaleRgb16(image, maxEdge);
+  applyOrientationForTag(image, linear.orientation);
+
+  // The decoder turned the pixels upright (HEIF's rotation properties rule).
+  const ParsedMetadata parsed = parseHeifMetadata(path);
+  QVariantMap metadata =
+      parsed.map.isEmpty() ? defaultMetadataMap() : parsed.map;
+  metadata["width"] = image.width;
+  metadata["height"] = image.height;
+  image.metadata = metadata;
+  return image;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -1009,7 +1248,10 @@ const QStringList& ImageDecoder::rawExtensions() {
 }
 
 const QStringList& ImageDecoder::bitmapExtensions() {
-  static const QStringList extensions = {"jpg", "jpeg", "tif", "tiff"};
+  // HEIC / HEIF only with a decoder (HeifDecoder.h).
+  static const QStringList extensions =
+      heif::available() ? QStringList{"jpg", "jpeg", "tif", "tiff", "heic", "heif", "hif"}
+                        : QStringList{"jpg", "jpeg", "tif", "tiff"};
   return extensions;
 }
 
@@ -1030,6 +1272,7 @@ BitmapImage ImageDecoder::decode(const QString& path, bool workingSpace) {
   if (extension == "tif" || extension == "tiff") {
     return decodeTiff(path, workingSpace);
   }
+  if (isHeif(extension)) return decodeHeif(path, 0, workingSpace);
   logError(QString("Unsupported image file: %1").arg(path));
   return BitmapImage();
 }
@@ -1045,6 +1288,7 @@ BitmapImage ImageDecoder::decodeScaled(const QString& path, int maxEdge) {
     downscaleRgb16(image, maxEdge);
     return image;
   }
+  if (isHeif(extension)) return decodeHeif(path, maxEdge, false);
   logError(QString("Unsupported image file: %1").arg(path));
   return BitmapImage();
 }
@@ -1061,6 +1305,8 @@ QVariantMap ImageDecoder::readMetadata(const QString& path) {
     map = parseJpegMetadata(path).map;
   } else if (extension == "tif" || extension == "tiff") {
     map = parseTiffMetadata(path).map;
+  } else if (isHeif(extension)) {
+    map = parseHeifMetadata(path).map;
   }
   return map.isEmpty() ? defaultMetadataMap() : map;
 }

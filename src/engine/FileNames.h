@@ -20,9 +20,9 @@ inline QString freePath(const QString& dir, const QString& base,
       avoid.isEmpty() ? QString() : QFileInfo(avoid).absoluteFilePath();
   const QDir folder(dir);
   for (int i = 1;; ++i) {
-    const QString name =
-        i == 1 ? QStringLiteral("%1.%2").arg(base, suffix)
-               : QStringLiteral("%1 (%2).%3").arg(base).arg(i).arg(suffix);
+    const QString dotSuffix = suffix.isEmpty() ? QString() : QLatin1Char('.') + suffix;
+    const QString name = i == 1 ? base + dotSuffix
+                                : QStringLiteral("%1 (%2)").arg(base).arg(i) + dotSuffix;
     const QString path = folder.filePath(name);
     if (QFileInfo::exists(path)) continue;
     if (!avoidAbs.isEmpty() &&

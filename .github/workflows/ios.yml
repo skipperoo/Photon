@@ -1,0 +1,125 @@
+# iOS / iPadOS: the app for the simulator (launched on an iPhone and an iPad,
+# with screenshots) and an unsigned device IPA to sign while sideloading
+# (Sideloadly, AltStore). Dependencies are cached by ios/build-deps.sh's hash;
+# Qt, the converted AI models and ccache's compiler cache are cached too.
+name: iOS
+
+on:
+  push:
+    branches: [master, develop, "android-*", "mobile-*", "ios-*"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  QT_VERSION: 6.11.2
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [iphonesimulator, iphoneos]
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: brew install ninja pkgconf vulkan-headers ccache
+
+      - name: Qt cache
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-ios-${{ env.QT_VERSION }}
+
+      - name: Qt (macOS host + iOS)
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aqt"
+          "$RUNNER_TEMP/aqt/bin/pip" install --quiet aqtinstall
+          "$RUNNER_TEMP/aqt/bin/aqt" install-qt mac desktop $QT_VERSION clang_64 -m qtshadertools -O "$RUNNER_TEMP/Qt"
+          "$RUNNER_TEMP/aqt/bin/aqt" install-qt mac ios $QT_VERSION ios -m qtshadertools -O "$RUNNER_TEMP/Qt"
+          ls "$RUNNER_TEMP/Qt/$QT_VERSION"
+
+      - name: Dependencies cache
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ios-deps
+          key: ios-deps-${{ matrix.sdk }}-${{ hashFiles('ios/build-deps.sh') }}
+
+      - name: Dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: ios/build-deps.sh ${{ matrix.sdk }} "$RUNNER_TEMP/ios-deps"
+
+      # Downloaded and converted at configure time; skipped when present.
+      - name: AI models cache
+        uses: actions/cache@v4
+        with:
+          path: build-ios/${{ matrix.sdk }}/models
+          key: ios-models-${{ matrix.sdk }}-${{ hashFiles('cmake/AiDenoiseModel.cmake', 'cmake/AiMaskModels.cmake', 'cmake/Pnnx.cmake') }}
+
+      # Compiler cache: each run saves its own, the next restores the latest.
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ matrix.sdk }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.sdk }}-
+
+      - name: Build
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 2G
+        run: |
+          ios/build.sh ${{ matrix.sdk }} "$RUNNER_TEMP/Qt/$QT_VERSION" "$RUNNER_TEMP/ios-deps"
+          ccache --show-stats
+
+      - name: Check the bundle
+        run: |
+          APP=$(find build-ios/${{ matrix.sdk }} -name Photon.app -type d -path "*Release-*" | head -1)
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          du -sh "$APP"
+          test -x "$APP/Photon"
+          test "$(ls "$APP"/models/*.ncnn.bin | wc -l)" -ge 6
+
+      - name: Launch on the simulator (iPhone and iPad)
+        if: matrix.sdk == 'iphonesimulator'
+        run: |
+          mkdir -p shots
+          for kind in iPhone iPad; do
+            UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)['devices']
+          ios = sorted((k for k in d if 'iOS' in k), reverse=True)
+          print(next(x['udid'] for k in ios for x in d[k] if x['name'].startswith('$kind')))")
+            xcrun simctl boot "$UDID"
+            xcrun simctl bootstatus "$UDID" -b
+            xcrun simctl install "$UDID" "$APP"
+            xcrun simctl launch "$UDID" net.rblabs.photon
+            sleep 45
+            xcrun simctl io "$UDID" screenshot "shots/$kind.png"
+            DATA=$(xcrun simctl get_app_container "$UDID" net.rblabs.photon data)
+            find "$DATA" -name photon.log -exec cp {} "shots/$kind-photon.log" \; || true
+            # Still running after 45 s?
+            xcrun simctl spawn "$UDID" launchctl list | grep -q net.rblabs.photon \
+              || { echo "Photon is not running on the $kind simulator"; tail -50 "shots/$kind-photon.log" || true; exit 1; }
+            xcrun simctl shutdown "$UDID"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.sdk == 'iphonesimulator' && always()
+        with:
+          name: Photon-iOS-simulator-screenshots
+          path: shots/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.sdk == 'iphoneos'
+        with:
+          name: Photon-iOS-unsigned-ipa
+          path: build-ios/Photon-unsigned.ipa
+          compression-level: 0

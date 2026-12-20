@@ -15,6 +15,10 @@ Control {
     // Vertical layouts: no histogram or quick info here (the histogram is
     // shown over the photo instead), so the sheet starts with the adjustments.
     property bool compact: false
+    // Only these sections (Collapsible titles, plus "Profile"), shown open and
+    // without headers: the phone's list mode for one adjust group. Empty: all.
+    property var sections: []
+    function shows(section) { return sections.length === 0 || sections.indexOf(section) >= 0 }
 
     readonly property string profileValue: (root.viewport && root.viewport.profile) ? root.viewport.profile : "normal"
     readonly property int profileIndex: root.viewport ? root.viewport.profileIndex : 0
@@ -92,6 +96,7 @@ Control {
 
         // --- Profile Section ---
         RowLayout {
+            visible: root.shows("Profile")
             Layout.fillWidth: true
             Layout.leftMargin: 12
             Layout.rightMargin: 12
@@ -243,6 +248,8 @@ Control {
                 // --- Camera Look Section ---
                 Collapsible {
                     title: "Camera Look"
+                    flat: root.sections.length > 0
+                    visible: root.shows("Camera Look")
                     expanded: false
 
                     ColumnLayout {
@@ -275,6 +282,8 @@ Control {
                 // --- Light Section ---
                 Collapsible {
                     title: "Light"
+                    flat: root.sections.length > 0
+                    visible: root.shows("Light")
                     expanded: true
 
                     ColumnLayout {
@@ -374,8 +383,9 @@ Control {
                 // --- Presence Section ---
                 Collapsible {
                     title: "Presence"
+                    flat: root.sections.length > 0
                     expanded: false
-                    visible: !root.isBlackAndWhite
+                    visible: (!root.isBlackAndWhite) && root.shows("Presence")
 
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -389,6 +399,8 @@ Control {
                 // --- Tone Curve Section ---
                 Collapsible {
                     title: "Tone Curve"
+                    flat: root.sections.length > 0
+                    visible: root.shows("Tone Curve")
                     expanded: false
 
                     ColumnLayout {
@@ -397,7 +409,9 @@ Control {
 
                         property bool parametricMode: root.viewport ? root.viewport.toneCurveMode === "parametric" : false
 
+                        // Phones edit points only (ToneCurve converts a parametric curve).
                         RowLayout {
+                            visible: !window.phoneLayout
                             Layout.fillWidth: true
                             spacing: 20
                             Layout.alignment: Qt.AlignHCenter
@@ -434,7 +448,7 @@ Control {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 16
-                            visible: parent.parametricMode
+                            visible: parent.parametricMode && !window.phoneLayout
 
                             Rectangle { Layout.fillWidth: true; height: 1; color: "#1A1A1C"; Layout.topMargin: 4; Layout.bottomMargin: 4 }
 
@@ -457,8 +471,9 @@ Control {
                 // --- HSL Section ---
                 Collapsible {
                     title: "HSL"
+                    flat: root.sections.length > 0
                     expanded: false
-                    visible: !root.isBlackAndWhite
+                    visible: (!root.isBlackAndWhite) && root.shows("HSL")
 
                     ColumnLayout {
                         id: colorSection
@@ -533,8 +548,9 @@ Control {
                 // --- Black & White Mix Section ---
                 Collapsible {
                     title: "Black & White Mix"
+                    flat: root.sections.length > 0
                     expanded: false
-                    visible: root.isBlackAndWhite
+                    visible: (root.isBlackAndWhite) && root.shows("Black & White Mix")
 
                     ColumnLayout {
                         id: bwMixSection
@@ -583,8 +599,9 @@ Control {
                 // --- Color Grading Section ---
                 Collapsible {
                     title: "Color Grading"
+                    flat: root.sections.length > 0
                     expanded: false
-                    visible: !root.isBlackAndWhite
+                    visible: (!root.isBlackAndWhite) && root.shows("Color Grading")
 
                     ColumnLayout {
                         id: gradingSection
@@ -672,6 +689,8 @@ Control {
                 // --- Detail Section ---
                 Collapsible {
                     title: "Detail"
+                    flat: root.sections.length > 0
+                    visible: root.shows("Detail")
                     expanded: false
 
                     ColumnLayout {
@@ -835,6 +854,8 @@ Control {
                 // --- Creative Section ---
                 Collapsible {
                     title: "Creative"
+                    flat: root.sections.length > 0
+                    visible: root.shows("Creative")
                     expanded: false
 
                     ColumnLayout {
@@ -859,6 +880,8 @@ Control {
                 // --- Effects Section ---
                 Collapsible {
                     title: "Effects"
+                    flat: root.sections.length > 0
+                    visible: root.shows("Effects")
                     expanded: false
 
                     ColumnLayout {
@@ -902,6 +925,8 @@ Control {
                 // --- Calibration Section ---
                 Collapsible {
                     title: "Calibration"
+                    flat: root.sections.length > 0
+                    visible: root.shows("Calibration")
                     expanded: false
 
                     ColumnLayout {

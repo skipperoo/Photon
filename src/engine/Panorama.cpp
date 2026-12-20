@@ -4,6 +4,7 @@
 #include "../managers/LogManager.h"
 #include "ImageDecoder.h"
 
+#include <memory>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -192,7 +193,9 @@ cv::Mat Panorama::decodeLinear(const QString& file, const QByteArray& bytes, boo
     return image;
   }
 
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   processor.imgdata.params.output_bps = 16;
   processor.imgdata.params.no_auto_bright = 1;
   processor.imgdata.params.use_camera_wb = 1;
@@ -544,7 +547,9 @@ QVariantMap Panorama::stitchPhotos(const QStringList& inputFiles, const Options&
     const QSize s = QImageReader(inputFiles.first()).size();
     firstSize = cv::Size(s.width(), s.height());
   } else {
-    LibRaw probe;
+    // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+    const auto probeOwner = std::make_unique<LibRaw>();
+    LibRaw& probe = *probeOwner;
     if (probe.open_file(inputFiles.first().toStdString().c_str()) == LIBRAW_SUCCESS) {
       const auto& sizes = probe.imgdata.sizes;
       firstSize = (sizes.flip & 4) ? cv::Size(sizes.height, sizes.width)

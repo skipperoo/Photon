@@ -27,9 +27,20 @@ void log(const QString& msg, LogLevel level = PHOTON_INFO) {
 
 namespace {
 
-// H.264 encoders in order of preference (quality first).
+// H.264 encoders in order of preference: quality first on computers; on iOS
+// the hardware encoder (many times faster than libx264 on a phone, and
+// cooler), libx264 when it is missing or fails (Encoder::open(software)).
+#ifdef Q_OS_IOS
+constexpr const char* kEncoders[] = {"h264_videotoolbox", "libx264"};
+#else
 constexpr const char* kEncoders[] = {"libx264", "libopenh264", "h264_mf",
                                      "h264_nvenc"};
+#endif
+
+bool hardwareEncoder(const char* name) {
+  return QByteArrayView(name) == "h264_videotoolbox" || QByteArrayView(name) == "h264_nvenc" ||
+         QByteArrayView(name) == "h264_mf";
+}
 
 QString averror(int code) {
   char buf[AV_ERROR_MAX_STRING_SIZE] = {0};
@@ -37,11 +48,13 @@ QString averror(int code) {
   return QString::fromUtf8(buf);
 }
 
-const AVCodec* findEncoder() {
+const AVCodec* findEncoder(bool softwareOnly = false) {
   for (const char* name : kEncoders) {
+    if (softwareOnly && hardwareEncoder(name)) continue;
     if (const AVCodec* c = avcodec_find_encoder_by_name(name)) return c;
   }
-  return avcodec_find_encoder(AV_CODEC_ID_H264);
+  const AVCodec* any = avcodec_find_encoder(AV_CODEC_ID_H264);
+  return any && softwareOnly && hardwareEncoder(any->name) ? nullptr : any;
 }
 
 }  // namespace
@@ -93,10 +106,15 @@ struct Encoder::Impl {
       }
       av_packet_rescale_ts(packet, codec->time_base, stream->time_base);
       packet->stream_index = stream->index;
+      const int64_t pts = packet->pts, dts = packet->dts;
       ret = av_interleaved_write_frame(format, packet);
       av_packet_unref(packet);
       if (ret < 0) {
-        if (error) *error = QStringLiteral("writing failed: ") + averror(ret);
+        if (error)
+          *error = QStringLiteral("writing failed: %1 (packet pts %2, dts %3)")
+                       .arg(averror(ret))
+                       .arg(qlonglong(pts))
+                       .arg(qlonglong(dts));
         return false;
       }
     }
@@ -108,7 +126,10 @@ Encoder::~Encoder() = default;
 
 QString Encoder::encoderName() const { return d->encoder; }
 
-bool Encoder::open(const QString& path, QSize size, int fps, QString* error) {
+bool Encoder::isHardware() const { return hardwareEncoder(d->encoder.toUtf8().constData()); }
+
+bool Encoder::open(const QString& path, QSize size, int fps, QString* error,
+                   bool softwareOnly) {
   d->release();
   d->path = path;
   d->size = size;
@@ -126,7 +147,7 @@ bool Encoder::open(const QString& path, QSize size, int fps, QString* error) {
       (size.height() & 1) || fps <= 0)
     return fail(QStringLiteral("invalid video size or frame rate"));
 
-  const AVCodec* codec = findEncoder();
+  const AVCodec* codec = findEncoder(softwareOnly);
   if (!codec) return fail(QStringLiteral("no H.264 encoder available"));
   d->encoder = QString::fromUtf8(codec->name);
 
@@ -171,6 +192,18 @@ bool Encoder::open(const QString& path, QSize size, int fps, QString* error) {
     av_dict_set(&opts, "cq", "18", 0);
     av_dict_set(&opts, "profile", "high", 0);
     c->bit_rate = bitRate;
+  } else if (d->encoder == QLatin1String("h264_videotoolbox")) {
+    // The hardware encoder only (a software VideoToolbox is slower than
+    // libx264), High profile, quality before speed.
+    av_dict_set(&opts, "allow_sw", "0", 0);
+    av_dict_set(&opts, "realtime", "0", 0);
+    av_dict_set(&opts, "profile", "high", 0);
+    // No B-frames: with them its packets' decode timestamps start before
+    // the first one the MP4 muxer accepts (EINVAL on the first write).
+    c->max_b_frames = 0;
+    c->bit_rate = bitRate;
+    c->rc_max_rate = bitRate * 3 / 2;
+    c->rc_buffer_size = int(bitRate);
   } else {
     c->bit_rate = bitRate;
     c->rc_max_rate = bitRate * 3 / 2;
@@ -279,7 +312,8 @@ struct Encoder::Impl {};
 Encoder::Encoder() : d(std::make_unique<Impl>()) {}
 Encoder::~Encoder() = default;
 QString Encoder::encoderName() const { return QString(); }
-bool Encoder::open(const QString&, QSize, int, QString* error) {
+bool Encoder::isHardware() const { return false; }
+bool Encoder::open(const QString&, QSize, int, QString* error, bool) {
   if (error) *error = QStringLiteral("video export is not part of this build");
   log(QStringLiteral("video export is not part of this build"), PHOTON_WARNING);
   return false;

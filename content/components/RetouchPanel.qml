@@ -28,7 +28,7 @@ Rectangle {
         if (root.current) root.viewport.setSpotParam(root.selected, key, value, commit)
     }
 
-    Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }
+    Rectangle { visible: !window.phoneLayout; anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }  // phones: no frame
 
     ColumnLayout {
         anchors.fill: parent
@@ -74,7 +74,7 @@ Rectangle {
                     font: Theme.fontSmall
                     color: Theme.mutedFg
                     text: root.spots.length === 0
-                          ? "Click a spot to remove it, or paint over a longer blemish. Photon picks a matching source nearby; drag either circle to move it."
+                          ? (window.phoneLayout ? "Tap a spot to remove it, or paint over a longer blemish. Photon picks a matching source nearby; drag either circle to move it." : "Click a spot to remove it, or paint over a longer blemish. Photon picks a matching source nearby; drag either circle to move it.")
                           : root.spots.length + (root.spots.length === 1 ? " spot" : " spots")
                 }
 
@@ -170,7 +170,8 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     font: Theme.fontSmall
                     color: Theme.mutedFg
-                    text: "[ and ] change the size. Delete removes the selected spot, Esc deselects. Space+drag or the middle button pans. Spots are hidden while cropping."
+                    text: window.phoneLayout ? "Tap a spot on the photo to remove it. Spots are hidden while cropping."
+                          : "[ and ] change the size. Delete removes the selected spot, Esc deselects. Space+drag or the middle button pans. Spots are hidden while cropping."
                 }
             }
         }

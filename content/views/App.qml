@@ -12,6 +12,9 @@ Window {
     visible: false
     title: "Photon"
     color: Theme.background
+    // iOS: draw under the status bar and home indicator (else iOS shows black
+    // bands there); the content keeps to the safe area below.
+    flags: Qt.platform.os === "ios" ? Qt.Window | Qt.ExpandedClientAreaHint : Qt.Window
 
     function showWindow() {
         appWindow.show()
@@ -23,6 +26,11 @@ Window {
     // offscreen window while a browser is connected.
     Loader {
         anchors.fill: parent
+        anchors.topMargin: parent.SafeArea.margins.top
+        // The bottom inset is AppContent's (window.safeBottom): phone bars
+        // reach the screen's edge and pad themselves.
+        anchors.leftMargin: parent.SafeArea.margins.left
+        anchors.rightMargin: parent.SafeArea.margins.right
         active: !RemoteSession.active
         sourceComponent: AppContent {}
     }

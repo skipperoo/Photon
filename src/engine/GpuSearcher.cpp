@@ -1,4 +1,5 @@
 #include "GpuSearcher.h"
+#include "../platform/Background.h"
 #include "VulkanComputeContext.h"
 #include <QFile>
 #include <QThread>
@@ -21,7 +22,7 @@ std::vector<GpuSearcher::SearchResult> GpuSearcher::runSearch(
     const float* luma, int width, int height, int searchWindow) {
 
     auto* ctx = VulkanComputeContext::instance();
-    if (ctx->device() == VK_NULL_HANDLE) return {};
+    if (ctx->device() == VK_NULL_HANDLE || !background::gpuAllowed()) return {};
 
     // Serialize all Vulkan compute operations (command pool + queue not thread-safe)
     std::lock_guard<std::mutex> lock(ctx->computeMutex());

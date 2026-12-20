@@ -4,6 +4,32 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.8.0] - 2026-12-20
+
+### Highlights
+
+- **Photon on Android and iPhone / iPad (preview).** The same editor, with a layout made for phones: albums, a full-screen photo, and a ruler for every slider. **Android and iOS are still being tested and may change in the next releases.**
+- **HEIC / HEIF photos** (the iPhone camera's format) open on every platform, wide-gamut colours included.
+
+### Added
+
+- **Android and iOS / iPadOS apps (preview).** Import photos from the gallery, Photos or Files into Photon's library; albums by import date; the phone Develop layout with a top bar, tool row and sheets; ruler sliders with haptics; gestures to zoom and compare; exports and edit videos saved to the gallery / Photos; AI denoise and AI masks on the device (smaller models and tiles on 4 GB phones). Tablets and wide windows get the desktop layout.
+- **App icon picker** in Settings on Android and iOS (dark and light variants).
+- **Reset** next to Undo / Redo on phones (undoable).
+- **Remove from library** on phones: deletes Photon's copy and its edits after a confirmation; the original in the gallery / Photos stays.
+- **HEIC / HEIF:** ImageIO on Apple, the system decoder on Android, libheif on Linux and Windows (`-DPHOTON_ENABLE_HEIF=OFF` builds without it).
+
+### Changed
+
+- **Edit videos render about 3× faster**, developing frames at the video's size instead of the photo's.
+- On 4 GB devices the AI denoise models load only when a result has to be computed, one at a time, and are released after it; zooming shows a full-resolution tile of the visible area instead of decoding the whole photo again.
+
+### Fixed
+
+- **iPhone: AI denoise was killed at about 88%** (out of memory).
+- **Phones: zooming and panning could crash** the app on 4 GB devices.
+- **iOS: edit videos failed with the hardware encoder**; Android 10 refused edit videos saved under Pictures (they now go to Movies/Photon).
+
 ## [v0.7.3] - 2026-12-18
 
 ### Highlights

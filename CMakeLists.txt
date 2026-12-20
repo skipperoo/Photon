@@ -37,7 +37,27 @@ option(PHOTON_ENABLE_AI_DENOISE "Build AI denoise (ncnn + RawNIND model)" ON)
 # when the AI denoiser compiles its Vulkan shaders).
 # Network: the single-instance socket (and remote mode); Widgets: the tray icon.
 find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 ShaderTools Gui Concurrent GuiPrivate Network Widgets)
-find_package(Vulkan REQUIRED)
+# Vulkan: Qt's renderer and the GPU compute paths. Off on iOS (Qt renders
+# with Metal there): the compute paths (VulkanComputeContext, ncnn) run on
+# MoltenVK when ios/build-deps.sh put it in the prefix (device builds), else
+# on the CPU.
+if(IOS)
+    set(PHOTON_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
+    find_library(PHOTON_MOLTENVK_LIBRARY NAMES MoltenVK)
+    if(PHOTON_MOLTENVK_LIBRARY)
+        # ncnn links it statically too (its simplevk fallback on Apple).
+        set(Vulkan_LIBRARY ${PHOTON_MOLTENVK_LIBRARY})
+        message(STATUS "[ CMakeLists.txt ] - MoltenVK: ${PHOTON_MOLTENVK_LIBRARY}")
+    endif()
+endif()
+option(PHOTON_ENABLE_VULKAN "Vulkan renderer and GPU compute" ON)
+if(PHOTON_ENABLE_VULKAN)
+    find_package(Vulkan REQUIRED)
+    set(PHOTON_VULKAN_LIBRARIES Vulkan::Vulkan)
+else()
+    find_path(PHOTON_VULKAN_INCLUDE_DIR vulkan/vulkan.h REQUIRED)
+    set(PHOTON_VULKAN_LIBRARIES)
+endif()
 find_package(JPEG REQUIRED)
 
 if(WIN32)
@@ -55,6 +75,11 @@ else()
     pkg_check_modules(OPENCV REQUIRED opencv4)
     pkg_check_modules(TIFF REQUIRED libtiff-4)
     pkg_check_modules(LCMS2 REQUIRED lcms2)
+    # Full paths (_LINK_LIBRARIES): the libraries may sit outside the linker's
+    # default paths (the Android build's cross-built prefix).
+    foreach(lib LIBRAW OPENCV TIFF LCMS2)
+        set(${lib}_LIBRARIES ${${lib}_LINK_LIBRARIES})
+    endforeach()
     set(PHOTON_LCMS2_LIBRARIES ${LCMS2_LIBRARIES})
 endif()
 
@@ -78,6 +103,49 @@ if(PHOTON_ENABLE_VIDEO_EXPORT)
                             "libavformat-dev libavutil-dev libswscale-dev; Windows: vcpkg "
                             "ffmpeg[x264]). Use -DPHOTON_ENABLE_VIDEO_EXPORT=OFF to build "
                             "without the edit video.")
+    endif()
+endif()
+
+# HEIC / HEIF stills (src/engine/HeifDecoder.h): ImageIO on Apple, the
+# system decoder on Android (HeifDecoder.java), libheif elsewhere.
+add_library(photon_heif STATIC src/engine/HeifDecoder.h)
+target_link_libraries(photon_heif PUBLIC Qt6::Core)
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(photon_heif PRIVATE src/engine/HeifDecoderApple.mm)
+    set_source_files_properties(src/engine/HeifDecoderApple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_definitions(photon_heif PRIVATE PHOTON_HEIF_APPLE)
+    target_link_libraries(photon_heif PUBLIC "-framework ImageIO" "-framework CoreGraphics" "-framework Foundation")
+elseif(ANDROID)
+    target_sources(photon_heif PRIVATE src/engine/HeifDecoder.cpp)
+    target_link_libraries(photon_heif PUBLIC jnigraphics)
+else()
+    target_sources(photon_heif PRIVATE src/engine/HeifDecoder.cpp)
+    option(PHOTON_ENABLE_HEIF "Open HEIC / HEIF photos (needs libheif)" ON)
+    if(PHOTON_ENABLE_HEIF)
+        if(WIN32)
+            find_package(libheif CONFIG)  # vcpkg: libheif
+            if(TARGET heif)
+                set(PHOTON_LIBHEIF heif)
+            elseif(TARGET libheif::heif)
+                set(PHOTON_LIBHEIF libheif::heif)
+            endif()
+        else()
+            pkg_check_modules(LIBHEIF IMPORTED_TARGET libheif)
+            if(LIBHEIF_FOUND)
+                set(PHOTON_LIBHEIF PkgConfig::LIBHEIF)
+            endif()
+        endif()
+        if(NOT PHOTON_LIBHEIF)
+            message(FATAL_ERROR "[ CMakeLists.txt ] - libheif development files not found "
+                                "(Fedora: libheif-devel, with libheif-freeworld from RPM Fusion "
+                                "for HEVC; Ubuntu: libheif-dev, plus libheif-plugin-libde265 from 24.04; Windows: "
+                                "vcpkg libheif). Use -DPHOTON_ENABLE_HEIF=OFF to build without "
+                                "HEIC support.")
+        endif()
+        target_compile_definitions(photon_heif PRIVATE PHOTON_HEIF_LIBHEIF)
+        target_link_libraries(photon_heif PRIVATE ${PHOTON_LIBHEIF} ${PHOTON_LCMS2_LIBRARIES})
+        target_include_directories(photon_heif PRIVATE ${LCMS2_INCLUDE_DIRS})
     endif()
 endif()
 
@@ -107,6 +175,7 @@ qt_add_executable(Photon
     src/main.cpp
     src/engine/RawEngine.cpp
     src/engine/RawEngine.h
+    src/engine/Simd.h
     src/engine/Denoiser.cpp
     src/engine/Denoiser.h
     src/engine/DenoiseChroma.h
@@ -114,6 +183,7 @@ qt_add_executable(Photon
     src/engine/AiDenoiser.h
     src/engine/AiSegmenter.cpp
     src/engine/AiSegmenter.h
+    src/engine/DeviceMemory.h
     src/engine/GpuSearcher.cpp
     src/engine/GpuSearcher.h
     src/engine/GpuChromaFilter.cpp
@@ -151,6 +221,8 @@ qt_add_executable(Photon
     src/components/MaskTexture.h
     src/engine/VulkanComputeContext.cpp
     src/engine/VulkanComputeContext.h
+    src/platform/Background.cpp
+    src/platform/Background.h
     src/engine/patch_search.comp
     src/engine/Panorama.cpp
     src/engine/Panorama.h
@@ -185,6 +257,7 @@ qt_add_executable(Photon
     src/managers/EditVideoController.h
     src/managers/PreviewManager.cpp
     src/managers/PreviewManager.h
+    src/managers/SystemMemory.h
     src/managers/CrashReporter.cpp
     src/managers/CrashReporter.h
 )
@@ -268,6 +341,8 @@ qt_add_qml_module(Photon
         src/engine/Panorama.h
         src/engine/VulkanComputeContext.cpp
         src/engine/VulkanComputeContext.h
+        src/platform/Background.cpp
+        src/platform/Background.h
         src/managers/AppStateManager.cpp
         src/managers/AppStateManager.h
         src/managers/ThumbnailProvider.cpp
@@ -304,6 +379,7 @@ qt_add_qml_module(Photon
         content/views/LibraryView.qml
         content/views/DevelopView.qml
         content/views/SettingView.qml
+        content/views/PhoneAlbumsView.qml
         content/components/PhotonButton.qml
         content/components/PhotonSwitch.qml
         content/components/PhotonCheckbox.qml
@@ -317,6 +393,9 @@ qt_add_qml_module(Photon
         content/components/PhotonToastManager.qml
         content/components/Card.qml
         content/components/Collapsible.qml
+        content/components/RulerScrubber.qml
+        content/components/PhoneAdjustPanel.qml
+        content/components/PhoneIconButton.qml
         content/components/ControlGroup.qml
         content/components/SliderRamps.qml
         content/components/CropOverlay.qml
@@ -330,6 +409,7 @@ qt_add_qml_module(Photon
         content/components/HdrDialog.qml
         content/components/PanoramaDialog.qml
         content/components/BulkEditDialog.qml
+        content/components/PhotonIcon.qml
         content/components/FolderPicker.qml
         content/components/EditVideoDialog.qml
         content/components/PhotoContextMenu.qml
@@ -360,6 +440,15 @@ qt_add_qml_module(Photon
         assets/icons/info.svg
         assets/icons/settings.svg
         assets/icons/crop.svg
+        assets/icons/chevron-left.svg
+        assets/icons/x.svg
+        assets/icons/list.svg
+        assets/icons/sliders-horizontal.svg
+        assets/icons/ellipsis-vertical.svg
+        assets/icons/share-2.svg
+        assets/icons/layers.svg
+        assets/icons/sparkles.svg
+        assets/icons/square-check.svg
         assets/icons/brush.svg
         assets/icons/bandage.svg
         assets/icons/telescope.svg
@@ -380,6 +469,7 @@ qt_add_qml_module(Photon
         assets/icons/folder.svg
         assets/icons/home.svg
         assets/icons/eye.svg
+        assets/icons/eye-off.svg
         assets/icons/history.svg
         assets/icons/compare.svg
         assets/icons/split.svg
@@ -389,6 +479,16 @@ qt_add_qml_module(Photon
         assets/icons/filter.svg
         assets/icons/copy-menu.svg
         assets/icons/sliders-horizontal-menu.svg
+        assets/icons/chevron-right.svg
+        assets/icons/chevron-down.svg
+        assets/icons/ellipsis.svg
+        assets/icons/arrow-up.svg
+        assets/icons/arrow-down.svg
+        assets/icons/star-filled.svg
+        assets/icons/plus.svg
+        assets/icons/image-plus.svg
+        assets/icons/circle-x.svg
+        assets/icons/triangle-alert.svg
         assets/icons/clipboard-paste-menu.svg
         assets/icons/rotate-cw-menu.svg
         assets/icons/flip-horizontal-menu.svg
@@ -404,12 +504,69 @@ qt_add_resources(Photon "lensfun_db"
     FILES ${LENSFUN_DB_FILES}
 )
 
+# Android installs over an older build only when this grows: 0.7.3 -> 703.
+math(EXPR PHOTON_ANDROID_VERSION_CODE "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
 set_target_properties(Photon PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
+    QT_ANDROID_PACKAGE_NAME net.rblabs.photon
+    QT_ANDROID_APP_NAME Photon
+    QT_ANDROID_VERSION_NAME ${PROJECT_VERSION}
+    # Android 10: exports go to the gallery through MediaStore without a
+    # storage permission.
+    QT_ANDROID_MIN_SDK_VERSION 29
+    QT_ANDROID_VERSION_CODE ${PHOTON_ANDROID_VERSION_CODE}
+    QT_ANDROID_APP_ICON "@mipmap/ic_launcher"
+    # Manifest (dark theme) and launcher icon.
+    QT_ANDROID_PACKAGE_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/android/package
 )
+
+if(IOS)
+    # iPhone and iPad; the library is private, exports go to Photos.
+    set_target_properties(Photon PROPERTIES
+        MACOSX_BUNDLE_GUI_IDENTIFIER net.rblabs.photon
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER net.rblabs.photon
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+        # The app icon: ios/Assets.xcassets (1024 px icons). AppIcon is the
+        # default; the AppIcon-* sets are the alternates (Settings > App icon),
+        # listed in Info.plist by actool.
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS YES
+    )
+    target_sources(Photon PRIVATE ios/Assets.xcassets)
+    set_source_files_properties(ios/Assets.xcassets PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+endif()
+
+target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h
+    src/platform/AppIcon.cpp src/platform/AppIcon.h)
+# Settings > App icon: thumbnails of the variants (scripts/app-icons.py).
+file(GLOB PHOTON_APP_ICON_THUMBS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS assets/app-icons/*.png)
+qt_add_resources(Photon "app_icons" PREFIX "/Main" FILES ${PHOTON_APP_ICON_THUMBS})
+if(ANDROID)
+    target_sources(Photon PRIVATE src/platform/AndroidGallery.cpp src/platform/AndroidGallery.h)
+endif()
+if(IOS)
+    enable_language(OBJCXX)
+    target_sources(Photon PRIVATE src/platform/IosPhotos.mm src/platform/IosPhotos.h src/platform/IosHaptics.mm
+        src/platform/IosAppIcon.mm)
+    set_source_files_properties(src/platform/IosPhotos.mm src/platform/IosHaptics.mm src/platform/IosAppIcon.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(Photon PRIVATE "-framework Photos" "-framework PhotosUI" "-framework UniformTypeIdentifiers")
+    # Background jobs; FFmpeg's VideoToolbox encoder.
+    target_sources(Photon PRIVATE src/platform/IosBackground.mm)
+    set_source_files_properties(src/platform/IosBackground.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(Photon PRIVATE "-framework BackgroundTasks" "-framework VideoToolbox"
+        "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
+    if(PHOTON_MOLTENVK_LIBRARY)
+        target_compile_definitions(Photon PRIVATE PHOTON_MOLTENVK=1)
+        target_link_libraries(Photon PRIVATE ${PHOTON_MOLTENVK_LIBRARY} "-framework Metal"
+            "-framework QuartzCore" "-framework IOSurface" "-framework CoreGraphics"
+            "-framework Foundation" "-framework UIKit")
+    endif()
+endif()
 
 if(WIN32)
     set(PHOTON_RC_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/photon.ico")
@@ -428,8 +585,8 @@ if(WIN32)
         PRIVATE ${OpenCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
-        PRIVATE Vulkan::Vulkan
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_VULKAN_LIBRARIES}
         PRIVATE Dbghelp
     )
 else()
@@ -439,8 +596,8 @@ else()
         PRIVATE ${OPENCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
-        PRIVATE Vulkan::Vulkan
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_VULKAN_LIBRARIES}
     )
 endif()
 
@@ -471,6 +628,18 @@ if(PHOTON_ENABLE_VIDEO_EXPORT)
     target_compile_definitions(Photon PRIVATE PHOTON_HAS_VIDEO_EXPORT=1)
 endif()
 
+# x86 builds use AVX2/FMA directly; other CPUs (ARM) get the same intrinsics
+# through SIMDe (src/engine/Simd.h).
+# CMAKE_OSX_ARCHITECTURES: the iOS simulator build (x86_64, run by Rosetta,
+# which has AVX2 since macOS 15).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86|x86)$" OR CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+    if(NOT MSVC)
+        target_compile_options(Photon PRIVATE -mavx2 -mfma)
+    endif()
+else()
+    include(cmake/Simde.cmake)
+endif()
+
 # Performance Optimizations
 if(MSVC)
     target_compile_options(Photon PRIVATE /O2 /arch:AVX2 /Zi)
@@ -480,7 +649,7 @@ if(MSVC)
         target_link_options(Photon PRIVATE /LTCG)
     endif()
 else()
-    target_compile_options(Photon PRIVATE -O3 -mavx2 -mfma -g1)
+    target_compile_options(Photon PRIVATE -O3 -g1)
     target_link_options(Photon PRIVATE -rdynamic)
     if(NOT PHOTON_ENABLE_ASAN)
         target_compile_options(Photon PRIVATE -flto=auto)
@@ -503,10 +672,12 @@ target_include_directories(Photon PRIVATE
     src/components
     src/managers
     ${CMAKE_CURRENT_BINARY_DIR}
-    $<$<NOT:$<BOOL:${WIN32}>>:/usr/include/qt6/QtGui/6.10.1>
-    $<$<NOT:$<BOOL:${WIN32}>>:/usr/include/qt6/QtGui/6.10.1/QtGui>
     $<$<NOT:$<BOOL:${WIN32}>>:${OPENCV_INCLUDE_DIRS}>
 )
+if(NOT PHOTON_ENABLE_VULKAN)
+    target_include_directories(Photon PRIVATE ${PHOTON_VULKAN_INCLUDE_DIR})
+    target_compile_definitions(Photon PRIVATE PHOTON_NO_VULKAN=1)
+endif()
 
 # Ensure QML types are registered before main
 set_target_properties(Photon PROPERTIES
@@ -521,6 +692,23 @@ if(PHOTON_ENABLE_AI_DENOISE)
     target_compile_definitions(Photon PRIVATE PHOTON_HAS_AI_DENOISE=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiDenoiseModel.cmake)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiMaskModels.cmake)
+    if(ANDROID)
+        # No folder next to the executable on Android: the staged models go
+        # into the APK's assets (read as assets:/models, see modelSearchDirs).
+        file(GLOB _photon_android_models "${CMAKE_BINARY_DIR}/models/*")
+        if(_photon_android_models)
+            add_custom_command(TARGET Photon POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/android-build/assets/models"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_photon_android_models}
+                        "${CMAKE_BINARY_DIR}/android-build/assets/models/"
+                COMMENT "[ CMakeLists.txt ] - staging AI models into the APK assets")
+        endif()
+    elseif(IOS)
+        # Into the app bundle's models/ (applicationDirPath()/models).
+        file(GLOB _photon_ios_models "${CMAKE_BINARY_DIR}/models/*")
+        target_sources(Photon PRIVATE ${_photon_ios_models})
+        set_source_files_properties(${_photon_ios_models} PROPERTIES MACOSX_PACKAGE_LOCATION models)
+    endif()
 endif()
 
 install(TARGETS Photon
@@ -540,6 +728,7 @@ install(SCRIPT ${deploy_script})
 qt_generate_deploy_qml_app_script(
     TARGET Photon
     OUTPUT_SCRIPT deploy_script
+    NO_UNSUPPORTED_PLATFORM_ERROR
 )
 install(SCRIPT ${deploy_script})
 # Install QML content
@@ -608,5 +797,8 @@ set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 
 include(CPack)
 
-enable_testing()
-add_subdirectory(tests)
+option(PHOTON_BUILD_TESTS "Build the unit tests" ON)
+if(PHOTON_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

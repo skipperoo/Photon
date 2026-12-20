@@ -17,7 +17,11 @@ Rectangle {
     border.width: 0
 
     // Left border
-    Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }
+    // No hover on touch screens: the row buttons that appear on hover there
+    // are always shown.
+    readonly property bool touchUi: window.phoneLayout || Qt.platform.os === "android" || Qt.platform.os === "ios"
+
+    Rectangle { visible: !window.phoneLayout; anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }  // phones: no frame
 
     property var viewport: null
     // Vertical layouts: no histogram here (it is shown over the photo instead).
@@ -175,13 +179,13 @@ Rectangle {
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
-        arrow: Text {
+        arrow: PhotonIcon {
             x: item.width - width - 10
             y: (item.height - height) / 2
             visible: item.subMenu !== null
-            text: "▸"
+            name: "chevron-right"
+            size: 12
             color: Theme.mutedFg
-            font: Theme.fontSmall
         }
     }
 
@@ -304,10 +308,10 @@ Rectangle {
             anchors.leftMargin: 6
             anchors.rightMargin: 4
             spacing: 6
-            Text {
-                text: fh.panel.isCollapsed(fh.scope, fh.folder) ? "▸" : "▾"
+            PhotonIcon {
+                name: fh.panel.isCollapsed(fh.scope, fh.folder) ? "chevron-right" : "chevron-down"
+                size: 12
                 color: Theme.mutedFg
-                font: Theme.fontSmall
             }
             Text {
                 text: fh.folder
@@ -323,8 +327,8 @@ Rectangle {
                 visible: !folderHover.hovered
             }
             HeaderButton {
-                visible: folderHover.hovered
-                text: "⋯"
+                visible: folderHover.hovered || fh.panel.touchUi
+                icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                 tip: "Folder options"
                 onClicked: fh.panel.openFolderMenu(fh.scope, fh.folder)
             }
@@ -405,15 +409,15 @@ Rectangle {
                 }
             }
             HeaderButton {
-                visible: row.scope === "global" && (row.favorite || rowHover.hovered)
+                visible: row.scope === "global" && (row.favorite || rowHover.hovered || row.panel.touchUi)
                 icon.source: "qrc:/Main/assets/icons/star.svg"
                 active: row.favorite
                 tip: row.favorite ? "Remove from favorites" : "Add to favorites"
                 onClicked: PresetManager.setFavorite(row.folder, row.name, !row.favorite)
             }
             HeaderButton {
-                visible: rowHover.hovered
-                text: "⋯"
+                visible: rowHover.hovered || row.panel.touchUi
+                icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                 tip: "Preset options"
                 onClicked: row.panel.openPresetMenu(row.scope, row.folder, row.name)
             }
@@ -531,12 +535,12 @@ Rectangle {
                     })
                 }
                 HeaderButton {
-                    text: "⋯"
+                    icon.source: "qrc:/Main/assets/icons/ellipsis.svg"
                     tip: "Import / export"
                     onClicked: moreMenu.popup()
                 }
                 HeaderButton {
-                    text: "+"
+                    icon.source: "qrc:/Main/assets/icons/plus.svg"
                     tip: "Save current settings as a preset"
                     enabled: root.viewport !== null
                     onClicked: {

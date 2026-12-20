@@ -1,11 +1,22 @@
 #include "AppStateManager.h"
+#include "../platform/Background.h"
+#include <atomic>
+#ifdef Q_OS_IOS
+#include "../platform/IosPhotos.h"
+#endif
+#include "../platform/Haptics.h"
+#include "../platform/AppIcon.h"
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
+#include "../engine/FileNames.h"
+#include "../engine/ImageDecoder.h"
 #include "../engine/PhotoId.h"
 
 #include <vulkan/vulkan.h>
 
+#include <QCryptographicHash>
+#include <QDate>
 #include <QDebug>
 #include <QDir>
 #include <QDirIterator>
@@ -17,6 +28,8 @@
 #include <QLocale>
 #include <QMutexLocker>
 #include <QSaveFile>
+#include <QStandardPaths>
+#include <QtConcurrent>
 #include <QUrl>
 
 #include "LogManager.h"
@@ -64,6 +77,7 @@ void AppStateManager::detectGpus() {
   m_availableGpus.clear();
   m_availableGpus.append("Auto");
 
+#if !defined(PHOTON_NO_VULKAN) || defined(PHOTON_MOLTENVK)  // iOS: MoltenVK's device
   VkInstance instance = VK_NULL_HANDLE;
   VkInstanceCreateInfo createInfo = {};
   createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -84,6 +98,7 @@ void AppStateManager::detectGpus() {
   } else {
     qWarning() << "Failed to create Vulkan instance for GPU detection";
   }
+#endif
   emit availableGpusChanged();
 }
 
@@ -96,6 +111,10 @@ void AppStateManager::loadSettings() {
   m_scanIntervalSeconds = m_settings.value(KEY_SCAN_INTERVAL, 10).toInt();
   m_libraryColumns =
       qBound(0, m_settings.value(KEY_LIBRARY_COLUMNS, 0).toInt(), kMaxLibraryColumns);
+  m_phoneRuler = m_settings.value(KEY_PHONE_RULER, true).toBool();
+  m_haptics = m_settings.value(KEY_HAPTICS, true).toBool();
+  // The system's, not a setting: it stays right after a reinstall.
+  m_appIcon = photon::appicon::current();
   m_isDarkMode = m_settings.value(KEY_DARK_MODE, true).toBool();
   m_accentColor = m_settings.value(KEY_ACCENT_COLOR, "#3b82f6").toString();
   m_previewDenoiseFull =
@@ -118,6 +137,8 @@ void AppStateManager::loadSettings() {
   emit accentColorChanged();
   emit scanIntervalSecondsChanged();
   emit libraryColumnsChanged();
+  emit phoneRulerChanged();
+  emit hapticsChanged();
 }
 
 void AppStateManager::saveSettings() {
@@ -126,6 +147,8 @@ void AppStateManager::saveSettings() {
   m_settings.setValue(KEY_PREFERRED_GPU, m_preferredGpu);
   m_settings.setValue(KEY_SCAN_INTERVAL, m_scanIntervalSeconds);
   m_settings.setValue(KEY_LIBRARY_COLUMNS, m_libraryColumns);
+  m_settings.setValue(KEY_PHONE_RULER, m_phoneRuler);
+  m_settings.setValue(KEY_HAPTICS, m_haptics);
   m_settings.setValue(KEY_DARK_MODE, m_isDarkMode);
   m_settings.setValue(KEY_ACCENT_COLOR, m_accentColor);
   m_settings.setValue(KEY_PREVIEW_DENOISE_FULL, m_previewDenoiseFull);
@@ -183,6 +206,95 @@ QString AppStateManager::createFolder(const QString& parent, const QString& name
   const QString path = dir.absoluteFilePath(folder);
   LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - created folder %1").arg(path));
   return path;
+}
+
+QString AppStateManager::libraryFolder() const {
+  // The app's private data (not in the Files app): exports go to the gallery.
+  const QString folder =
+      QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/Library");
+#ifdef Q_OS_IOS
+  // Earlier iOS builds kept the library in Documents, shown in Files: move it.
+  const QString old =
+      QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/Library");
+  if (QFileInfo::exists(old) && !QFileInfo::exists(folder)) {
+    QDir().mkpath(QFileInfo(folder).absolutePath());
+    const bool moved = QDir().rename(old, folder);
+    LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - library moved out of Documents: %1")
+                                    .arg(moved ? QStringLiteral("done") : QStringLiteral("failed")),
+                                moved ? PHOTON_INFO : PHOTON_ERROR);
+  }
+#endif
+  QDir().mkpath(folder);
+  return folder;
+}
+
+void AppStateManager::importFromPhotoLibrary() {
+#ifdef Q_OS_IOS
+  photon::ios::pickPhotos([this](const QList<QUrl>& files) { importPhotos(files); });
+#endif
+}
+
+QVariantList AppStateManager::libraryAlbums() const {
+  QStringList filters;
+  for (const QString& e : photon::ImageDecoder::rawExtensions() + photon::ImageDecoder::bitmapExtensions())
+    filters << QStringLiteral("*.") + e << QStringLiteral("*.") + e.toUpper();
+  QVariantList albums;
+  QDir library(libraryFolder());
+  // Album folders are named by date (ISO), so name order is date order.
+  for (const QFileInfo& dir : library.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed)) {
+    const QFileInfoList photos = QDir(dir.absoluteFilePath()).entryInfoList(filters, QDir::Files, QDir::Name);
+    albums << QVariantMap{{QStringLiteral("path"), dir.absoluteFilePath()},
+                          {QStringLiteral("name"), dir.fileName()},
+                          {QStringLiteral("count"), photos.size()},
+                          {QStringLiteral("cover"), photos.isEmpty() ? QString() : photos.first().absoluteFilePath()}};
+  }
+  return albums;
+}
+
+void AppStateManager::importPhotos(const QList<QUrl>& urls) {
+  if (urls.isEmpty()) return;
+  const QString album =
+      libraryFolder() + QLatin1Char('/') + QDate::currentDate().toString(Qt::ISODate);
+  if (!QDir().mkpath(album)) {
+    reportError(QStringLiteral("The album %1 could not be created.").arg(album));
+    return;
+  }
+  emit importProgress(0, int(urls.size()));
+  (void)QtConcurrent::run([this, urls, album]() {
+    std::atomic<int> done{0};
+    const photon::background::Activity activity(
+        QStringLiteral("Importing %1 photos").arg(urls.size()),
+        [&done, total = urls.size()]() { return double(done) / double(total); });
+    int imported = 0;
+    QStringList failed;
+    for (int i = 0; i < urls.size(); ++i) {
+      const QUrl& url = urls.at(i);
+      // Qt opens content:// addresses as files (Android's content resolver);
+      // fileName() is the document's display name.
+      const QString source = url.isLocalFile() ? url.toLocalFile() : url.toString();
+      const QFileInfo info(source);
+      // Split the display name itself: for content:// addresses, suffix()
+      // reads the address, which has no extension.
+      const QString name = info.fileName();
+      const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
+      const QString target = photon::files::freePath(
+          album, dot > 0 ? name.left(dot) : name, dot > 0 ? name.mid(dot + 1) : QString());
+      if (QFile::copy(source, target)) {
+        ++imported;
+      } else {
+        failed << info.fileName();
+        LogManager::instance()->log(
+            QStringLiteral("[ AppStateManager.cpp ] - import failed: %1 -> %2").arg(source, target));
+      }
+      done = i + 1;
+      emit importProgress(i + 1, int(urls.size()));
+    }
+    LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - imported %1 of %2 photos into %3")
+                                    .arg(imported).arg(urls.size()).arg(album));
+    if (!failed.isEmpty())
+      reportError(QStringLiteral("Could not import: %1").arg(failed.join(QStringLiteral(", "))));
+    emit importFinished(album, imported, int(failed.size()));
+  });
 }
 
 void AppStateManager::clearCache() {
@@ -562,6 +674,39 @@ void AppStateManager::setLogLevel(const QString& level) {
   m_settings.sync();
 }
 
+void AppStateManager::hapticTick() const {
+  if (m_haptics) photon::haptics::tick();
+}
+
+void AppStateManager::hapticDetent() const {
+  if (m_haptics) photon::haptics::detent();
+}
+
+void AppStateManager::setHaptics(bool on) {
+  if (m_haptics == on) return;
+  m_haptics = on;
+  emit hapticsChanged();
+  saveSettings();
+}
+
+void AppStateManager::setAppIcon(const QString& id) {
+  if (id == m_appIcon) return;
+  photon::appicon::set(id, [this, id](bool ok) {
+    if (!ok || id == m_appIcon) return;
+    m_appIcon = id;
+    emit appIconChanged();
+  });
+}
+
+bool AppStateManager::appIconSupported() const { return photon::appicon::supported(); }
+
+void AppStateManager::setPhoneRuler(bool ruler) {
+  if (m_phoneRuler == ruler) return;
+  m_phoneRuler = ruler;
+  emit phoneRulerChanged();
+  saveSettings();
+}
+
 void AppStateManager::setLibraryColumns(int columns) {
   columns = qBound(0, columns, kMaxLibraryColumns);
   if (m_libraryColumns != columns) {
@@ -639,6 +784,65 @@ void AppStateManager::removeVirtualCopies(const QStringList& paths) {
     removed = true;
   }
   if (removed) emit editsUpdated();
+}
+
+int AppStateManager::removeFromLibrary(const QStringList& paths) {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  const QString library = QDir(libraryFolder()).canonicalPath() + QLatin1Char('/');
+  QStringList copies;
+  int removed = 0;
+  for (const QString& id : paths) {
+    if (photon::photo::copyIndex(id) > 0) {
+      copies << id;
+      continue;
+    }
+    const QFileInfo info(id);
+    if (!info.canonicalFilePath().startsWith(library)) {
+      LogManager::instance()->log(
+          QStringLiteral("[ AppStateManager.cpp ] - not in the library, kept: %1").arg(id), PHOTON_WARNING);
+      continue;
+    }
+    if (m_currentImage == id || photon::photo::filePath(m_currentImage) == id) setCurrentImage(QString());
+    if (!QFile::remove(id)) {
+      LogManager::instance()->log(
+          QStringLiteral("[ AppStateManager.cpp ] - cannot remove %1").arg(id), PHOTON_WARNING);
+      continue;
+    }
+    // Sidecars and caches named after the file (edits, virtual copies,
+    // ratings, previews, camera looks, AI denoise), and the thumbnail.
+    const QString album = info.absolutePath();
+    const QString prefix = info.fileName() + QLatin1Char('.');
+    QDirIterator it(album + QStringLiteral("/.PhotonData"), QDir::Files | QDir::Hidden,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      it.next();
+      if (it.fileName().startsWith(prefix)) QFile::remove(it.filePath());
+    }
+    QFile::remove(album + QStringLiteral("/.PhotonData/cache/thumbnails/") +
+                  QString::fromLatin1(QCryptographicHash::hash(info.fileName().toUtf8(),
+                                                               QCryptographicHash::Md5)
+                                          .toHex()) +
+                  QStringLiteral(".jpg"));
+    // An album left with only Photon's data goes too (not one with other files or folders, e.g. Export).
+    const QStringList left = QDir(album).entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+    if (left.isEmpty()) QDir(album).removeRecursively();
+    LogManager::instance()->log(
+        QStringLiteral("[ AppStateManager.cpp ] - removed from the library: %1").arg(id));
+    ++removed;
+  }
+  QStringList selection = m_selectedImages;
+  for (const QString& id : paths) selection.removeAll(id);
+  if (selection != m_selectedImages) {
+    m_selectedImages = selection;
+    emit selectedImagesChanged();
+  }
+  removeVirtualCopies(copies);
+  if (removed > 0) emit editsUpdated();
+  return removed + int(copies.size());
+#else
+  Q_UNUSED(paths);
+  return 0;
+#endif
 }
 
 QString AppStateManager::photoName(const QString& path) const {

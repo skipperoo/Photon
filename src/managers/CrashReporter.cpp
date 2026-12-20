@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <csignal>
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -21,12 +23,64 @@
 #include <dbghelp.h>
 #include <tlhelp32.h>
 #else
+// Android's libc has backtrace() only from API 33: there the NDK's unwinder
+// collects the frames instead.
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 33
+#define PHOTON_HAS_BACKTRACE 1
 #include <execinfo.h>
+#else
+#include <dlfcn.h>
+#include <unwind.h>
+#endif
 #include <fcntl.h>
 #include <unistd.h>
 #endif
 
 namespace photon {
+
+#ifndef PHOTON_HAS_BACKTRACE
+namespace {
+struct UnwindFrames {
+  void** next;
+  void** end;
+};
+
+_Unwind_Reason_Code collectFrame(_Unwind_Context* context, void* arg) {
+  auto* frames = static_cast<UnwindFrames*>(arg);
+  const uintptr_t pc = _Unwind_GetIP(context);
+  if (pc == 0) return _URC_NO_REASON;
+  if (frames->next == frames->end) return _URC_END_OF_STACK;
+  *frames->next++ = reinterpret_cast<void*>(pc);
+  return _URC_NO_REASON;
+}
+
+// One line per frame: "#n pc <library>+0x<offset> <symbol>", the offset being
+// what llvm-addr2line takes on the unstripped library.
+void writeUnwoundFrames(int fd) {
+  void* frames[64];
+  UnwindFrames state{frames, frames + 64};
+  _Unwind_Backtrace(collectFrame, &state);
+  const int count = int(state.next - frames);
+  for (int i = 0; i < count; ++i) {
+    Dl_info info{};
+    char line[512];
+    int length;
+    if (dladdr(frames[i], &info) && info.dli_fname) {
+      length = std::snprintf(line, sizeof(line), "#%02d pc %s+0x%lx %s\n", i, info.dli_fname,
+                             static_cast<unsigned long>(reinterpret_cast<uintptr_t>(frames[i]) -
+                                                        reinterpret_cast<uintptr_t>(info.dli_fbase)),
+                             info.dli_sname ? info.dli_sname : "");
+    } else {
+      length = std::snprintf(line, sizeof(line), "#%02d pc %p\n", i, frames[i]);
+    }
+    if (length > 0) {
+      ssize_t unused = write(fd, line, static_cast<size_t>(std::min<int>(length, sizeof(line) - 1)));
+      (void)unused;
+    }
+  }
+}
+}  // namespace
+#endif
 
 namespace {
 
@@ -212,9 +266,13 @@ void writePosixCrashReport(int signalNumber, siginfo_t* info) {
       ssize_t unused = write(fd, header, static_cast<size_t>(length));
       (void)unused;
     }
+#ifdef PHOTON_HAS_BACKTRACE
     void* frames[64];
     const int count = backtrace(frames, 64);
     backtrace_symbols_fd(frames, count, fd);
+#else
+    writeUnwoundFrames(fd);
+#endif
     close(fd);
   }
   writeMarker(path);

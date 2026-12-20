@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <libraw/libraw.h>
 #include <map>
@@ -2460,6 +2461,47 @@ void TestRawEngine::testAiDenoiseBlendAndResample() {
   QCOMPARE(int(dst[1]), 1000);
   QCOMPARE(int(dst[2]), 2000);
   QCOMPARE(int(dst[3]), (200 + 300 + 600 + 700 + 2) / 4);
+
+  // The row-resampled blend gives the pixels of resampling the whole
+  // product first (up, down, a non-integer ratio; with and without the
+  // colour pass).
+  const auto noise = [](std::vector<ushort>& v, unsigned seed) {
+    for (auto& x : v) {
+      seed = seed * 1664525u + 1013904223u;
+      x = ushort(seed >> 16);
+    }
+  };
+  for (const auto& [pw, ph, w, h] : std::vector<std::array<int, 4>>{
+           {3, 2, 6, 4}, {6, 4, 3, 2}, {5, 3, 7, 5}}) {
+    for (const bool withColor : {false, true}) {
+      Product product;
+      product.width = pw;
+      product.height = ph;
+      product.rgb.resize(size_t(pw) * ph * 3);
+      noise(product.rgb, 7);
+      if (withColor) {
+        product.rgbColor.resize(product.rgb.size());
+        noise(product.rgbColor, 11);
+      }
+      std::vector<ushort> plain(size_t(w) * h * 3);
+      noise(plain, 3);
+      std::vector<ushort> scaled(plain.size()), scaledColor(plain.size());
+      resampleRgb16(product.rgb.data(), pw, ph, scaled.data(), w, h);
+      if (withColor)
+        resampleRgb16(product.rgbColor.data(), pw, ph, scaledColor.data(), w, h);
+      std::vector<ushort> expected(plain.size()), actual(plain.size());
+      blendDenoised(plain.data(), scaled.data(), withColor ? scaledColor.data() : nullptr,
+                    expected.data(), size_t(w) * h, 0.6f, 0.4f);
+      blendDenoisedResampled(plain.data(), actual.data(), w, h, product, 0.6f, 0.4f);
+      QCOMPARE(actual, expected);
+      // In place, as the develop source does.
+      blendDenoisedResampled(plain.data(), plain.data(), w, h, product, 0.6f, 0.4f);
+      QCOMPARE(plain, expected);
+      const auto resized = resizedProduct(product, w, h);
+      QCOMPARE(resized->rgb, scaled);
+      QCOMPARE(resized->hasColor(), withColor);
+    }
+  }
 }
 
 // The denoise engine is a global Settings choice (AI by default); the Color

@@ -7,7 +7,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QtCore/qtcore-config.h>
+#if QT_CONFIG(process)  // not on iOS
 #include <QProcess>
+#endif
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -64,6 +67,7 @@ QJsonObject readWatchdogStatus() {
   return QJsonDocument::fromJson(f.readAll()).object();
 }
 
+#if QT_CONFIG(process)
 // Runs a command; false (with its error output) if it fails.
 bool run(const QString& program, const QStringList& args, QString* error,
          QString* output = nullptr) {
@@ -91,6 +95,7 @@ bool run(const QString& program, const QStringList& args, QString* error,
   }
   return true;
 }
+#endif
 
 // The newest crash report: when and why.
 void readLastCrash(ServiceManager::Status& s) {
@@ -170,7 +175,8 @@ ServiceManager::ServiceManager(bool serverMode, QObject* parent)
 }
 
 bool ServiceManager::supported() {
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+// Android defines Q_OS_LINUX too, but has no login services.
+#if (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)) || defined(Q_OS_WIN)
   return true;
 #else
   return false;
@@ -307,6 +313,10 @@ bool ServiceManager::stop(QString* error) {
 }
 
 int ServiceManager::runWatchdog(const QStringList& childArguments) {
+#if !QT_CONFIG(process)
+  Q_UNUSED(childArguments);
+  return 1;
+#else
   QList<qint64> crashes;
   QJsonObject status{{"restarts", 0}, {"gaveUp", false}};
   log(QStringLiteral("watchdog started (pid %1)").arg(QCoreApplication::applicationPid()));
@@ -351,6 +361,7 @@ int ServiceManager::runWatchdog(const QStringList& childArguments) {
         PHOTON_WARNING);
     QThread::sleep(kRestartDelaySecs);
   }
+#endif
 }
 
 QString ServiceManager::describe(const Status& s) {

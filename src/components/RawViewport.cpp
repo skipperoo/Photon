@@ -1,5 +1,6 @@
 #include "RawViewport.h"
 
+#include "../engine/DeviceMemory.h"
 #include "../engine/ToneMath.h"
 #include "../engine/WhiteBalance.h"
 
@@ -43,6 +44,11 @@ RawViewport::RawViewport(QQuickItem* parent) : QQuickItem(parent) {
 
   connect(&m_engine, &RawEngine::imageLoaded, this,
           &RawViewport::onImageLoaded);
+  connect(&m_engine, &RawEngine::errorOccurred, this, [this](const QString& error) {
+    LogManager::instance()->log(QString("[ RawViewport.cpp ] - %1 (%2)").arg(error, m_engine.source()),
+                                PHOTON_ERROR);
+    emit loadFailed(error);
+  });
   connect(&m_engine, &RawEngine::sourceChanged, this, [this]() {
     emit sourceChanged();
     update();
@@ -389,6 +395,20 @@ RawViewport::RawViewport(QQuickItem* parent) : QQuickItem(parent) {
           &RawViewport::selectedSpotChanged);
   connect(&m_engine, &RawEngine::selectedMaskChanged, this,
           &RawViewport::selectedMaskChanged);
+  // Low memory: the decode's resolution follows the zoom once it settles
+  // (a pinch crosses the threshold back and forth).
+  m_resolutionTimer.setSingleShot(true);
+  m_resolutionTimer.setInterval(300);
+  connect(&m_resolutionTimer, &QTimer::timeout, this, [this]() {
+    if (m_imageWidth <= 0) return;
+    // Half size while it has as many pixels as the screen shows of the
+    // photo; back to it below 90% (no switching back and forth).
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    const double shown = calculateTargetRect().width() * dpr;
+    const bool half = m_engine.halfSize();
+    const double halfPixels = half ? m_imageWidth : m_imageWidth / 2.0;
+    m_engine.setHalfSize(half ? shown <= halfPixels : shown < halfPixels * 0.9);
+  });
   m_maskDetailTimer.setSingleShot(true);
   m_maskDetailTimer.setInterval(60);
   connect(&m_maskDetailTimer, &QTimer::timeout, this,
@@ -1490,7 +1510,10 @@ void RawViewport::setZoom(float zoom) {
     setPan(m_panOffset);
   }
 
-  m_engine.setHalfSize(m_zoom <= 1.0f);
+  if (photon::lowMemoryDevice())
+    m_resolutionTimer.start();
+  else
+    m_engine.setHalfSize(m_zoom <= 1.0f);
   emit zoomChanged();
   update();
 }
@@ -1641,145 +1664,142 @@ QRectF RawViewport::calculateTargetRect() {
 
 QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
   QSGSimpleTextureNode* node = static_cast<QSGSimpleTextureNode*>(oldNode);
+  using Layer = RawEngine::DisplayLayer;
+  const auto requestFrame = [this]() {
+    QMetaObject::invokeMethod(this, [this]() { update(); }, Qt::QueuedConnection);
+  };
+  const auto dropDetail = [&node, this]() {
+    if (node && node->firstChild()) delete node->firstChild();
+    m_detailRoi = QRectF();
+  };
 
   // 16-bit sources come back as half-float textures (an 8-bit texture would
   // posterize gradients as soon as a tone curve expands contrast), built in
-  // one pass. Never wait for the engine: while a decode or geometry bake
-  // holds it, keep the current texture (zoom and pan still apply) and try
+  // one pass. Two layers: the whole photo (the node) and, as its child, a
+  // preview denoise result or, zoomed in, the visible part at more detail.
+  // Low-memory devices keep the whole photo at about screen size: zoomed
+  // in, only the visible part is at full resolution (a 24 MP texture is
+  // ~190 MB). Never wait for the engine: while a decode or geometry bake
+  // holds it, keep the current textures (zoom and pan still apply) and try
   // again next frame.
+  const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+  const int screenLong = int(std::ceil(std::max(width(), height()) * dpr));
+  const int baseEdge = photon::lowMemoryDevice() ? screenLong : 0;
+
   bool engineBusy = false;
-  QImage imgToRender;
-  QRectF imageRoi(0, 0, 1, 1);  // the part of the image imgToRender covers
   if (m_textureDirty) {
-    imgToRender = m_engine.getProcessedImage(QImage::Format_RGBA16FPx4,
-                                             &engineBusy, &imageRoi);
-    if (engineBusy)
-      QMetaObject::invokeMethod(this, [this]() { update(); },
-                                Qt::QueuedConnection);
-  }
-
-  if (m_textureDirty && !engineBusy) {
-
-    // Check if we have full-resolution processed data (RAW is ready)
-    bool hasFullResData = !imgToRender.isNull();
-
-    if (hasFullResData) {
-      // Full resolution RAW data is ready - use it
-      m_bufferWidth = imgToRender.width();
-      m_bufferHeight = imgToRender.height();
-
-      // Keep logical dimensions stable while showing partial denoise ROI.
-      // ROI textures are temporary and should not drive targetRect/pan math.
-      const bool hasPartialDenoiseRoi =
-          imageRoi.width() < 0.999 || imageRoi.height() < 0.999;
-
-      // Update logical image dimensions only for full-frame buffers.
-      if (!hasPartialDenoiseRoi &&
-          (m_imageWidth != m_bufferWidth || m_imageHeight != m_bufferHeight)) {
-        m_imageWidth = m_bufferWidth;
-        m_imageHeight = m_bufferHeight;
-        QMetaObject::invokeMethod(
-            this, [this]() { emit sourceSizeChanged(); },
-            Qt::QueuedConnection);
+    QRectF roi;
+    QSize sourceSize;
+    QImage base = m_engine.displayTexture(QRectF(), baseEdge, Layer::Source, &engineBusy, &roi,
+                                          &sourceSize);
+    if (engineBusy) {
+      requestFrame();
+    } else if (!base.isNull()) {
+      m_bufferWidth = base.width();
+      m_bufferHeight = base.height();
+      if (m_imageWidth != sourceSize.width() || m_imageHeight != sourceSize.height()) {
+        m_imageWidth = sourceSize.width();
+        m_imageHeight = sourceSize.height();
+        QMetaObject::invokeMethod(this, [this]() { emit sourceSizeChanged(); },
+                                  Qt::QueuedConnection);
       }
-
       if (m_showingPreview) {
         m_showingPreview = false;
-        QMetaObject::invokeMethod(
-            this, [this]() { emit showingPreviewChanged(); },
-            Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this]() { emit showingPreviewChanged(); },
+                                  Qt::QueuedConnection);
       }
     } else if (m_engine.isLoading()) {
-      // RAW is still loading - check for preview
-      QImage previewImg = m_engine.previewImage();
+      // RAW is still loading: its embedded preview (8-bit), if any.
+      const QImage previewImg = m_engine.previewImage();
       if (!previewImg.isNull()) {
-        // We have a preview image - show it
-        imgToRender = previewImg.copy();
-        m_bufferWidth = imgToRender.width();
-        m_bufferHeight = imgToRender.height();
+        base = previewImg.copy();
+        m_bufferWidth = base.width();
+        m_bufferHeight = base.height();
         if (!m_showingPreview) {
           m_showingPreview = true;
-          QMetaObject::invokeMethod(
-              this, [this]() { emit showingPreviewChanged(); },
-              Qt::QueuedConnection);
+          QMetaObject::invokeMethod(this, [this]() { emit showingPreviewChanged(); },
+                                    Qt::QueuedConnection);
         }
-
         if (m_imageWidth == 0 || m_imageHeight == 0) {
-          m_imageWidth = imgToRender.width();
-          m_imageHeight = imgToRender.height();
+          m_imageWidth = base.width();
+          m_imageHeight = base.height();
         }
       }
-      // If no preview yet, imgToRender remains null (shows nothing/loading)
     }
 
-    // --- APPLY THE RENDER STATE ---
-    if (!imgToRender.isNull()) {
-      if (!node) {
-        node = new QSGSimpleTextureNode();
-        node->setFiltering(QSGTexture::Linear);
-        // This tells Qt to manage the texture memory for us
-        node->setOwnsTexture(true);
-      }
-
-      // The preview image (8-bit) is uploaded as it is.
-      QSGTexture* newTexture = window()->createTextureFromImage(imgToRender);
-      // The node is placed from the region this texture covers, never from
-      // the engine's live state (which may already be newer).
-      m_textureRoi = hasFullResData ? imageRoi : QRectF(0, 0, 1, 1);
-
-      // Because ownsTexture is true, this SAFELY and automatically
-      // deletes the old texture. No manual deletion needed!
-      node->setTexture(newTexture);
-
-    } else if (node && !m_engine.isLoading()) {
-      // The shown photo is being re-baked or re-decoded (a lens or geometry
-      // change, crossing the fit zoom): keep its texture; the engine signals
-      // when the new one is ready.
-      m_textureDirty = false;
-      m_imageDirty = false;
-    } else {
-      // No image data available yet (loading in progress, no preview ready)
-      // Clear the node to show nothing/background until data is ready
-      // This prevents showing the old image when switching photos
-      m_textureDirty = false;
-      m_imageDirty = false;
-
-      // Delete old node if exists to clear the display
-      if (node) {
+    if (!engineBusy) {
+      if (!base.isNull()) {
+        if (!node) {
+          node = new QSGSimpleTextureNode();
+          node->setFiltering(QSGTexture::Linear);
+          node->setOwnsTexture(true);  // setTexture() deletes the old one
+        }
+        node->setTexture(window()->createTextureFromImage(base));
+        dropDetail();
+        m_detailDirty = true;
+      } else if (node && !m_engine.isLoading()) {
+        // The shown photo is being re-baked or re-decoded (a lens or
+        // geometry change, crossing the fit zoom): keep its textures; the
+        // engine signals when the new ones are ready.
+      } else {
+        // Nothing to show yet: no old photo meanwhile.
         delete node;
+        m_textureDirty = false;
+        m_imageDirty = false;
+        m_detailRoi = QRectF();
+        return nullptr;
       }
-      return nullptr;
+      m_textureDirty = false;
+      m_imageDirty = false;
     }
-
-    m_textureDirty = false;
-    m_imageDirty = false;
   }
 
   if (!node) return nullptr;
 
-  // --- CALCULATE RECT ---
   // imageRect is where the whole image sits (the shaders place the lens
-  // centre, vignette, grain and blur passes from it); the node covers only
-  // the part its texture holds (a partial denoise result: a sub-rectangle).
+  // centre, vignette, grain and blur passes from it).
   const QRectF rect = calculateTargetRect();
-  const QRectF nodeRect(rect.x() + m_textureRoi.x() * rect.width(),
-                        rect.y() + m_textureRoi.y() * rect.height(),
-                        m_textureRoi.width() * rect.width(),
-                        m_textureRoi.height() * rect.height());
 
-  if (m_engine.geometryBaked()) {
-    LogManager::instance()->log(
-        QString("[ RawViewport ] - cropDebug render data=%1x%2 rect=(%3,%4,%5,%6) zoom=%7 pan=(%8,%9)")
-            .arg(m_bufferWidth)
-            .arg(m_bufferHeight)
-            .arg(rect.x(), 0, 'f', 2)
-            .arg(rect.y(), 0, 'f', 2)
-            .arg(rect.width(), 0, 'f', 2)
-            .arg(rect.height(), 0, 'f', 2)
-            .arg(m_zoom, 0, 'f', 3)
-            .arg(m_panOffset.x(), 0, 'f', 2)
-            .arg(m_panOffset.y(), 0, 'f', 2),
-        PHOTON_DEBUG);
+  // The detail layer: a preview denoise result, else (the whole photo
+  // coarser than the screen shows it) the visible part with a margin, cut
+  // again when the view leaves it.
+  if (!m_showingPreview && !engineBusy && rect.width() > 0) {
+    const bool needDetail = baseEdge > 0 && rect.width() * dpr > m_bufferWidth * 1.01;
+    const QRectF visible = visibleImageRect();
+    const bool leftTile = needDetail && !m_detailDenoise && !m_detailRoi.contains(visible);
+    if (m_detailDirty || leftTile || (!needDetail && !m_detailDenoise && !m_detailRoi.isEmpty())) {
+      QRectF region;
+      if (needDetail) {
+        const double mx = visible.width() * 0.125, my = visible.height() * 0.125;
+        region = visible.adjusted(-mx, -my, mx, my).intersected(QRectF(0, 0, 1, 1));
+      }
+      bool busy = false;
+      QRectF roi;
+      QImage detail = m_engine.displayTexture(QRectF(), 0, Layer::Denoised, &busy, &roi, nullptr);
+      const bool denoise = !detail.isNull();
+      if (!busy && !denoise && needDetail) {
+        // At least the screen's resolution of it.
+        const int edge = int(std::ceil(std::max(rect.width(), rect.height()) * dpr *
+                                       std::max(region.width(), region.height())));
+        detail = m_engine.displayTexture(region, edge, Layer::Source, &busy, &roi, nullptr);
+      }
+      if (busy) {
+        requestFrame();
+      } else {
+        m_detailDirty = false;
+        dropDetail();
+        m_detailDenoise = false;
+        if (!detail.isNull()) {
+          auto* child = new QSGSimpleTextureNode();
+          child->setFiltering(QSGTexture::Linear);
+          child->setOwnsTexture(true);
+          child->setTexture(window()->createTextureFromImage(detail));
+          node->appendChildNode(child);
+          m_detailRoi = roi;
+          m_detailDenoise = denoise;
+        }
+      }
+    }
   }
 
   // --- THREAD-SAFE SIGNAL EMISSION ---
@@ -1789,7 +1809,13 @@ QSGNode* RawViewport::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
         this, [this]() { emit imageRectChanged(); }, Qt::QueuedConnection);
   }
 
-  node->setRect(nodeRect);
+  node->setRect(rect);
+  if (auto* child = static_cast<QSGSimpleTextureNode*>(node->firstChild())) {
+    child->setRect(QRectF(rect.x() + m_detailRoi.x() * rect.width(),
+                          rect.y() + m_detailRoi.y() * rect.height(),
+                          m_detailRoi.width() * rect.width(),
+                          m_detailRoi.height() * rect.height()));
+  }
 
   return node;
 }

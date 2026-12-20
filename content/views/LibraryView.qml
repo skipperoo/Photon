@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtQuick.Templates as T
+import QtQuick.Dialogs
 import Main
 import "../components"
 
@@ -12,6 +14,15 @@ Control {
     property int sortProperty: window.sortProperty
     property bool sortAscending: window.sortAscending
     readonly property var sortLabels: ["Name", "Date", "Rating"]
+    // Phone: a top bar, filter chips, a square grid; long-press starts
+    // selecting, and the selection's actions replace the bottom of the screen.
+    readonly property bool phone: window.phoneLayout
+    property bool selecting: false
+    onPhoneChanged: selecting = false
+    Connections {
+        target: AppState
+        function onCurrentFolderChanged() { root.selecting = false }
+    }
 
     background: Rectangle {
         color: Theme.background
@@ -71,6 +82,29 @@ Control {
         canRemoveCopy: window.selectionHasVirtualCopy()
         onCreateVirtualCopyRequested: window.createVirtualCopiesOfSelection()
         onRemoveVirtualCopyRequested: AppState.removeVirtualCopies(AppState.selectedImages)
+        canRemoveFromLibrary: Qt.platform.os === "android" || Qt.platform.os === "ios"
+        onRemoveFromLibraryRequested: {
+            removeDialog.paths = AppState.selectedImages
+            removeDialog.open()
+        }
+    }
+
+    // Deletes Photon's copies only: the originals stay in Photos / the gallery.
+    MessageDialog {
+        id: removeDialog
+        popupType: T.Popup.Item
+        property var paths: []
+        title: paths.length === 1 ? "Remove this photo from the library?" : "Remove " + paths.length + " photos from the library?"
+        text: (paths.length === 1 ? "Its edits are" : "Their edits are") + " deleted too. The originals stay in your photo library or files."
+        buttons: MessageDialog.Ok | MessageDialog.Cancel
+        onButtonClicked: (button, role) => {
+            if (button !== MessageDialog.Ok) return
+            AppState.removeFromLibrary(paths)
+            root.selecting = false
+            // The album goes with its last photo: back to the albums.
+            if (!AppState.libraryAlbums().some(a => a.path === AppState.currentFolder))
+                AppState.setCurrentView(AppState.ViewState.Welcome)
+        }
     }
 
     HdrDialog {
@@ -208,18 +242,103 @@ Control {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.topMargin: root.viewTopPadding + 20
-        anchors.leftMargin: 20
-        anchors.rightMargin: 20
-        anchors.bottomMargin: 20
-        spacing: 20
+        anchors.topMargin: root.phone ? 0 : root.viewTopPadding + 20
+        anchors.leftMargin: root.phone ? 0 : 20
+        anchors.rightMargin: root.phone ? 0 : 20
+        anchors.bottomMargin: root.phone ? 0 : 20
+        spacing: root.phone ? 0 : 20
+
+        // --- Phone: top bar (album, or the selection) and filter chips ---
+        RowLayout {
+            visible: root.phone
+            Layout.fillWidth: true
+            Layout.preferredHeight: 52
+            Layout.leftMargin: 4
+            Layout.rightMargin: 4
+            spacing: 0
+            PhoneIconButton {
+                iconName: root.selecting ? "x" : "chevron-left"
+                label: root.selecting ? "Stop selecting" : "Albums"
+                onClicked: {
+                    if (root.selecting) {
+                        root.selecting = false
+                        AppState.clearSelection()
+                    } else {
+                        AppState.setCurrentView(AppState.ViewState.Welcome)
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.selecting ? AppState.selectionCount + " selected"
+                                     : window.albumTitle(AppState.currentFolder)
+                font: Theme.fontTitle
+                color: Theme.foreground
+                elide: Text.ElideMiddle
+            }
+            PhoneIconButton {
+                visible: root.selecting
+                iconName: "square-check"
+                label: "Select all"
+                onClicked: AppState.selectAll(root.getAllPaths())
+            }
+            PhoneIconButton {
+                visible: !root.selecting
+                iconName: "square-check"
+                label: "Select photos"
+                onClicked: { AppState.clearSelection(); root.selecting = true }
+            }
+            PhoneIconButton {
+                visible: !root.selecting && (Qt.platform.os === "android" || Qt.platform.os === "ios" || RemoteSession.active)
+                iconName: "image-plus"
+                label: RemoteSession.active ? "Upload photos" : "Import photos"
+                enabled: window.importTotal === 0
+                onClicked: RemoteSession.active ? RemoteSession.showUpload() : window.importPhotos()
+            }
+        }
+        ListView {
+            visible: root.phone && !root.selecting
+            Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            orientation: ListView.Horizontal
+            spacing: 6
+            leftMargin: 12
+            rightMargin: 12
+            boundsBehavior: Flickable.StopAtBounds
+            // Rating filters: at least n stars.
+            model: [{ label: "All", rating: 0 }, { label: "\u2605 1+", rating: 1 }, { label: "\u2605 3+", rating: 3 }, { label: "\u2605 5", rating: 5 }]
+            delegate: T.AbstractButton {
+                required property var modelData
+                readonly property bool current: window.ratingFilter === modelData.rating
+                                                && (modelData.rating === 0 || window.ratingOperator === 2)
+                y: 4
+                height: 34
+                width: chipText.implicitWidth + 28
+                onClicked: {
+                    window.ratingOperator = 2
+                    window.ratingFilter = modelData.rating
+                }
+                background: Rectangle { radius: height / 2; color: parent.current ? Theme.foreground : Theme.secondary }
+                contentItem: Text {
+                    id: chipText
+                    text: parent.modelData.label
+                    font: Theme.fontSmall
+                    color: parent.current ? Theme.background : Theme.foreground
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
 
         // --- Top Bar ---
         RowLayout {
+            visible: !root.phone
             Layout.fillWidth: true
-            spacing: 16
+            spacing: window.compactLayout ? 8 : 16
 
+            // Phones: the top bar already says where we are; the row needs the width.
             Text {
+                visible: !window.compactLayout
                 text: "Library"
                 font: Theme.fontLarge
                 color: Theme.foreground
@@ -294,10 +413,26 @@ Control {
                 }
             }
 
+            // Android: add photos to the library (copied into an album).
+            PhotonButton {
+                visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
+                enabled: window.importTotal === 0
+                display: AbstractButton.IconOnly
+                icon.source: "qrc:/Main/assets/icons/image-plus.svg"
+                icon.color: Theme.foreground
+                variantOutline: true
+                ToolTip.visible: hovered
+                ToolTip.text: "Import photos"
+                onClicked: window.importPhotos()
+            }
+
             // Filter Control
             PhotonButton {
                 id: filterButton
-                text: "Filter: " + (window.ratingFilter === 0 ? "All" : root.operatorLabels[window.ratingOperator] + " " + window.ratingFilter + "★")
+                text: (window.compactLayout ? "" : "Filter: ") + (window.ratingFilter === 0 ? "All" : root.operatorLabels[window.ratingOperator] + " " + window.ratingFilter)
+                icon.source: window.ratingFilter > 0 ? "qrc:/Main/assets/icons/star-filled.svg"
+                             : window.compactLayout ? "qrc:/Main/assets/icons/filter.svg" : ""
+                icon.color: window.ratingFilter > 0 ? Theme.ratingStar : Theme.foreground
                 variantOutline: true
                 onClicked: filterPopup.open()
                 
@@ -339,7 +474,10 @@ Control {
                                 Repeater {
                                     model: 6
                                     PhotonButton {
-                                        text: index === 0 ? "None" : "★"
+                                        text: index === 0 ? "None" : ""
+                                        icon.source: index === 0 ? "" : "qrc:/Main/assets/icons/star-filled.svg"
+                                        icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
+                                        display: index === 0 ? AbstractButton.TextOnly : AbstractButton.IconOnly
                                         // "None" needs more than a 40 px square.
                                         Layout.preferredWidth: index === 0 ? Math.max(40, implicitContentWidth + leftPadding + rightPadding) : 40
                                         Layout.preferredHeight: 40
@@ -356,12 +494,14 @@ Control {
                 }
             }
             
-            Item { width: 8 }
+            Item { width: 8; visible: !window.compactLayout }
 
             // Sort dropdown
             PhotonButton {
                 id: sortButton
-                text: "Sort: " + root.sortLabels[root.sortProperty] + " " + (root.sortAscending ? "↑" : "↓")
+                text: (window.compactLayout ? "" : "Sort: ") + root.sortLabels[root.sortProperty]
+                icon.source: "qrc:/Main/assets/icons/" + (root.sortAscending ? "arrow-up" : "arrow-down") + ".svg"
+                icon.color: Theme.foreground
                 variantOutline: true
                 onClicked: sortPopup.open()
 
@@ -401,13 +541,17 @@ Control {
                         RowLayout {
                             spacing: 4
                             PhotonButton {
-                                text: "↑ Ascending"
+                                text: "Ascending"
+                                icon.source: "qrc:/Main/assets/icons/arrow-up.svg"
+                                icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
                                 variantOutline: !root.sortAscending
                                 Layout.fillWidth: true
                                 onClicked: window.sortAscending = true
                             }
                             PhotonButton {
-                                text: "↓ Descending"
+                                text: "Descending"
+                                icon.source: "qrc:/Main/assets/icons/arrow-down.svg"
+                                icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
                                 variantOutline: root.sortAscending
                                 Layout.fillWidth: true
                                 onClicked: window.sortAscending = false
@@ -431,12 +575,49 @@ Control {
             // At most as many as leave cells 150 px wide (below 240 px the cards
             // put the name over the photo); phones start at two per row.
             readonly property int maxColumns: Math.max(1, Math.min(10, Math.floor(parent.width / 150)))
-            readonly property int columns: AppState.libraryColumns > 0
+            readonly property int columns: root.phone ? 3 : AppState.libraryColumns > 0
                                            ? Math.min(AppState.libraryColumns, maxColumns)
                                            : (parent.width < 600 ? 2 : Math.max(1, Math.floor(parent.width / 440)))
             cellWidth: Math.max(1, Math.floor(parent.width / columns))
-            cellHeight: Math.round(cellWidth * 400 / 440)
+            cellHeight: root.phone ? cellWidth : Math.round(cellWidth * 400 / 440)
             clip: true
+            // Phones: the last row scrolls clear of the home indicator.
+            bottomMargin: root.phone && !root.selecting ? window.safeBottom : 0
+
+            // Nothing to show: say why, and how to add photos.
+            ColumnLayout {
+                parent: grid
+                anchors.centerIn: parent
+                width: Math.min(360, grid.width - 40)
+                visible: grid.count === 0 && !PreviewManager.isProcessing
+                spacing: Theme.spacingMd
+                Text {
+                    Layout.fillWidth: true
+                    text: AppState.currentFolder === "" ? "No folder open" : "No photos in this folder"
+                    font: Theme.fontLarge
+                    color: Theme.foreground
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: (Qt.platform.os === "android" || Qt.platform.os === "ios") ? "Import photos from your phone, or open an album from Home."
+                                                       : "Open a folder from Home."
+                    font: Theme.fontRegular
+                    color: Theme.mutedFg
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+                PhotonButton {
+                    visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "Import Photos"
+                    icon.source: "qrc:/Main/assets/icons/image-plus.svg"
+                    icon.color: Theme.primaryFg
+                    enabled: window.importTotal === 0
+                    onClicked: window.importPhotos()
+                }
+            }
 
             // Ctrl + wheel: up for bigger photos (fewer per row), down for more.
             WheelHandler {
@@ -474,7 +655,82 @@ Control {
                     function onThumbnailChanged(path) { if (model && path === model.path) thumbRevision++ }
                 }
 
+                // Phone: the photo alone, cropped square; stars and the selection mark on it.
+                Item {
+                    visible: root.phone
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    Rectangle { anchors.fill: parent; color: Theme.secondary }
+                    Image {
+                        id: phoneThumb
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectCrop
+                        source: root.phone && model && model.path ? "image://thumbnail/" + model.path + "?rev=" + thumbRevision : ""
+                        asynchronous: true
+                        retainWhileLoading: true
+                        cache: false
+                        opacity: isSelected ? 0.7 : 1
+                    }
+                    Rectangle {
+                        visible: itemRating > 0
+                        anchors.left: parent.left
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 4
+                        width: ratingText.implicitWidth + 10
+                        height: 18
+                        radius: 9
+                        color: Qt.rgba(0, 0, 0, 0.55)
+                        Text {
+                            id: ratingText
+                            anchors.centerIn: parent
+                            text: "\u2605 " + itemRating
+                            font.pixelSize: 11
+                            color: Theme.ratingStar
+                        }
+                    }
+                    Rectangle {
+                        visible: root.selecting
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 6
+                        width: 22; height: 22; radius: 11
+                        color: isSelected ? Theme.accent : Qt.rgba(0, 0, 0, 0.35)
+                        border.color: "white"
+                        border.width: 1.5
+                        PhotonIcon {
+                            visible: isSelected
+                            anchors.centerIn: parent
+                            name: "check"
+                            size: 14
+                            color: "white"
+                        }
+                    }
+                    TapHandler {
+                        onTapped: {
+                            if (!model || !model.path) return
+                            if (root.selecting) {
+                                AppState.toggleSelection(model.path)
+                                if (AppState.selectionCount === 0) root.selecting = false
+                            } else {
+                                AppState.clearSelection()
+                                AppState.toggleSelection(model.path)
+                                AppState.setCurrentImage(model.path)
+                                AppState.setCurrentView(AppState.ViewState.Develop)
+                            }
+                        }
+                        onLongPressed: {
+                            if (!model || !model.path) return
+                            if (!root.selecting) {
+                                AppState.clearSelection()
+                                root.selecting = true
+                            }
+                            if (!isSelected) AppState.toggleSelection(model.path)
+                        }
+                    }
+                }
+
                 Card {
+                    visible: !root.phone
                     anchors.fill: parent
                     anchors.margins: compactCard ? 4 : 10
                     border.color: isSelected ? Theme.accent : Theme.border
@@ -577,10 +833,10 @@ Control {
                                     spacing: 1
                                     Repeater {
                                         model: 5
-                                        Text {
-                                            text: "★"
-                                            font.pixelSize: 10
-                                            color: index < itemRating ? Theme.ratingStar : "#333333"
+                                        PhotonIcon {
+                                            name: "star-filled"
+                                            size: 10
+                                            color: index < itemRating ? Theme.ratingStar : Theme.border
                                         }
                                     }
                                 }
@@ -590,6 +846,7 @@ Control {
                 }
 
                 MouseArea {
+                    enabled: !root.phone
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onDoubleClicked: (mouse) => {
@@ -625,5 +882,154 @@ Control {
                 }
             }
         }
+
+        // --- Phone: the selection's actions ---
+        Rectangle {
+            visible: root.phone && root.selecting
+            Layout.fillWidth: true
+            Layout.preferredHeight: 60 + window.barInset
+            color: Theme.background
+            Rectangle { width: parent.width; height: 1; color: Theme.border }
+            RowLayout {
+                anchors.fill: parent
+                anchors.topMargin: 2
+                anchors.bottomMargin: window.barInset
+                spacing: 0
+                PhoneIconButton {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    showLabel: true; iconName: "star"; label: "Rate"
+                    enabled: AppState.selectionCount > 0
+                    highlighted: ratePopup.opened
+                    onClicked: ratePopup.open()
+                }
+                PhoneIconButton {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    showLabel: true; iconName: "copy"; label: "Copy edits"
+                    enabled: AppState.selectionCount === 1
+                    onClicked: window.openCopySettingsDialogForPath(AppState.selectedImages[0])
+                }
+                PhoneIconButton {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    showLabel: true; iconName: "clipboard-paste"; label: "Paste"
+                    enabled: AppState.selectionCount > 0 && Object.keys(window.copiedSettings).length > 0
+                    onClicked: window.pasteCopiedSettingsToSelection()
+                }
+                PhoneIconButton {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    showLabel: true; iconName: "layers"; label: "Merge"
+                    enabled: AppState.selectionCount > 1
+                    highlighted: mergePopup.opened
+                    onClicked: mergePopup.open()
+                }
+                PhoneIconButton {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    showLabel: true; iconName: "share-2"; label: "Export"
+                    enabled: AppState.selectionCount > 0
+                    onClicked: exportPopup.open()
+                }
+                PhoneIconButton {
+                    id: moreButton
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    showLabel: true; iconName: "ellipsis"; label: "More"
+                    enabled: AppState.selectionCount > 0
+                    onClicked: {
+                        // Above the button (the bottom bar), right-aligned with it.
+                        root.menuSourcePath = AppState.selectedImages[0]
+                        const p = moreButton.mapToItem(null, moreButton.width, 0)
+                        thumbnailContextMenu.openAt(Math.max(8, p.x - thumbnailContextMenu.width),
+                                                    Math.max(8, p.y - thumbnailContextMenu.implicitHeight - 4))
+                    }
+                }
+            }
+        }
+    }
+
+    // Phone sheets for the selection: stars, merge, export.
+    Popup {
+        id: ratePopup
+        popupType: Popup.Item
+        focus: true  // closes on Back (Android) and Esc
+        x: 12
+        y: root.height - height - 72
+        width: root.width - 24
+        height: 56
+        padding: 4
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
+        contentItem: RowLayout {
+            spacing: 0
+            Repeater {
+                model: 6
+                T.AbstractButton {
+                    required property int index
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Accessible.name: index === 0 ? "No rating" : index + " stars"
+                    onClicked: {
+                        AppState.setRatingForSelected(index)
+                        ratePopup.close()
+                    }
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Text {
+                                visible: index > 0
+                                text: index
+                                font: Theme.fontValue
+                                color: Theme.foreground
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            PhotonIcon {
+                                name: index === 0 ? "x" : "star-filled"
+                                size: 18
+                                color: index === 0 ? Theme.mutedFg : Theme.ratingStar
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                    }
+                    background: Rectangle { radius: Theme.radius; color: parent.pressed ? Theme.highlight : "transparent" }
+                }
+            }
+        }
+    }
+    Popup {
+        id: mergePopup
+        popupType: Popup.Item
+        focus: true  // closes on Back (Android) and Esc
+        x: 12
+        y: root.height - height - 72
+        width: root.width - 24
+        padding: 12
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Text { text: "Merge " + AppState.selectionCount + " photos"; font: Theme.fontTitle; color: Theme.foreground }
+            PhotonButton {
+                Layout.fillWidth: true
+                text: "HDR"
+                icon.source: "qrc:/Main/assets/icons/hdr.svg"
+                icon.color: Theme.primaryFg
+                onClicked: { mergePopup.close(); hdrDialog.open() }
+            }
+            PhotonButton {
+                Layout.fillWidth: true
+                text: "Panorama"
+                variantOutline: true
+                icon.source: "qrc:/Main/assets/icons/panorama.svg"
+                icon.color: Theme.foreground
+                onClicked: { mergePopup.close(); panoramaDialog.open() }
+            }
+        }
+    }
+    Popup {
+        id: exportPopup
+        popupType: Popup.Item
+        focus: true  // closes on Back (Android) and Esc
+        y: root.height - height
+        width: root.width
+        height: Math.round(root.height * 0.7)
+        padding: 0
+        background: Rectangle { color: Theme.background; border.color: Theme.border }
+        contentItem: ExportPanel {}
     }
 }

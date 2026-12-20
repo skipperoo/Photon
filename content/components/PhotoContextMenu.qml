@@ -20,6 +20,8 @@ T.Menu {
     property var operatorLabels: ["=", ">", "≥", "<", "≤"]
     property bool keepFilterMenuOpen: false
     property bool canRemoveCopy: false
+    // Phones: the library holds Photon's own copies of the photos.
+    property bool canRemoveFromLibrary: false
 
     // ─── Signals ─────────────────────────────────────────────────────────────
 
@@ -37,20 +39,22 @@ T.Menu {
     signal createHdrMergeRequested()
     signal createVirtualCopyRequested()
     signal removeVirtualCopyRequested()
+    signal removeFromLibraryRequested()
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
  
+    // x, y: window (scene) coordinates; the menu is placed in its parent's,
+    // which may be offset (iOS safe area).
     function openAt(x, y) {
-        root.x = x
-        root.y = y
+        const p = root.parent ? root.parent.mapFromItem(null, x, y) : Qt.point(x, y)
+        root.x = p.x
+        root.y = p.y
         open()
     }
 
     function stars(value) {
         if (value <= 0) return "Off"
-        var s = ""
-        for (var i = 0; i < value; i++) s += "★"
-        return s
+        return value === 1 ? "star" : "stars"
     }
 
     onAboutToHide: {
@@ -260,6 +264,15 @@ T.Menu {
         visible: root.canRemoveCopy
         height: visible ? implicitHeight : 0
         onTriggered: { root.removeVirtualCopyRequested(); root.close() }
+    }
+
+    StyledMenuItem {
+        text: "Remove from library"
+        icon.source: "qrc:/Main/assets/icons/trash.svg"
+        visible: root.canRemoveFromLibrary
+        height: visible ? implicitHeight : 0
+        enabled: root.selectionCount > 0
+        onTriggered: { root.removeFromLibraryRequested(); root.close() }
     }
 
     StyledSeparator {}

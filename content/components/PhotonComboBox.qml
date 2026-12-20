@@ -23,11 +23,11 @@ T.ComboBox {
         elide: Text.ElideRight
     }
 
-    indicator: Text {
+    indicator: PhotonIcon {
         x: control.width - width - 12
         y: (control.height - height) / 2
-        text: "\u25BE"
-        font: Theme.fontSmall
+        name: "chevron-down"
+        size: 14
         color: Theme.mutedFg
     }
 

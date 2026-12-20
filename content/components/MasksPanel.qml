@@ -35,7 +35,7 @@ Rectangle {
     }
 
     // Left border
-    Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }
+    Rectangle { visible: !window.phoneLayout; anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }  // phones: no frame
 
     ColumnLayout {
         anchors.fill: parent
@@ -234,7 +234,7 @@ Rectangle {
                     onMoved: (v) => { if (root.brush) root.brush.flow = v }
                 }
                 PhotonSwitch {
-                    text: "Show overlay (O)"
+                    text: window.phoneLayout ? "Show overlay" : "Show overlay (O)"
                     checked: root.brush ? root.brush.overlay : false
                     onClicked: if (root.brush) root.brush.overlay = checked
                 }
@@ -243,7 +243,8 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     font: Theme.fontSmall
                     color: Theme.mutedFg
-                    text: "[ and ] change the size, Shift+[ and Shift+] the feather. Shift+click paints a straight line from the last point. Space+drag or the middle button pans."
+                    text: window.phoneLayout ? "Paint on the photo with one finger. Leave Masks to zoom or move the photo."
+                          : "[ and ] change the size, Shift+[ and Shift+] the feather. Shift+click paints a straight line from the last point. Space+drag or the middle button pans."
                 }
 
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border; visible: root.current !== null }
@@ -441,7 +442,7 @@ Rectangle {
                                 }
                                 PhotonSwitch {
                                     visible: compCard.c.type === "object" && compCard.taking
-                                    text: "Exclude (Alt+click)"
+                                    text: window.phoneLayout ? "Exclude" : "Exclude (Alt+click)"
                                     checked: root.brush !== null && root.brush.objectExclude
                                     onClicked: if (root.brush) root.brush.objectExclude = checked
                                 }
@@ -477,8 +478,11 @@ Rectangle {
                                             ? "Drag the centre to move, the side handles to size and rotate."
                                             : compCard.c.type === "subject"
                                               ? "Selects the photo's main subject. Combine it with the brush or other parts to refine it."
+                                                + (AppState.lowMemoryDevice ? " This device leaves apps less than 4 GB of memory, so a smaller model finds the subject: its edges are softer." : "")
                                               : compCard.clicks === 0
-                                                ? "Click the object on the photo. More clicks refine it; Alt+click marks what is not part of it."
+                                                ? (window.phoneLayout ? "Tap the object on the photo. More taps refine it; with Exclude on, a tap marks what is not part of it."
+                                                                      : "Click the object on the photo. More clicks refine it; Alt+click marks what is not part of it.")
+                                                : window.phoneLayout ? compCard.clicks + (compCard.clicks === 1 ? " tap" : " taps") + ". Undo removes the last one."
                                                 : compCard.clicks + (compCard.clicks === 1 ? " click" : " clicks")
                                                   + ". Ctrl+Z removes the last one."
                                 }

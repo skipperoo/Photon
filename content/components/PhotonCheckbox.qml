@@ -15,14 +15,11 @@ CheckBox {
         border.color: control.checked ? Theme.accent : Theme.border
         border.width: 1
 
-        Text {
-            width: parent.width
-            height: parent.height
-            text: "✓"
-            font.pixelSize: 14
+        PhotonIcon {
+            anchors.centerIn: parent
+            name: "check"
+            size: 14
             color: Theme.primaryFg
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
             visible: control.checked
         }
     }

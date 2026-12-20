@@ -9,7 +9,7 @@ namespace photon {
 // translation units that include ncnn (which ships its own Vulkan
 // declarations) do not pull in the system Vulkan headers via Denoiser.h.
 // `exposureGain`: see DenoiseParams::exposureGain.
-QImage denoiseChromaOnly(const QImage& input, float strength,
+QImage denoiseChromaOnly(QImage input, float strength,
                          std::atomic<bool>* abort, float exposureGain);
 
 }  // namespace photon

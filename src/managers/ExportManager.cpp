@@ -1,10 +1,14 @@
 #include "../engine/RawDecode.h"
 #include "ExportManager.h"
+#include "../platform/Background.h"
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
 #include "AppStateManager.h"
 
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #include <libraw/libraw.h>
 
 #include <QDebug>
@@ -29,6 +33,11 @@
 #include "../engine/RawEngine.h"
 #include "CrashReporter.h"
 #include "LogManager.h"
+#ifdef Q_OS_ANDROID
+#include "../platform/AndroidGallery.h"
+#elif defined(Q_OS_IOS)
+#include "../platform/IosPhotos.h"
+#endif
 
 namespace photon {
 
@@ -114,6 +123,11 @@ void ExportManager::startExport(const QStringList& paths,
   m_watcher.setFuture(QtConcurrent::run([this, paths, folder, format, quality,
                                          bitDepth, colorSpace,
                                          denoiseEngine]() {
+    // Keeps going with the screen locked (iOS).
+    const photon::background::Activity activity(
+        paths.size() == 1 ? QStringLiteral("Exporting a photo")
+                          : QStringLiteral("Exporting %1 photos").arg(paths.size()),
+        [this]() { return double(progress()); }, [this]() { m_abortExport = true; });
     processExport(paths, folder, format, quality, bitDepth, colorSpace,
                   denoiseEngine);
   }));
@@ -127,6 +141,9 @@ void ExportManager::startVideoExport(const QString& path,
   const QString folder = localFolder(outputFolder);
   m_watcher.setFuture(QtConcurrent::run([this, path, folder, options]() {
     CrashReporter::setBreadcrumb(QString("video export %1").arg(path));
+    const photon::background::Activity activity(
+        QStringLiteral("Exporting a video"), [this]() { return double(progress()); },
+        [this]() { m_abortExport = true; });
     const QString name = photon::photo::displayName(path);
     setCurrent(name, QStringLiteral("Rendering video"), 0.0f);
     if (!QDir().mkpath(folder)) {
@@ -182,7 +199,9 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
     return true;
   }
 
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   photon::raw::configureDevelopDecode(processor);
   if (processor.open_file(file.toLocal8Bit().data()) != LIBRAW_SUCCESS)
     return false;
@@ -306,6 +325,23 @@ void ExportManager::processExport(const QStringList& paths,
         fail(QStringLiteral("%1 could not be saved to %2: %3")
                  .arg(name, outPath, error));
       }
+#ifdef Q_OS_ANDROID
+      // Android: the gallery is the destination, the app's copy only staging.
+      else {
+        QString error;
+        if (!photon::android::addToGallery(outPath, &error))
+          fail(QStringLiteral("%1 could not be added to the gallery: %2").arg(name, error));
+        QFile::remove(outPath);
+      }
+#elif defined(Q_OS_IOS)
+      // iOS: Photos is the destination, as the gallery on Android.
+      else {
+        QString error;
+        if (!photon::ios::addToPhotos(outPath, &error))
+          fail(QStringLiteral("%1 could not be added to Photos: %2").arg(name, error));
+        QFile::remove(outPath);
+      }
+#endif
     }
 
     m_doneCount++;
@@ -328,23 +364,43 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
   EditVideoSource source;
   if (!source.load(path, 0, m_rhi, m_window)) return false;
 
-  // Develop each planned step at full resolution, as the export would.
   const std::vector<ev::StepPlan> plan =
       ev::planSteps(options.shownGroups, options.tweaks);
+  if (plan.empty()) return false;
+  // The frame, from the developed photo's shape (crop included).
+  const QSize developedSize = source.renderedSize(plan.front().groups);
+  if (developedSize.isEmpty()) {
+    log(QString("video: develop failed for %1").arg(path), PHOTON_WARNING);
+    return false;
+  }
+  const QSize canvas = ev::canvasSize(ev::aspectFromString(options.aspect), developedSize,
+                                      options.shortSide);
+  const QSize fitted = developedSize.scaled(canvas, Qt::KeepAspectRatio);
+  // Each step is developed at twice the frame's size, not the photo's (a
+  // 24 MP develop for a 1080p frame took ~20 s per step on a phone): the
+  // final downscale still smooths it, and the develop is resolution
+  // independent.
+  const double frameScale = 2.0 * double(fitted.width()) / developedSize.width();
+  if (frameScale < 1.0) {
+    const QSize full = source.size();
+    source.downscale(int(std::lround(std::max(full.width(), full.height()) * frameScale)));
+    log(QString("video: developing at %1x%2 (photo %3x%4, frame %5x%6)")
+            .arg(source.size().width())
+            .arg(source.size().height())
+            .arg(full.width())
+            .arg(full.height())
+            .arg(fitted.width())
+            .arg(fitted.height()),
+        PHOTON_INFO);
+  }
+
   std::vector<ev::Step> steps;
-  QSize canvas;
-  QSize fitted;
   for (size_t i = 0; i < plan.size(); ++i) {
     if (m_abortExport) return false;
     const QImage developed = source.render(plan[i].groups);
     if (developed.isNull()) {
       log(QString("video: develop failed for %1").arg(path), PHOTON_WARNING);
       return false;
-    }
-    if (i == 0) {
-      canvas = ev::canvasSize(ev::aspectFromString(options.aspect),
-                              developed.size(), options.shortSide);
-      fitted = developed.size().scaled(canvas, Qt::KeepAspectRatio);
     }
     steps.push_back({plan[i].name,
                      developed
@@ -357,30 +413,33 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
   // Compose and encode.
   const ev::Composer composer(std::move(steps), canvas, ev::Timing(),
                               options.pill, options.showLine);
+  // A hardware encoder can fail mid-way (iOS: VideoToolbox once the app is
+  // in the background): the clip is encoded again in software.
   photon::video::Encoder encoder;
   QString error;
-  if (!encoder.open(outPath, canvas, composer.fps(), &error)) {
-    log(QString("video: %1").arg(error), PHOTON_ERROR);
-    return false;
-  }
   const int frames = composer.frameCount();
-  for (int i = 0; i < frames; ++i) {
-    if (m_abortExport) {
-      encoder.finish(nullptr);
-      QFile::remove(outPath);
-      return false;
-    }
-    if (!encoder.write(composer.frame(i), &error)) {
+  for (bool softwareOnly : {false, true}) {
+    if (!encoder.open(outPath, canvas, composer.fps(), &error, softwareOnly)) {
       log(QString("video: %1").arg(error), PHOTON_ERROR);
-      encoder.finish(nullptr);
-      QFile::remove(outPath);
       return false;
     }
-    if (i % 10 == 0) setProgress(0.5f + 0.5f * float(i) / float(frames));
-  }
-  if (!encoder.finish(&error)) {
-    log(QString("video: %1").arg(error), PHOTON_ERROR);
-    return false;
+    bool ok = true;
+    for (int i = 0; i < frames && ok; ++i) {
+      if (m_abortExport) {
+        encoder.finish(nullptr);
+        QFile::remove(outPath);
+        return false;
+      }
+      ok = encoder.write(composer.frame(i), &error);
+      if (ok && i % 10 == 0) setProgress(0.5f + 0.5f * float(i) / float(frames));
+    }
+    if (ok) ok = encoder.finish(&error);
+    else encoder.finish(nullptr);
+    if (ok) break;
+    QFile::remove(outPath);
+    log(QString("video: %1 (%2)").arg(error, encoder.encoderName()), PHOTON_ERROR);
+    if (softwareOnly || !encoder.isHardware()) return false;
+    log("video: encoding again in software", PHOTON_WARNING);
   }
   log(QString("video: wrote %1 (%2 steps, %3 frames, %4x%5, %6)")
           .arg(outPath)
@@ -389,6 +448,19 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
           .arg(canvas.width())
           .arg(canvas.height())
           .arg(encoder.encoderName()));
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  // Android / iOS: the gallery (Photos) is the destination, as for the photos.
+#ifdef Q_OS_ANDROID
+  const bool added = photon::android::addToGallery(outPath, &error);
+#else
+  const bool added = photon::ios::addToPhotos(outPath, &error);
+#endif
+  QFile::remove(outPath);
+  if (!added) {
+    log(QString("video: could not be added to the gallery: %1").arg(error), PHOTON_ERROR);
+    return false;
+  }
+#endif
   return true;
 }
 

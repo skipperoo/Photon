@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../engine/DeviceMemory.h"
+
 #include <functional>
 
 #include <QDir>
@@ -33,6 +35,7 @@ class AppStateManager : public QObject {
                  lastOpenedFolderChanged)
   Q_PROPERTY(
       bool hasLastSession READ hasLastSession NOTIFY hasLastSessionChanged)
+  Q_PROPERTY(QString lastSessionFolder READ lastSessionFolder NOTIFY hasLastSessionChanged)
   Q_PROPERTY(QString preferredGpu READ preferredGpu WRITE setPreferredGpu NOTIFY
                  preferredGpuChanged)
   Q_PROPERTY(
@@ -62,6 +65,14 @@ class AppStateManager : public QObject {
   // Library photos per row (0 = as many 440 px cells as fit).
   Q_PROPERTY(int libraryColumns READ libraryColumns WRITE setLibraryColumns
                  NOTIFY libraryColumnsChanged)
+  // Phone Adjust: the ruler (true, default) or the full slider lists.
+  Q_PROPERTY(bool phoneRuler READ phoneRuler WRITE setPhoneRuler NOTIFY phoneRulerChanged)
+  Q_PROPERTY(bool haptics READ haptics WRITE setHaptics NOTIFY hapticsChanged)
+  // The home-screen icon ("dark-p", see AppIcon.h); phones and tablets only.
+  Q_PROPERTY(QString appIcon READ appIcon WRITE setAppIcon NOTIFY appIconChanged)
+  Q_PROPERTY(bool appIconSupported READ appIconSupported CONSTANT)
+  // Less than 4 GB of memory: the AI masks use their small models.
+  Q_PROPERTY(bool lowMemoryDevice READ lowMemoryDevice CONSTANT)
   Q_PROPERTY(QString version READ version CONSTANT)
 
  public:
@@ -90,6 +101,7 @@ class AppStateManager : public QObject {
   int selectionCount() const { return m_selectedImages.size(); }
   QString lastOpenedFolder() const { return m_lastOpenedFolder; }
   bool hasLastSession() const { return !m_lastOpenedFolder.isEmpty(); }
+  QString lastSessionFolder() const { return m_lastOpenedFolder; }
   QString preferredGpu() const { return m_preferredGpu; }
   QStringList availableGpus() const { return m_availableGpus; }
   bool isDarkMode() const { return m_isDarkMode; }
@@ -103,6 +115,18 @@ class AppStateManager : public QObject {
   QString logLevel() const;
   int scanIntervalSeconds() const { return m_scanIntervalSeconds; }
   int libraryColumns() const { return m_libraryColumns; }
+  bool phoneRuler() const { return m_phoneRuler; }
+  bool lowMemoryDevice() const { return photon::lowMemoryDevice(); }
+  // A light haptic tick and a firmer bump on the default (phones; nothing on
+  // the desktop). Off with the Haptics setting.
+  Q_INVOKABLE void hapticTick() const;
+  Q_INVOKABLE void hapticDetent() const;
+  bool haptics() const { return m_haptics; }
+  void setHaptics(bool on);
+  QString appIcon() const { return m_appIcon; }
+  void setAppIcon(const QString& id);
+  bool appIconSupported() const;
+  void setPhoneRuler(bool ruler);
   QString version() const;
 
   // Settings operations
@@ -114,6 +138,18 @@ class AppStateManager : public QObject {
   // folder picker: its path, or "" (and an error toast) when the name is not a
   // plain folder name or it cannot be created.
   Q_INVOKABLE QString createFolder(const QString& parent, const QString& name);
+  // Where imported photos go: <app data>/Library, one album folder per day.
+  // On Android this is the only place Photon reads photos from.
+  Q_INVOKABLE QString libraryFolder() const;
+  // The library's albums for the phone home, newest first: {path, name,
+  // count (photos), cover (first photo by name, "" when empty)}.
+  Q_INVOKABLE QVariantList libraryAlbums() const;
+  // Copies `urls` (content:// from Android's file picker, or file:// URLs)
+  // into today's album on a worker thread, never replacing a file ("name (2)").
+  // Emits importProgress per photo, then importFinished.
+  Q_INVOKABLE void importPhotos(const QList<QUrl>& urls);
+  // iOS: the system photo picker, then importPhotos (no-op elsewhere).
+  Q_INVOKABLE void importFromPhotoLibrary();
   // Deletes the workspace's generated data (.PhotonData/cache: thumbnails,
   // library previews, camera looks; .PhotonData/denoise: AI products), never
   // edits or ratings. Everything is rebuilt on demand. Emits cacheCleared.
@@ -141,6 +177,11 @@ class AppStateManager : public QObject {
   // Deletes the copies among `paths` (their edits, rating and preview);
   // originals are ignored.
   Q_INVOKABLE void removeVirtualCopies(const QStringList& paths);
+  // Phones: deletes Photon's copies of the photos (the library holds copies;
+  // the originals in Photos / the gallery stay) with their edits and caches.
+  // Virtual copies in the list are removed as copies. Only acts inside
+  // libraryFolder(). Returns how many were removed.
+  Q_INVOKABLE int removeFromLibrary(const QStringList& paths);
   Q_INVOKABLE QString photoName(const QString& path) const;
   Q_INVOKABLE bool isVirtualCopy(const QString& path) const;
 
@@ -161,6 +202,8 @@ class AppStateManager : public QObject {
 
  signals:
   void cacheCleared(const QVariantMap& result);  // {success, message}
+  void importProgress(int done, int total);
+  void importFinished(const QString& folder, int imported, int failed);
   void errorReported(const QString& message);
   void currentViewChanged();
   void currentFolderChanged();
@@ -181,6 +224,9 @@ class AppStateManager : public QObject {
   void logLevelChanged();
   void scanIntervalSecondsChanged();
   void libraryColumnsChanged();
+  void phoneRulerChanged();
+  void hapticsChanged();
+  void appIconChanged();
 
  private:
   void detectGpus();
@@ -205,6 +251,9 @@ class AppStateManager : public QObject {
   QString m_aiDenoiseDevice = QStringLiteral("Auto");
   int m_scanIntervalSeconds = 10;
   int m_libraryColumns = 0;
+  bool m_phoneRuler = true;
+  bool m_haptics = true;
+  QString m_appIcon;  // the system's, read at start
 
   QSettings m_settings;
   mutable QMutex m_mutex;
@@ -220,6 +269,8 @@ class AppStateManager : public QObject {
   static constexpr const char* KEY_SCAN_INTERVAL =
       "library/scanIntervalSeconds";
   static constexpr const char* KEY_LIBRARY_COLUMNS = "library/columns";
+  static constexpr const char* KEY_PHONE_RULER = "phone/ruler";
+  static constexpr const char* KEY_HAPTICS = "phone/haptics";
 
  public:
   static constexpr int kMaxLibraryColumns = 10;

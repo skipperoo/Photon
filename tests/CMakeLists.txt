@@ -41,6 +41,8 @@ add_executable(tst_RawEngine
  ../src/engine/LensFun.h
  ../src/engine/VulkanComputeContext.cpp
  ../src/engine/VulkanComputeContext.h
+ ../src/platform/Background.cpp
+ ../src/platform/Background.h
     ../src/managers/PreviewManager.cpp
     ../src/managers/PreviewManager.h
     ../src/managers/CrashReporter.cpp
@@ -58,6 +60,8 @@ add_executable(tst_RawEngine
     ../src/managers/LogManager.cpp
     ../src/managers/LogManager.h
     ../src/managers/AppStateManager.cpp
+    ../src/platform/Haptics.cpp
+    ../src/platform/AppIcon.cpp
     ../src/managers/AppStateManager.h
 )
 
@@ -67,7 +71,7 @@ if(WIN32)
         PRIVATE ${LibRaw_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
         PRIVATE Dbghelp
     )
@@ -77,7 +81,7 @@ else()
         PRIVATE ${LIBRAW_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
     )
 endif()
@@ -130,6 +134,9 @@ endif()
 add_executable(tst_AppStateManager
     auto/tst_AppStateManager.cpp
     ../src/managers/AppStateManager.cpp
+    ../src/platform/Haptics.cpp
+    ../src/platform/AppIcon.cpp
+    ../src/platform/Background.cpp
     ../src/managers/AppStateManager.h
     ../src/engine/CameraLook.cpp
     ../src/engine/CameraLook.h
@@ -165,6 +172,8 @@ add_executable(tst_AppStateManager
  ../src/engine/GpuChromaFilter.h
  ../src/engine/VulkanComputeContext.cpp
  ../src/engine/VulkanComputeContext.h
+ ../src/platform/Background.cpp
+ ../src/platform/Background.h
 )
 
 if(WIN32)
@@ -173,7 +182,7 @@ if(WIN32)
         PRIVATE ${LibRaw_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
         PRIVATE Dbghelp
     )
@@ -183,7 +192,7 @@ else()
         PRIVATE ${LIBRAW_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
     )
 endif()
@@ -227,7 +236,7 @@ target_link_libraries(tst_ImageDecoder
     PRIVATE Qt6::Test Qt6::Gui
     PRIVATE ${TIFF_LIBRARIES}
     PRIVATE JPEG::JPEG
-    PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
 )
 
 if(WIN32)
@@ -284,7 +293,7 @@ target_link_libraries(tst_RemoteHttp
     PRIVATE Qt6::Test Qt6::Gui
     PRIVATE ${TIFF_LIBRARIES}
     PRIVATE JPEG::JPEG
-    PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
 )
 
 if(WIN32)
@@ -337,11 +346,11 @@ add_executable(tst_Panorama
 )
 if(WIN32)
     target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LibRaw_LIBRARIES}
-                          ${OpenCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} Dbghelp)
+                          ${OpenCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif Dbghelp)
     target_include_directories(tst_Panorama PRIVATE ${LibRaw_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS})
 else()
     target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LIBRAW_LIBRARIES}
-                          ${OPENCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES})
+                          ${OPENCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif)
     target_include_directories(tst_Panorama PRIVATE ${LIBRAW_INCLUDE_DIRS} ${OPENCV_INCLUDE_DIRS})
 endif()
 target_include_directories(tst_Panorama PRIVATE ../src ../src/engine ../src/managers
@@ -365,6 +374,8 @@ add_executable(tst_AiSegmenter
     ../src/engine/GpuChromaFilter.h
     ../src/engine/VulkanComputeContext.cpp
     ../src/engine/VulkanComputeContext.h
+    ../src/platform/Background.cpp
+    ../src/platform/Background.h
     ../src/engine/Mask.cpp
     ../src/engine/Mask.h
     ../src/managers/LogManager.cpp

@@ -1,7 +1,11 @@
 #include "VulkanComputeContext.h"
 #include <private/qrhi_p.h>
+#ifndef PHOTON_NO_VULKAN
 #include <private/qrhivulkan_p.h>
+#endif
 #include "../managers/LogManager.h"
+
+#include <cstring>
 
 namespace photon {
 
@@ -15,6 +19,25 @@ VulkanComputeContext* VulkanComputeContext::instance() {
 }
 
 bool VulkanComputeContext::init(QRhi* rhi) {
+    std::lock_guard<std::mutex> lock(m_initMutex);
+#if defined(PHOTON_NO_VULKAN) && defined(PHOTON_MOLTENVK)
+    // iOS: Qt renders with Metal; compute runs on its own Vulkan device
+    // through MoltenVK (Vulkan on Metal, statically linked).
+    Q_UNUSED(rhi);
+    if (m_device != VK_NULL_HANDLE) return true;
+    if (m_standaloneFailed) return false;
+    if (!createStandaloneDevice() || !finishInit()) {
+        m_standaloneFailed = true;
+        cleanup();
+        LogManager::instance()->log("[ VulkanComputeContext ] - No MoltenVK compute device; the CPU is used", PHOTON_WARNING);
+        return false;
+    }
+    return true;
+#elif defined(PHOTON_NO_VULKAN)
+    // No Vulkan: the callers use the CPU.
+    Q_UNUSED(rhi);
+    return false;
+#else
     if (m_device != VK_NULL_HANDLE) return true;
     if (!rhi || rhi->backend() != QRhi::Vulkan) return false;
 
@@ -24,7 +47,73 @@ bool VulkanComputeContext::init(QRhi* rhi) {
     m_instance = vnh->inst->vkInstance();
     m_physDevice = vnh->physDev;
     m_device = vnh->dev;
+    return finishInit();
+#endif
+}
 
+#if !defined(PHOTON_NO_VULKAN) || defined(PHOTON_MOLTENVK)
+#if defined(PHOTON_MOLTENVK)
+bool VulkanComputeContext::createStandaloneDevice() {
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "Photon";
+    app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo ici{};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ici.pApplicationInfo = &app;
+    if (vkCreateInstance(&ici, nullptr, &m_instance) != VK_SUCCESS) return false;
+
+    uint32_t count = 0;
+    vkEnumeratePhysicalDevices(m_instance, &count, nullptr);
+    if (count == 0) return false;
+    std::vector<VkPhysicalDevice> devices(count);
+    vkEnumeratePhysicalDevices(m_instance, &count, devices.data());
+    m_physDevice = devices[0];  // an iPhone / iPad has one GPU
+
+    uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(m_physDevice, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(m_physDevice, &familyCount, families.data());
+    int family = -1;
+    for (uint32_t i = 0; i < familyCount && family < 0; i++)
+        if (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) family = int(i);
+    if (family < 0) return false;
+
+    // A portability implementation (MoltenVK) must have its subset extension
+    // enabled when it lists it.
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> exts(extCount);
+    vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &extCount, exts.data());
+    std::vector<const char*> enabled;
+    for (const auto& e : exts)
+        if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
+            enabled.push_back("VK_KHR_portability_subset");
+
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo qci{};
+    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qci.queueFamilyIndex = uint32_t(family);
+    qci.queueCount = 1;
+    qci.pQueuePriorities = &priority;
+    VkDeviceCreateInfo dci{};
+    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qci;
+    dci.enabledExtensionCount = uint32_t(enabled.size());
+    dci.ppEnabledExtensionNames = enabled.data();
+    if (vkCreateDevice(m_physDevice, &dci, nullptr, &m_device) != VK_SUCCESS) return false;
+    m_ownsDevice = true;
+
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(m_physDevice, &props);
+    LogManager::instance()->log(QString("[ VulkanComputeContext ] - MoltenVK compute device: %1")
+                                    .arg(QString::fromUtf8(props.deviceName)), PHOTON_INFO);
+    return true;
+}
+#endif
+
+bool VulkanComputeContext::finishInit() {
     // Load functions
     #define LOAD_DEVICE_FUNC(name) f.name = (PFN_vk##name)vkGetDeviceProcAddr(m_device, "vk" #name)
     #define LOAD_INSTANCE_FUNC(name) f.name = (PFN_vk##name)vkGetInstanceProcAddr(m_instance, "vk" #name)
@@ -98,15 +187,26 @@ bool VulkanComputeContext::init(QRhi* rhi) {
     LogManager::instance()->log("[ VulkanComputeContext ] - Initialized plain Vulkan compute context", PHOTON_INFO);
     return true;
 }
+#endif
 
 void VulkanComputeContext::cleanup() {
+#if !defined(PHOTON_NO_VULKAN) || defined(PHOTON_MOLTENVK)
     if (m_device != VK_NULL_HANDLE) {
         if (m_commandPool != VK_NULL_HANDLE) {
             vkDestroyCommandPool(m_device, m_commandPool, nullptr);
             m_commandPool = VK_NULL_HANDLE;
         }
+        // Only a device of our own (iOS); the desktop's belongs to Qt.
+        if (m_ownsDevice) vkDestroyDevice(m_device, nullptr);
         m_device = VK_NULL_HANDLE;
     }
+    if (m_ownsDevice && m_instance != VK_NULL_HANDLE) vkDestroyInstance(m_instance, nullptr);
+    if (m_ownsDevice) m_instance = VK_NULL_HANDLE;
+    m_ownsDevice = false;
+#else
+    m_commandPool = VK_NULL_HANDLE;
+    m_device = VK_NULL_HANDLE;
+#endif
 }
 
 VkShaderModule VulkanComputeContext::createShaderModule(const std::vector<uint32_t>& code) {
@@ -123,8 +223,10 @@ VkShaderModule VulkanComputeContext::createShaderModule(const std::vector<uint32
 }
 
 uint32_t VulkanComputeContext::findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) {
-    VkPhysicalDeviceMemoryProperties memProperties;
+    VkPhysicalDeviceMemoryProperties memProperties{};
+#if !defined(PHOTON_NO_VULKAN) || defined(PHOTON_MOLTENVK)
     vkGetPhysicalDeviceMemoryProperties(m_physDevice, &memProperties);
+#endif
 
     for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
         if ((typeFilter & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {

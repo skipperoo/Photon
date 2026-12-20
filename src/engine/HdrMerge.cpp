@@ -4,6 +4,7 @@
 #include "HdrMergeMath.h"
 #include "ImageDecoder.h"
 
+#include <memory>
 #include <QDir>
 #include <QFileInfo>
 #include <QMetaObject>
@@ -128,7 +129,9 @@ bool HdrMerge::loadLinearFrame(const QString& path, Frame& frame) {
     return true;
   }
 
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   processor.imgdata.params.output_bps = 16;
   processor.imgdata.params.no_auto_bright = 1;
   processor.imgdata.params.use_camera_wb = 1;

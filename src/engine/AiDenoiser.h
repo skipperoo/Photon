@@ -111,6 +111,13 @@ void blendRgb16(const ushort* plain, const ushort* product, ushort* dst,
 // `aiColor` (AI + full colour pass) may be null: then colour follows luma.
 void blendDenoised(const ushort* plain, const ushort* ai, const ushort* aiColor,
                    ushort* dst, size_t pixelCount, float luma, float color);
+// blendDenoised with `product` at any size: its rows are resampled
+// (resampleRgb16's filter) as they are blended, never the whole image.
+// `dst` may be `plain`.
+void blendDenoisedResampled(const ushort* plain, ushort* dst, int width, int height,
+                            const Product& product, float luma, float color);
+// `product` resampled to width x height (resampleRgb16).
+std::shared_ptr<Product> resizedProduct(const Product& product, int width, int height);
 
 // --- Disk cache --------------------------------------------------------------
 
@@ -150,6 +157,12 @@ bool isSupportedRaw(const QString& path);
 Status obtainProduct(const QString& path, Product& out, bool computeIfMissing,
                      std::atomic<bool>* abort, const ProgressFn& progress,
                      QString* message);
+
+// The open photo's product, shared with the previews of the same photo so
+// they do not load a second copy (~300 MB at 24 MP). Held weakly: it lives as
+// long as its owner (RawEngine) keeps it.
+void shareProduct(const QString& path, const std::shared_ptr<const Product>& product);
+std::shared_ptr<const Product> sharedProduct(const QString& path);
 
 // Release GPU resources (call once at application exit).
 void shutdown();

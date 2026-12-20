@@ -1,9 +1,12 @@
 #include "AiDenoiser.h"
+#include "../platform/Background.h"
 #include "ColorSpace.h"
+#include "DeviceMemory.h"
 #include "PhotoId.h"
 #include "RawDecode.h"
 #include "ToneMath.h"
 
+#include <memory>
 #include <libraw/libraw.h>
 
 #include <QCoreApplication>
@@ -27,6 +30,7 @@
 #include <numeric>
 
 #include "../managers/LogManager.h"
+#include "../managers/SystemMemory.h"
 #include "DenoiseChroma.h"
 #include "SceneWhite.h"
 
@@ -48,6 +52,15 @@ constexpr const char* kBinFiles[2] = {"rawnind_bayer.ncnn.bin",
 constexpr Model kModels[2] = {Model::Bayer, Model::Linear};
 constexpr const char* kInputBlob = "in0";
 constexpr const char* kOutputBlob = "out0";
+#endif
+// Auto on Android: the CPU. Phone GPUs are integrated (slower than the CPU
+// for these models, see gpuForOtherModels), and the emulator's passed-through
+// host GPU crashes the emulator when ncnn creates its device. A GPU chosen in
+// Settings (or PHOTON_AI_DENOISE_DEVICE=gpu) is still used.
+#ifdef Q_OS_ANDROID
+constexpr bool kAutoUsesCpu = true;
+#else
+constexpr bool kAutoUsesCpu = false;
 #endif
 constexpr float kMinSignal = 1.0e-3f;
 // Normalised level above which a Bayer cell counts as clipped: the plain
@@ -393,6 +406,33 @@ Status denoiseLinear(const float* lin, int width, int height,
 // Blend / resample
 // ===========================================================================
 
+// Row `y` of `src` (sw x sh) box-resampled to dw x dh, into `out` (dw * 3).
+static void resampleRow(const ushort* src, int sw, int sh, ushort* out, int dw,
+                        int dh, int y) {
+  const double fx = double(sw) / dw;
+  const double fy = double(sh) / dh;
+  const int y0 = std::clamp(int(std::floor(y * fy)), 0, sh - 1);
+  const int y1 = std::clamp(int(std::ceil((y + 1) * fy)), y0 + 1, sh);
+  for (int x = 0; x < dw; ++x) {
+    const int x0 = std::clamp(int(std::floor(x * fx)), 0, sw - 1);
+    const int x1 = std::clamp(int(std::ceil((x + 1) * fx)), x0 + 1, sw);
+    uint64_t acc[3] = {0, 0, 0};
+    for (int yy = y0; yy < y1; ++yy) {
+      const ushort* row = src + (size_t(yy) * sw + x0) * 3;
+      for (int xx = x0; xx < x1; ++xx, row += 3) {
+        acc[0] += row[0];
+        acc[1] += row[1];
+        acc[2] += row[2];
+      }
+    }
+    const uint64_t n = uint64_t(y1 - y0) * uint64_t(x1 - x0);
+    ushort* o = out + size_t(x) * 3;
+    o[0] = ushort((acc[0] + n / 2) / n);
+    o[1] = ushort((acc[1] + n / 2) / n);
+    o[2] = ushort((acc[2] + n / 2) / n);
+  }
+}
+
 void resampleRgb16(const ushort* src, int sw, int sh, ushort* dst, int dw,
                    int dh) {
   if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
@@ -400,32 +440,64 @@ void resampleRgb16(const ushort* src, int sw, int sh, ushort* dst, int dw,
     std::memcpy(dst, src, size_t(sw) * sh * 3 * sizeof(ushort));
     return;
   }
-  const double fx = double(sw) / dw;
-  const double fy = double(sh) / dh;
   std::vector<int> rows(static_cast<size_t>(dh));
   std::iota(rows.begin(), rows.end(), 0);
   QtConcurrent::blockingMap(rows, [&](int y) {
-    const int y0 = std::clamp(int(std::floor(y * fy)), 0, sh - 1);
-    const int y1 = std::clamp(int(std::ceil((y + 1) * fy)), y0 + 1, sh);
-    for (int x = 0; x < dw; ++x) {
-      const int x0 = std::clamp(int(std::floor(x * fx)), 0, sw - 1);
-      const int x1 = std::clamp(int(std::ceil((x + 1) * fx)), x0 + 1, sw);
-      uint64_t acc[3] = {0, 0, 0};
-      for (int yy = y0; yy < y1; ++yy) {
-        const ushort* row = src + (size_t(yy) * sw + x0) * 3;
-        for (int xx = x0; xx < x1; ++xx, row += 3) {
-          acc[0] += row[0];
-          acc[1] += row[1];
-          acc[2] += row[2];
-        }
-      }
-      const uint64_t n = uint64_t(y1 - y0) * uint64_t(x1 - x0);
-      ushort* o = dst + (size_t(y) * dw + x) * 3;
-      o[0] = ushort((acc[0] + n / 2) / n);
-      o[1] = ushort((acc[1] + n / 2) / n);
-      o[2] = ushort((acc[2] + n / 2) / n);
-    }
+    resampleRow(src, sw, sh, dst + size_t(y) * dw * 3, dw, dh, y);
   });
+}
+
+std::shared_ptr<Product> resizedProduct(const Product& product, int width, int height) {
+  auto out = std::make_shared<Product>();
+  out->model = product.model;
+  out->width = width;
+  out->height = height;
+  const size_t n = size_t(width) * size_t(height) * 3;
+  out->rgb.resize(n);
+  resampleRgb16(product.rgb.data(), product.width, product.height, out->rgb.data(), width,
+                height);
+  if (product.hasColor()) {
+    out->rgbColor.resize(n);
+    resampleRgb16(product.rgbColor.data(), product.width, product.height,
+                  out->rgbColor.data(), width, height);
+  }
+  return out;
+}
+
+// blendDenoised's per-pixel blend of `n` pixels (`k` null or `c` 0: the
+// colour follows luma, a per-channel lerp).
+static void blendSpan(const ushort* plain, const ushort* ai, const ushort* aiColor, ushort* dst,
+                      size_t n, float a, float c) {
+  if (!aiColor || c <= 0.0f) {
+    for (size_t i = 0; i < n * 3; ++i) {
+      const float v = float(plain[i]) + a * (float(ai[i]) - float(plain[i]));
+      dst[i] = ushort(std::clamp(v + 0.5f, 0.0f, 65535.0f));
+    }
+    return;
+  }
+  // Luma of the working space (Rec.2020), as in the denoisers' Y'CbCr.
+  constexpr float kR = colorspace::kLumaR, kG = colorspace::kLumaG,
+                  kB = colorspace::kLumaB;
+  for (size_t i = 0; i < n; ++i) {
+    const ushort* p = plain + i * 3;
+    const ushort* q = ai + i * 3;
+    const ushort* k = aiColor + i * 3;
+    const float yp = kR * p[0] + kG * p[1] + kB * p[2];
+    const float yq = kR * q[0] + kG * q[1] + kB * q[2];
+    const float yk = kR * k[0] + kG * k[1] + kB * k[2];
+    const float y = yp + a * (yq - yp);
+    float cb = (p[2] - yp) + a * ((q[2] - yq) - (p[2] - yp));
+    float cr = (p[0] - yp) + a * ((q[0] - yq) - (p[0] - yp));
+    cb += c * ((k[2] - yk) - cb);
+    cr += c * ((k[0] - yk) - cr);
+    const float r = y + cr;
+    const float b = y + cb;
+    const float g = (y - kR * r - kB * b) / kG;
+    ushort* o = dst + i * 3;
+    o[0] = ushort(std::clamp(r + 0.5f, 0.0f, 65535.0f));
+    o[1] = ushort(std::clamp(g + 0.5f, 0.0f, 65535.0f));
+    o[2] = ushort(std::clamp(b + 0.5f, 0.0f, 65535.0f));
+  }
 }
 
 void blendRgb16(const ushort* plain, const ushort* product, ushort* dst,
@@ -462,35 +534,40 @@ void blendDenoised(const ushort* plain, const ushort* ai, const ushort* aiColor,
     blendRgb16(plain, ai, dst, pixelCount, a);
     return;
   }
-  // Luma of the working space (Rec.2020), as in the denoisers' Y'CbCr.
-  constexpr float kR = colorspace::kLumaR, kG = colorspace::kLumaG,
-                  kB = colorspace::kLumaB;
   constexpr size_t kChunk = 1 << 16;
   std::vector<size_t> chunks((pixelCount + kChunk - 1) / kChunk);
   std::iota(chunks.begin(), chunks.end(), 0);
   QtConcurrent::blockingMap(chunks, [&](size_t ch) {
     const size_t b0 = ch * kChunk;
     const size_t e0 = std::min(pixelCount, b0 + kChunk);
-    for (size_t i = b0; i < e0; ++i) {
-      const ushort* p = plain + i * 3;
-      const ushort* q = ai + i * 3;
-      const ushort* k = aiColor + i * 3;
-      const float yp = kR * p[0] + kG * p[1] + kB * p[2];
-      const float yq = kR * q[0] + kG * q[1] + kB * q[2];
-      const float yk = kR * k[0] + kG * k[1] + kB * k[2];
-      const float y = yp + a * (yq - yp);
-      float cb = (p[2] - yp) + a * ((q[2] - yq) - (p[2] - yp));
-      float cr = (p[0] - yp) + a * ((q[0] - yq) - (p[0] - yp));
-      cb += c * ((k[2] - yk) - cb);
-      cr += c * ((k[0] - yk) - cr);
-      const float r = y + cr;
-      const float b = y + cb;
-      const float g = (y - kR * r - kB * b) / kG;
-      ushort* o = dst + i * 3;
-      o[0] = ushort(std::clamp(r + 0.5f, 0.0f, 65535.0f));
-      o[1] = ushort(std::clamp(g + 0.5f, 0.0f, 65535.0f));
-      o[2] = ushort(std::clamp(b + 0.5f, 0.0f, 65535.0f));
+    blendSpan(plain + b0 * 3, ai + b0 * 3, aiColor + b0 * 3, dst + b0 * 3, e0 - b0, a, c);
+  });
+}
+
+void blendDenoisedResampled(const ushort* plain, ushort* dst, int width, int height,
+                            const Product& product, float luma, float color) {
+  if (!product.isValid() || width <= 0 || height <= 0) return;
+  const ushort* ai = product.rgb.data();
+  const ushort* aiColor = product.hasColor() ? product.rgbColor.data() : nullptr;
+  if (product.width == width && product.height == height) {
+    blendDenoised(plain, ai, aiColor, dst, size_t(width) * size_t(height), luma, color);
+    return;
+  }
+  const float a = std::clamp(luma, 0.0f, 1.0f);
+  const float c = aiColor ? std::clamp(color, 0.0f, 1.0f) : 0.0f;
+  std::vector<int> rows(static_cast<size_t>(height));
+  std::iota(rows.begin(), rows.end(), 0);
+  QtConcurrent::blockingMap(rows, [&](int y) {
+    thread_local std::vector<ushort> q, k;
+    q.resize(size_t(width) * 3);
+    resampleRow(ai, product.width, product.height, q.data(), width, height, y);
+    if (c > 0.0f) {
+      k.resize(q.size());
+      resampleRow(aiColor, product.width, product.height, k.data(), width, height, y);
     }
+    const size_t off = size_t(y) * size_t(width) * 3;
+    blendSpan(plain + off, q.data(), c > 0.0f ? k.data() : nullptr, dst + off, size_t(width),
+              a, c);
   });
 }
 
@@ -698,20 +775,32 @@ class Engine {
 
   bool has(Model m) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return ensureLocked() && net(m).cpu != nullptr;
+    return ensureLocked() && !net(m).bin.isEmpty();
   }
 
   QString fingerprint(Model m) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return ensureLocked() && net(m).cpu ? net(m).fingerprint : QString();
+    return ensureLocked() && !net(m).bin.isEmpty() ? net(m).fingerprint : QString();
   }
 
+  // Empty until the model has run (its device is chosen then).
   QString device(Model m) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!ensureLocked() || !net(m).cpu) return QString();
+    if (!ensureLocked() || !net(m).netsTried || !(net(m).cpu || net(m).gpu)) return QString();
     return net(m).useGpu ? QStringLiteral("GPU: ") + m_gpuName
                          : QStringLiteral("CPU");
   }
+
+  // Low memory: the nets go once a photo is done (~1 GB with the GPU's
+  // pools and pipelines on an iPhone); the next run builds them again.
+  void releaseAfterJob() {
+    if (!photon::lowMemoryDevice()) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    releaseNets();
+    log(QStringLiteral("models released, app memory %1 MB").arg(photon::appFootprint() >> 20));
+  }
+
+  static int tileSide() { return kTile; }
 
   // Exclusive access for a whole photo (one job at a time).
   std::mutex& jobMutex() { return m_jobMutex; }
@@ -720,8 +809,18 @@ class Engine {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!ensureLocked()) return false;
     ModelNet& n = net(m);
-    if (!n.cpu) return false;
-    return runOn(n.useGpu ? *n.gpu : *n.cpu, m, in, out);
+    if (!netsLocked(m)) return false;
+    // The GPU only in the foreground (iOS refuses it in the background); a
+    // tile it fails (the app just left the foreground) runs on the CPU.
+    if (n.useGpu && photon::background::gpuAllowed() && runOn(*n.gpu, m, in, out)) return true;
+    if (!n.cpu) {  // dropped once the GPU passed its check (low memory)
+      n.cpu = std::make_unique<ncnn::Net>();
+      if (!loadNet(*n.cpu, n, false, -1)) {
+        n.cpu.reset();
+        return false;
+      }
+    }
+    return runOn(*n.cpu, m, in, out);
   }
 
   // The Vulkan device for other ncnn models (segmentation), following the
@@ -731,11 +830,19 @@ class Engine {
   int gpuForOtherModels(const std::function<void()>& release, QString* name) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_shutdown) return -1;
+#if !NCNN_VULKAN  // ncnn without Vulkan (iOS): the CPU
+    Q_UNUSED(release);
+    Q_UNUSED(name);
+    return -1;
+#else
     const QString forced =
         qEnvironmentVariable("PHOTON_AI_DENOISE_DEVICE").toLower();
     if (forced == QLatin1String("cpu") ||
         (forced.isEmpty() &&
          m_preference.compare(QLatin1String("CPU"), Qt::CaseInsensitive) == 0))
+      return -1;
+    if (kAutoUsesCpu && forced.isEmpty() &&
+        (m_preference.isEmpty() || m_preference.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0))
       return -1;
     if (QFileInfo::exists(gpuCrashMarker())) return -1;
     {
@@ -753,13 +860,17 @@ class Engine {
     if (best < 0) return -1;
     // Auto: a discrete GPU only. An integrated one ran the segmentation
     // models 2x slower than the CPU (UHD 630: ISNet 3.3 s vs 1.5 s), after
-    // ~6 s of pipeline compilation.
+    // ~6 s of pipeline compilation. Not on iOS: Apple's GPUs are integrated
+    // (unified memory) and the phone's CPU is the scarcer resource.
+#ifndef Q_OS_IOS
     if (wanted.isEmpty() && forced != QLatin1String("gpu") &&
         ncnn::get_gpu_info(best).type() != 0)
       return -1;
+#endif
     if (release) m_releaseHooks.push_back(release);
     if (name) *name = QString::fromUtf8(ncnn::get_gpu_info(best).device_name());
     return best;
+#endif
   }
 
   void shutdown() {
@@ -768,7 +879,9 @@ class Engine {
     for (const auto& release : m_releaseHooks) release();
     m_releaseHooks.clear();
     if (m_gpuInstanceCreated) {
+#if NCNN_VULKAN
       ncnn::destroy_gpu_instance();
+#endif
       m_gpuInstanceCreated = false;
     }
     // Stay down: a job still unwinding must not reload the models.
@@ -789,7 +902,10 @@ class Engine {
   }
 
  private:
-  static constexpr int kTile = 512;
+  // Model tile side (Bayer: cells). The CPU net's activations grow with its
+  // area: ~1.1 GB at 512 (a 24 MP photo peaked at 2.35 GB with the app), more
+  // than iOS leaves a 4 GB iPhone; 256 needs a quarter for ~1.4x the work.
+  static inline const int kTile = photon::lowMemoryDevice() ? 256 : 512;
 
   // One model: its files, CPU net and (when checked and faster) GPU net.
   struct ModelNet {
@@ -800,6 +916,7 @@ class Engine {
     std::unique_ptr<ncnn::Net> cpu;
     std::unique_ptr<ncnn::Net> gpu;
     bool useGpu = false;
+    bool netsTried = false;  // netsLocked() ran since the last release
   };
 
   ModelNet& net(Model m) { return m_nets[modelIndex(m)]; }
@@ -809,6 +926,7 @@ class Engine {
       n.gpu.reset();
       n.cpu.reset();
       n.useGpu = false;
+      n.netsTried = false;
     }
   }
 
@@ -824,7 +942,11 @@ class Engine {
     net.opt.use_fp16_storage = false;
     net.opt.use_fp16_arithmetic = false;
     net.opt.use_bf16_storage = false;
+#if NCNN_VULKAN
     if (gpu) net.set_vulkan_device(gpuIndex);
+#else
+    Q_UNUSED(gpuIndex);
+#endif
     if (net.load_param_mem(model.param.constData()) != 0) return false;
     const int used = net.load_model(
         reinterpret_cast<const unsigned char*>(model.bin.constData()));
@@ -915,17 +1037,29 @@ class Engine {
                       QStringLiteral("-v%1-d%2")
                           .arg(kAlgorithmVersion)
                           .arg(photon::raw::kDevelopDecodeVersion);
-      n.cpu = std::make_unique<ncnn::Net>();
-      if (!loadNet(*n.cpu, n, false, -1)) {
-        log(QStringLiteral("failed to load the %1 model on the CPU")
-                .arg(QLatin1String(modelName(m))),
-            PHOTON_ERROR);
-        n.cpu.reset();
-        continue;
-      }
       ++loaded;
     }
-    if (loaded == 0) return false;
+    m_ok = loaded > 0;
+    return m_ok;
+  }
+
+  // The nets of one model, built on its first tile (a cached product needs
+  // only the files' fingerprint): the CPU net, and the GPU one when it is
+  // chosen, correct and faster. Low memory: the CPU net goes once the GPU
+  // passed (it is built again if a tile has to fall back).
+  bool netsLocked(Model m) {
+    ModelNet& n = net(m);
+    if (n.netsTried) return n.cpu || n.gpu;
+    n.netsTried = true;
+    if (n.bin.isEmpty()) return false;
+    n.cpu = std::make_unique<ncnn::Net>();
+    if (!loadNet(*n.cpu, n, false, -1)) {
+      log(QStringLiteral("failed to load the %1 model on the CPU")
+              .arg(QLatin1String(modelName(m))),
+          PHOTON_ERROR);
+      n.cpu.reset();
+      return false;
+    }
 
     // Environment override (diagnostics) wins over the Settings choice.
     const QString forced =
@@ -934,25 +1068,21 @@ class Engine {
     if (forced == QLatin1String("cpu")) {
       // CPU only.
     } else if (forced == QLatin1String("gpu")) {
-      tryGpu(true, QString());
+      tryGpu(m, true, QString());
     } else if (pref.compare(QLatin1String("CPU"), Qt::CaseInsensitive) == 0) {
       // CPU only (Settings).
     } else if (pref.isEmpty() ||
                pref.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0) {
-      tryGpu(false, QString());
+      if (!kAutoUsesCpu) tryGpu(m, false, QString());
     } else {
-      tryGpu(true, pref);  // a specific GPU chosen in Settings
+      tryGpu(m, true, pref);  // a specific GPU chosen in Settings
     }
+    if (n.useGpu && photon::lowMemoryDevice()) n.cpu.reset();
 
-    for (const Model m : kModels) {
-      const ModelNet& n = net(m);
-      if (!n.cpu) continue;
-      log(QStringLiteral("%1 model loaded from %2, device: %3")
-              .arg(QLatin1String(modelName(m)), n.dir,
-                   n.useGpu ? QStringLiteral("GPU: ") + m_gpuName
-                            : QStringLiteral("CPU")));
-    }
-    m_ok = true;
+    log(QStringLiteral("%1 model loaded from %2, device: %3, app memory %4 MB")
+            .arg(QLatin1String(modelName(m)), n.dir,
+                 n.useGpu ? QStringLiteral("GPU: ") + m_gpuName : QStringLiteral("CPU"))
+            .arg(photon::appFootprint() >> 20));
     return true;
   }
 
@@ -969,7 +1099,7 @@ class Engine {
 
   // forceGpu: keep the GPU even when it is slower (explicit choice);
   // wantedName: use the GPU with this Vulkan device name (empty = best).
-  void tryGpu(bool forceGpu, const QString& wantedName) {
+  void tryGpu(Model m, bool forceGpu, const QString& wantedName) {
     const QString marker = gpuCrashMarker();
     if (QFileInfo::exists(marker)) {
       log(QStringLiteral("GPU initialisation crashed in a previous session; "
@@ -983,13 +1113,15 @@ class Engine {
       QFile f(marker);
       if (f.open(QIODevice::WriteOnly)) f.write("ncnn GPU init in progress\n");
     }
-    tryGpuUnguarded(forceGpu, wantedName);
+    tryGpuUnguarded(m, forceGpu, wantedName);
     QFile::remove(marker);  // survived: the GPU path is safe to try again
   }
 
   void ensureGpuInstanceLocked() {
     if (!m_gpuInstanceCreated) {
+#if NCNN_VULKAN
       ncnn::create_gpu_instance();
+#endif
       m_gpuInstanceCreated = true;
     }
     // ncnn destroys its Vulkan device from an exit handler. Exit handlers run
@@ -1006,6 +1138,10 @@ class Engine {
 
   // The discrete GPU first, then an integrated one; or the named device.
   static int bestGpu(const QString& wantedName) {
+#if !NCNN_VULKAN
+    Q_UNUSED(wantedName);
+    return -1;
+#else
     const int count = ncnn::get_gpu_count();
     int best = -1;
     int bestRank = 99;
@@ -1025,9 +1161,15 @@ class Engine {
       }
     }
     return best;
+#endif
   }
 
-  void tryGpuUnguarded(bool forceGpu, const QString& wantedName) {
+  void tryGpuUnguarded(Model m, bool forceGpu, const QString& wantedName) {
+#if !NCNN_VULKAN
+    Q_UNUSED(m);
+    Q_UNUSED(forceGpu);
+    Q_UNUSED(wantedName);
+#else
     ensureGpuInstanceLocked();
     const int best = bestGpu(wantedName);
     if (best < 0) {
@@ -1038,16 +1180,15 @@ class Engine {
         QString::fromUtf8(ncnn::get_gpu_info(best).device_name());
     m_gpuName = name;
 
-    for (const Model m : kModels) {
+    {
       ModelNet& n = net(m);
-      if (!n.cpu) continue;
       const QString model = QLatin1String(modelName(m));
       auto gpuNet = std::make_unique<ncnn::Net>();
       if (!loadNet(*gpuNet, n, true, best)) {
         log(QStringLiteral("failed to load the %1 model on GPU %2")
                 .arg(model, name),
             PHOTON_WARNING);
-        continue;
+        return;
       }
       const std::vector<float> in = checkTile(m);
       std::vector<float> outGpu, outCpu;
@@ -1055,13 +1196,13 @@ class Engine {
       if (!runOn(*gpuNet, m, in.data(), outGpu)) {  // warm-up (compile)
         log(QStringLiteral("GPU %1 failed the %2 check tile").arg(name, model),
             PHOTON_WARNING);
-        continue;
+        return;
       }
       timer.start();
       runOn(*gpuNet, m, in.data(), outGpu);
       const qint64 gpuMs = timer.elapsed();
       timer.restart();
-      if (!runOn(*n.cpu, m, in.data(), outCpu)) continue;
+      if (!runOn(*n.cpu, m, in.data(), outCpu)) return;
       const qint64 cpuMs = timer.elapsed();
 
       double diff = 0.0, ref = 0.0, inSum = 0.0, outSum = 0.0;
@@ -1088,17 +1229,18 @@ class Engine {
         log(QStringLiteral("GPU %1 result differs from the CPU; using the CPU")
                 .arg(model),
             PHOTON_WARNING);
-        continue;
+        return;
       }
       if (!forceGpu && gpuMs >= cpuMs) {
         log(QStringLiteral("GPU is not faster than the CPU for the %1 model; "
                            "using the CPU")
                 .arg(model));
-        continue;
+        return;
       }
       n.gpu = std::move(gpuNet);
       n.useGpu = true;
     }
+#endif
   }
 
   std::mutex m_mutex;
@@ -1221,6 +1363,7 @@ Status computeLinear(LibRaw& lr, Product& out, std::atomic<bool>* abort,
   std::vector<float> lin;
   {
     TileParams tp;
+    tp.tile = Engine::tileSide();
     tp.gainNominal = kLinearGainNominal;
     tp.gainMaxDeviation = kLinearGainMaxDeviation;
     QString err;
@@ -1240,11 +1383,12 @@ Status computeLinear(LibRaw& lr, Product& out, std::atomic<bool>* abort,
       return st;
     }
   }
-  log(QStringLiteral("linear inference %1x%2 done in %3 ms on %4")
+  log(QStringLiteral("linear inference %1x%2 done in %3 ms on %4, app memory %5 MB")
           .arg(W)
           .arg(H)
           .arg(timer.elapsed())
-          .arg(Engine::instance().device(Model::Linear)));
+          .arg(Engine::instance().device(Model::Linear))
+          .arg(photon::appFootprint() >> 20));
 
   // Highlight protection: pixels with a clipped channel (dilated by 2 px)
   // keep the plain rendering.
@@ -1389,23 +1533,11 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
     });
   }
 
-  // Plain LibRaw development of the same file: gives LibRaw's own linear
-  // colour (for the fit), its output curve and orientation.
-  if (lr->dcraw_process() != LIBRAW_SUCCESS) {
-    if (message) *message = QStringLiteral("LibRaw processing failed");
-    return Status::Failed;
-  }
-  if (int(lr->imgdata.sizes.iwidth) != W ||
-      int(lr->imgdata.sizes.iheight) != H || !lr->imgdata.image) {
-    if (message) *message = QStringLiteral("unexpected LibRaw output size");
-    return Status::Unsupported;
-  }
-  if (abort && abort->load()) return Status::Aborted;
-
   // Inference.
   std::vector<float> cam;
   {
     TileParams tp;
+    tp.tile = Engine::tileSide();
     QString err;
     const Status st = denoiseMosaic(
         mosaic.data(), Wa, Ha,
@@ -1423,11 +1555,26 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
     }
   }
   std::vector<float>().swap(mosaic);
-  log(QStringLiteral("inference %1x%2 done in %3 ms on %4")
+  log(QStringLiteral("inference %1x%2 done in %3 ms on %4, app memory %5 MB")
           .arg(Wa)
           .arg(Ha)
           .arg(timer.elapsed())
-          .arg(engine.device(Model::Bayer)));
+          .arg(engine.device(Model::Bayer))
+          .arg(photon::appFootprint() >> 20));
+
+  // Plain LibRaw development of the same file: gives LibRaw's own linear
+  // colour (for the fit), its output curve and orientation. After the
+  // inference, so its 8 bytes per pixel are not held alongside the model.
+  if (lr->dcraw_process() != LIBRAW_SUCCESS) {
+    if (message) *message = QStringLiteral("LibRaw processing failed");
+    return Status::Failed;
+  }
+  if (int(lr->imgdata.sizes.iwidth) != W ||
+      int(lr->imgdata.sizes.iheight) != H || !lr->imgdata.image) {
+    if (message) *message = QStringLiteral("unexpected LibRaw output size");
+    return Status::Unsupported;
+  }
+  if (abort && abort->load()) return Status::Aborted;
 
   // Dilated clip mask (3x3 cells) for highlight protection.
   const int ncx = Wa / 2, ncy = Ha / 2;
@@ -1534,10 +1681,11 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
   out.rgb.resize(size_t(mem->width) * mem->height * 3);
   std::memcpy(out.rgb.data(), mem->data, out.rgb.size() * sizeof(ushort));
   LibRaw::dcraw_clear_mem(mem);
-  log(QStringLiteral("product %1x%2 ready in %3 ms")
+  log(QStringLiteral("product %1x%2 ready in %3 ms, app memory %4 MB")
           .arg(out.width)
           .arg(out.height)
-          .arg(timer.elapsed()));
+          .arg(timer.elapsed())
+          .arg(photon::appFootprint() >> 20));
   return Status::Ok;
 }
 
@@ -1579,7 +1727,9 @@ void setDevicePreference(const QString& preference, bool userChanged) {
 }
 
 bool modelForRaw(const QString& path, Model& model) {
-  LibRaw lr;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto lrOwner = std::make_unique<LibRaw>();
+  LibRaw& lr = *lrOwner;
   if (lr.open_file(photon::photo::filePath(path).toLocal8Bit().constData()) != LIBRAW_SUCCESS)
     return false;
   if (isBayerLayout(lr) && modelFilesPresent(Model::Bayer)) {
@@ -1623,7 +1773,8 @@ bool computeColor(Product& p, std::atomic<bool>* abort) {
   // At the photo's RAW base exposure, like the Classic denoiser (Denoiser.h).
   const float gain = photon::tone::exposureGain(
       photon::raw::baseExposure(p.rgb.data(), p.width, p.height, 3));
-  const QImage out = photon::denoiseChromaOnly(img, 1.0f, abort, gain);
+  // Moved in: the pass frees the copy once it is converted.
+  const QImage out = photon::denoiseChromaOnly(std::move(img), 1.0f, abort, gain);
   if (out.isNull() || out.width() != p.width || out.height() != p.height)
     return false;
   p.rgbColor.resize(p.rgb.size());
@@ -1635,10 +1786,11 @@ bool computeColor(Product& p, std::atomic<bool>* abort) {
       p.rgbColor[i * 3 + 2] = src[i].blue();
     }
   });
-  log(QStringLiteral("colour pass %1x%2 done in %3 ms")
+  log(QStringLiteral("colour pass %1x%2 done in %3 ms, app memory %4 MB")
           .arg(p.width)
           .arg(p.height)
-          .arg(timer.elapsed()));
+          .arg(timer.elapsed())
+          .arg(photon::appFootprint() >> 20));
   return true;
 }
 
@@ -1688,6 +1840,12 @@ Status obtainProduct(const QString& path, Product& out, bool computeIfMissing,
 
   Engine& engine = Engine::instance();
   std::lock_guard<std::mutex> job(engine.jobMutex());
+  // A model run holds a full decode's RAM budget: on small devices the
+  // previews (which only read the cache, never compute) wait for it.
+  const photon::HeavyDecodeSlot slot;
+  log(QStringLiteral("computing the product for %1, app memory %2 MB")
+          .arg(path)
+          .arg(photon::appFootprint() >> 20));
   Product p;
   // Another job may have produced it while we waited.
   if (loadProduct(file, p)) {
@@ -1699,6 +1857,7 @@ Status obtainProduct(const QString& path, Product& out, bool computeIfMissing,
           if (progress) progress(0.85f * f);
         },
         message);
+    engine.releaseAfterJob();
     if (st != Status::Ok) return st;
     if (!saveProduct(file, p)) {
       log(QStringLiteral("could not write the cache file %1").arg(file),
@@ -1748,6 +1907,24 @@ Status obtainProduct(const QString&, Product&, bool, std::atomic<bool>*,
 
 #endif
 
+namespace {
+std::mutex s_sharedMutex;
+QString s_sharedPath;
+std::weak_ptr<const Product> s_shared;
+}  // namespace
+
+void shareProduct(const QString& path, const std::shared_ptr<const Product>& product) {
+  std::lock_guard<std::mutex> lock(s_sharedMutex);
+  s_sharedPath = photon::photo::filePath(path);  // virtual copies share it
+  s_shared = product;
+}
+
+std::shared_ptr<const Product> sharedProduct(const QString& path) {
+  std::lock_guard<std::mutex> lock(s_sharedMutex);
+  if (s_sharedPath != photon::photo::filePath(path)) return nullptr;
+  return s_shared.lock();
+}
+
 bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
                           int height, QJsonObject& settings,
                           bool computeIfMissing, const ProgressFn& progress,
@@ -1768,10 +1945,17 @@ bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
     settings["sceneWhite"] = double(computeSceneWhite(rgb, width, height, 3));
   }
 
-  Product product;
+  // The open photo's product when it is this photo's; else the cache (or
+  // the model). A smaller one (low-memory devices keep the open photo's at
+  // the half-size preview's size) would blur a bigger develop: the cache.
+  std::shared_ptr<const Product> shared = sharedProduct(path);
+  if (shared && (shared->width < width || shared->height < height)) shared.reset();
+  Product loaded;
   QString message;
-  const Status st =
-      obtainProduct(path, product, computeIfMissing, abort, progress, &message);
+  Status st = Status::Ok;
+  if (!shared || !shared->isValid())
+    st = obtainProduct(path, loaded, computeIfMissing, abort, progress, &message);
+  const Product& product = shared && shared->isValid() ? *shared : loaded;
   if (st != Status::Ok || !product.isValid()) {
     if (st == Status::Unsupported || st == Status::NoModel ||
         computeIfMissing) {
@@ -1788,26 +1972,9 @@ bool applyToDevelopSource(const QString& path, ushort* rgb, int width,
     return false;
   }
 
-  const size_t pixels = size_t(width) * size_t(height);
-  std::vector<ushort> scaled, scaledColor;
-  const ushort* prod = product.rgb.data();
-  const ushort* prodColor =
-      product.hasColor() ? product.rgbColor.data() : nullptr;
-  if (product.width != width || product.height != height) {
-    scaled.resize(pixels * 3);
-    resampleRgb16(product.rgb.data(), product.width, product.height,
-                  scaled.data(), width, height);
-    prod = scaled.data();
-    if (prodColor) {
-      scaledColor.resize(pixels * 3);
-      resampleRgb16(product.rgbColor.data(), product.width, product.height,
-                    scaledColor.data(), width, height);
-      prodColor = scaledColor.data();
-    }
-  }
-  blendDenoised(rgb, prod, prodColor, rgb, pixels,
-                float(std::clamp(lumaPct, 0.0, 100.0) / 100.0),
-                float(std::clamp(colorPct, 0.0, 100.0) / 100.0));
+  blendDenoisedResampled(rgb, rgb, width, height, product,
+                         float(std::clamp(lumaPct, 0.0, 100.0) / 100.0),
+                         float(std::clamp(colorPct, 0.0, 100.0) / 100.0));
   return true;
 }
 
@@ -1818,6 +1985,10 @@ QStringList modelSearchDirs() {
   const QString app = QCoreApplication::applicationDirPath();
   dirs << app + QStringLiteral("/models") << app + QStringLiteral("/../models")
        << app + QStringLiteral("/../share/photon/models");
+#ifdef Q_OS_ANDROID
+  // The APK packs them as assets (cmake/AndroidModels.cmake); QFile reads them.
+  dirs << QStringLiteral("assets:/models");
+#endif
   return dirs;
 }
 

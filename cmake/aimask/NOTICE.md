@@ -1,7 +1,7 @@
 # AI mask models (bundled with Photon)
 
-Photon's **AI masks** (Subject and Object components of a brush mask) use two
-third-party models, both licensed under the **Apache License, version 2.0**
+Photon's **AI masks** (Subject and Object components of a brush mask) use three
+third-party models, all licensed under the **Apache License, version 2.0**
 (see `AIMASK-LICENSE-APACHE-2.0.txt`).
 
 ## Subject: ISNet (DIS), general-use weights
@@ -13,6 +13,17 @@ third-party models, both licensed under the **Apache License, version 2.0**
 - Source code and licence: <https://github.com/xuebinqin/DIS> (Apache-2.0)
 - Distribution used: rembg `isnet-general-use.onnx`
   (SHA-256 `60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a`),
+  <https://github.com/danielgatis/rembg/releases/tag/v0.0.0>
+
+## Subject on devices with less than 4 GB: U²-Net-P
+
+- Authors: Xuebin Qin, Zichen Zhang, Chenyang Huang, Masood Dehghan,
+  Osmar R. Zaiane, Martin Jagersand
+- Paper: "U²-Net: Going Deeper with Nested U-Structure for Salient Object
+  Detection", Pattern Recognition 106, 2020, arXiv:2005.09007
+- Source code and licence: <https://github.com/xuebinqin/U-2-Net> (Apache-2.0)
+- Distribution used: rembg `u2netp.onnx`
+  (SHA-256 `309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8`),
   <https://github.com/danielgatis/rembg/releases/tag/v0.0.0>
 
 ## Object: EfficientViT-SAM-L0

@@ -23,8 +23,10 @@ Control {
     
     background: Rectangle {
         color: Theme.background
+        // Phones: the sheet is the frame.
         border.color: Theme.border
-        radius: Theme.radius
+        border.width: window.phoneLayout ? 0 : 1
+        radius: window.phoneLayout ? 0 : Theme.radius
     }
 
 FolderDialog {
@@ -152,8 +154,19 @@ FolderDialog {
                     spacing: 8
                     
                     Text { text: "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
-                    
+
+                    // Android / iOS: the export is staged in the album, then moved to the gallery (Photos).
+                    Text {
+                        visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
+                        text: Qt.platform.os === "ios" ? "Saved to Photos" : (root.video ? "Saved to the gallery (Movies/Photon)" : "Saved to the gallery (Pictures/Photon)")
+                        color: Theme.foreground
+                        font: Theme.fontRegular
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+
                     RowLayout {
+                        visible: Qt.platform.os !== "android" && Qt.platform.os !== "ios"
                         Layout.fillWidth: true
                         spacing: 10
                         PhotonInput {
@@ -240,7 +253,7 @@ FolderDialog {
                             }
                         }
                         RotationAnimation on rotation {
-                            from: 0; to: 360; duration: 1000; loops: Animation.Infinite; running: parent.parent.visible
+                            from: 0; to: 360; duration: 1000; loops: Animation.Infinite; running: parent.parent ? parent.parent.visible : false
                         }
                     }
                     Item { Layout.fillWidth: true }

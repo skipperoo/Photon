@@ -1,4 +1,5 @@
 #include "GpuChromaFilter.h"
+#include "../platform/Background.h"
 #include "VulkanComputeContext.h"
 #include "../managers/LogManager.h"
 #include <QFile>
@@ -423,7 +424,7 @@ bool GpuChromaFilter::run(const float* guide, const float* input,
                            float* output, int width, int height,
                            int baseRadius, float chromaStrength) {
   auto* ctx = VulkanComputeContext::instance();
-  if (ctx->device() == VK_NULL_HANDLE) return false;
+  if (ctx->device() == VK_NULL_HANDLE || !background::gpuAllowed()) return false;
 
   // Serialize all Vulkan compute operations (command pool + queue not thread-safe)
   std::lock_guard<std::mutex> lock(ctx->computeMutex());

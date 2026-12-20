@@ -265,6 +265,126 @@ Control {
                 }
             }
 
+            // --- App icon (phones and tablets: the home-screen icon) ---
+            Card {
+                Layout.fillWidth: true
+                visible: AppState.appIconSupported
+                ColumnLayout {
+                    id: iconSection
+                    spacing: 8
+                    width: parent.width
+                    // The set shown; starts on the current icon's.
+                    property bool light: AppState.appIcon.startsWith("light-")
+                    // The designs, each in a dark and a light version
+                    // (assets/app-icons, scripts/app-icons.py).
+                    readonly property var designs: ["p", "histogram", "histogram-mono", "aperture", "prism",
+                        "rgb", "color", "sliders", "sliders-mono", "camera", "camera-classic", "instant",
+                        "instant-pink", "crop", "atom"]
+
+                    Text { text: "App icon"; font: Theme.fontMedium; color: Theme.foreground }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Light icons"; font: Theme.fontRegular; color: Theme.foreground; Layout.fillWidth: true }
+                        PhotonSwitch {
+                            checked: iconSection.light
+                            onClicked: iconSection.light = checked
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Repeater {
+                            model: iconSection.designs
+                            delegate: Item {
+                                id: iconCell
+                                required property string modelData
+                                readonly property string iconId: (iconSection.light ? "light-" : "dark-") + modelData
+                                readonly property bool current: AppState.appIcon === iconId
+                                width: 68
+                                height: 68
+                                Accessible.role: Accessible.Button
+                                Accessible.name: "App icon " + iconId
+                                Image {
+                                    anchors.fill: parent
+                                    anchors.margins: 5
+                                    source: "qrc:/Main/assets/app-icons/" + iconCell.iconId + ".png"
+                                    sourceSize: Qt.size(116, 116)
+                                    smooth: true
+                                    mipmap: true
+                                }
+                                // The current icon: a ring around it.
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 16
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: iconCell.current ? Theme.accent : "transparent"
+                                }
+                                TapHandler { onTapped: AppState.appIcon = iconCell.iconId }
+                            }
+                        }
+                    }
+                    Text {
+                        text: Qt.platform.os === "ios"
+                              ? "The home-screen icon. iOS confirms a change with a short message."
+                              : "The home-screen icon. It changes when you leave Photon; the launcher can take a few seconds to show it."
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            // --- Phone editing (the phone layout's Adjust sheet) ---
+            Card {
+                Layout.fillWidth: true
+                visible: window.phoneLayout
+                ColumnLayout {
+                    spacing: 8
+                    width: parent.width
+                    Text { text: "Editing"; font: Theme.fontMedium; color: Theme.foreground }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Adjust with the ruler"; font: Theme.fontRegular; color: Theme.foreground; Layout.fillWidth: true }
+                        PhotonSwitch {
+                            checked: AppState.phoneRuler
+                            onClicked: AppState.phoneRuler = checked
+                        }
+                    }
+                    Text {
+                        text: "On: one value at a time on a ruler under the photo. Off: all the sliders of a group, in a sheet you can resize."
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Haptics"; font: Theme.fontRegular; color: Theme.foreground; Layout.fillWidth: true }
+                        PhotonSwitch {
+                            checked: AppState.haptics
+                            onClicked: AppState.haptics = checked
+                        }
+                    }
+                    Text {
+                        text: "A light tick as the ruler moves, a firmer one when it reaches the default value."
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        visible: AppState.lowMemoryDevice
+                        text: "This device leaves apps less than 4 GB of memory: Subject masks use a smaller AI model, with softer edges."
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
             // --- Pen (brush masks) ---
             Card {
                 Layout.fillWidth: true

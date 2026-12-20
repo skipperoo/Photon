@@ -4,7 +4,7 @@
 #include "GpuChromaFilter.h"
 #include "../managers/LogManager.h"
 
-#include <immintrin.h>
+#include "Simd.h"
 
 #include <QElapsedTimer>
 #include <QRgba64>
@@ -272,10 +272,10 @@ std::vector<float> Denoiser::searchLuma(const QImage& input,
   return r;
 }
 
-QImage Denoiser::denoiseChroma(const QImage& input, float strength,
+QImage Denoiser::denoiseChroma(QImage input, float strength,
                                std::atomic<bool>* abort, float exposureGain) {
   if (input.isNull()) return QImage();
-  const QImage src = (input.format() == QImage::Format_RGBX64 ||
+  QImage src = (input.format() == QImage::Format_RGBX64 ||
                       input.format() == QImage::Format_RGBA64)
                          ? input
                          : input.convertToFormat(QImage::Format_RGBX64);
@@ -293,10 +293,14 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
   constexpr int kChromaStride = 8;
   constexpr bool kChromaStep2 = true;
 
-  std::vector<float> r_ch, g_ch, b_ch;
-  toDomain(src, exposureGain, r_ch, g_ch, b_ch);
+  // Full-size float planes are ~100 MB each at 24 MP: three at most, each
+  // freed when no longer read, the input as soon as it is converted (a
+  // caller that moves it in frees it here); iOS ends the app at ~2.3 GB.
   std::vector<float> y_ch, cb_ch, cr_ch;
-  rgb_to_ycbcr(r_ch, g_ch, b_ch, y_ch, cb_ch, cr_ch);
+  toDomain(src, exposureGain, y_ch, cb_ch, cr_ch);
+  src = QImage();
+  input = QImage();
+  rgb_to_ycbcr(y_ch, cb_ch, cr_ch, y_ch, cb_ch, cr_ch);  // in place
   if (abort && abort->load()) return QImage();
 
   // Colour noise is coarse, so the pass works on reduced planes: chroma BM3D
@@ -364,6 +368,8 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
   std::vector<std::vector<float>> cbcr_q = {
       downsample(cb_ch, width, height, kChromaScale, qw, qh),
       downsample(cr_ch, width, height, kChromaScale, qw, qh)};
+  std::vector<float>().swap(cb_ch);
+  std::vector<float>().swap(cr_ch);
   const float chromaNoise = 0.5f * (estimateNoiseSigma(cbcr_q[0], qw, qh) +
                                     estimateNoiseSigma(cbcr_q[1], qw, qh));
   const Bm3dParams chromaParams =
@@ -398,8 +404,8 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
                              kChromaRadius, guided);
   }
   if (abort && abort->load()) return QImage();
-  const std::vector<float> cb_out = upsample(cb_go, gw, gh, width, height);
-  const std::vector<float> cr_out = upsample(cr_go, gw, gh, width, height);
+  std::vector<float> cb_out = upsample(cb_go, gw, gh, width, height);
+  std::vector<float> cr_out = upsample(cr_go, gw, gh, width, height);
 
   LogManager::instance()->log(
       QString("[ Denoiser.cpp ] - colour pass %1x%2: BM3D (1/%3, chroma "
@@ -414,14 +420,13 @@ QImage Denoiser::denoiseChroma(const QImage& input, float strength,
           .arg(chromaNoise, 0, 'f', 2),
       PHOTON_INFO);
 
-  std::vector<float> r_out, g_out, b_out;
-  ycbcr_to_rgb(y_ch, cb_out, cr_out, r_out, g_out, b_out);
-  return fromDomain(r_out, g_out, b_out, width, height, exposureGain);
+  ycbcr_to_rgb(y_ch, cb_out, cr_out, y_ch, cb_out, cr_out);  // in place: R, G, B
+  return fromDomain(y_ch, cb_out, cr_out, width, height, exposureGain);
 }
 
-QImage denoiseChromaOnly(const QImage& input, float strength,
+QImage denoiseChromaOnly(QImage input, float strength,
                          std::atomic<bool>* abort, float exposureGain) {
-  return Denoiser::denoiseChroma(input, strength, abort, exposureGain);
+  return Denoiser::denoiseChroma(std::move(input), strength, abort, exposureGain);
 }
 
 std::vector<std::vector<float>> Denoiser::bm3d_process_joint(
@@ -1100,9 +1105,11 @@ void Denoiser::rgb_to_ycbcr(const std::vector<float>& r,
     _mm256_storeu_ps(&cr[i], vcr);
   }
   for (; i < size; ++i) {
-    y[i] = kKr * r[i] + kKg * g[i] + kKb * b[i];
-    cb[i] = 128.0f + (kCbR * r[i] + kCbG * g[i] + kCbB * b[i]);
-    cr[i] = 128.0f + (kCrR * r[i] + kCrG * g[i] + kCrB * b[i]);
+    // Read all inputs first: the outputs may be the inputs (in place).
+    const float vr = r[i], vg = g[i], vb = b[i];
+    y[i] = kKr * vr + kKg * vg + kKb * vb;
+    cb[i] = 128.0f + (kCbR * vr + kCbG * vg + kCbB * vb);
+    cr[i] = 128.0f + (kCrR * vr + kCrG * vg + kCrB * vb);
   }
 }
 
@@ -1137,11 +1144,13 @@ void Denoiser::ycbcr_to_rgb(const std::vector<float>& y,
     _mm256_storeu_ps(&b[i], vb_val);
   }
   for (; i < size; ++i) {
-    float cb_off = cb[i] - 128.0f;
-    float cr_off = cr[i] - 128.0f;
-    r[i] = y[i] + kRCr * cr_off;
-    g[i] = y[i] + kGCb * cb_off + kGCr * cr_off;
-    b[i] = y[i] + kBCb * cb_off;
+    // Read all inputs first: the outputs may be the inputs (in place).
+    const float vy = y[i];
+    const float cb_off = cb[i] - 128.0f;
+    const float cr_off = cr[i] - 128.0f;
+    r[i] = vy + kRCr * cr_off;
+    g[i] = vy + kGCb * cb_off + kGCr * cr_off;
+    b[i] = vy + kBCb * cb_off;
   }
 }
 

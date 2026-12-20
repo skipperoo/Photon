@@ -1,10 +1,13 @@
 #include "../engine/RawDecode.h"
 #include "../engine/PhotoId.h"
 #include "PreviewManager.h"
+#include "SystemMemory.h"
 #include "EditStack.h"
 
 #include "../engine/AiDenoiser.h"
+#include "../engine/DeviceMemory.h"
 
+#include <memory>
 #include <libraw/libraw.h>
 
 #include <QDateTime>
@@ -32,7 +35,10 @@ PreviewManager* PreviewManager::s_instance = nullptr;
 PreviewManager::PreviewManager(QObject* parent)
     : QObject(parent), m_threadPool(new QThreadPool(this)) {
   s_instance = this;
-  m_threadPool->setMaxThreadCount(std::max(1, QThread::idealThreadCount() / 2));
+  // Each job develops a whole RAW (hundreds of MB): one at a time where the
+  // memory is short, so they fit beside the open photo and AI denoise.
+  m_threadPool->setMaxThreadCount(
+      photon::lowMemoryDevice() ? 1 : std::max(1, QThread::idealThreadCount() / 2));
   m_threadPool->setStackSize(4 * 1024 * 1024);
 }
 
@@ -216,7 +222,9 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
   // Camera look, like the export.
   photon::cameralook::applyToSettings(rawPath, lastState);
 
-  // 2. Load pixels: LibRaw for RAW, ImageDecoder for JPEG/TIFF
+  // 2. Load pixels: LibRaw for RAW, ImageDecoder for JPEG/TIFF. Waits for a
+  //    slot while other full decodes run (RAM).
+  const photon::HeavyDecodeSlot slot;
   QImage result;
   lastState["denoiseSecondPass"] =
       ::AppStateManager::instance()->previewDenoiseFull();
@@ -245,7 +253,9 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
     LogManager::instance()->log(
         QString("[ PreviewManager ] - Opening RAW file: %1").arg(rawPath),
         PHOTON_DEBUG);
-    LibRaw processor;
+    // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+    const auto processorOwner = std::make_unique<LibRaw>();
+    LibRaw& processor = *processorOwner;
     photon::raw::configureDevelopDecode(processor);
     processor.imgdata.params.half_size = 1;  // 1080p is enough, half_size is fast
 
@@ -276,10 +286,16 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
                   mem->height, lastState, false);
             }
             LogManager::instance()->log(
-                QString("[ PreviewManager ] - Developing image: %1 (%2x%3)")
+                QString("[ PreviewManager ] - Developing image: %1 (%2x%3)%4")
                     .arg(rawPath)
                     .arg(mem->width)
-                    .arg(mem->height));
+                    .arg(mem->height)
+#ifdef Q_OS_IOS
+                    .arg(QString(", app memory %1 MB").arg(photon::appFootprint() >> 20))
+#else
+                    .arg(QString())
+#endif
+                    );
             result = ImageDeveloper::develop(
                 reinterpret_cast<const ushort*>(mem->data), mem->width,
                 mem->height, lastState, rhi, win);

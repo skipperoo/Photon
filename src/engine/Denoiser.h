@@ -107,7 +107,7 @@ class Denoiser {
    * @param strength 0..1 (1 = the strength the Color slider reaches at 100 %)
    * @return Denoised image (RGBX64), or a null image when aborted
    */
-  static QImage denoiseChroma(const QImage& input, float strength,
+  static QImage denoiseChroma(QImage input, float strength,
                               std::atomic<bool>* abort = nullptr,
                               float exposureGain = 1.0f);
 

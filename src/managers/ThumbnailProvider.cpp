@@ -1,5 +1,7 @@
 #include "ThumbnailProvider.h"
+#include "SystemMemory.h"
 
+#include <memory>
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
@@ -39,7 +41,10 @@ namespace {
 // settings at the RAW base exposure (the photo as Develop shows it unedited).
 QImage renderRawThumbnail(const QString& path) {
   constexpr int kMaxEdge = 720;  // twice the 360 px the cache stores
-  LibRaw lr;
+  const photon::HeavyDecodeSlot slot;  // a full decode: shares the RAM budget
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto lrOwner = std::make_unique<LibRaw>();
+  LibRaw& lr = *lrOwner;
   photon::raw::configureDevelopDecode(lr);
   lr.imgdata.params.half_size = 1;
   if (lr.open_file(photon::photo::filePath(path).toLocal8Bit().constData()) != LIBRAW_SUCCESS ||

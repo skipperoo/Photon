@@ -1,5 +1,7 @@
 #include "RawEngine.h"
+#include "DeviceMemory.h"
 
+#include <memory>
 #include <QPointer>
 #include <cstring>
 
@@ -511,6 +513,9 @@ static Vec3fHist apply_photon001_tone_ranges_hist(
 RawEngine::RawEngine(QObject* parent)
     : QObject(parent), m_processor(std::make_unique<LibRaw>()) {
   m_denoiseEnabled = true;
+  // Low memory (a 4 GB iPhone allows the app ~2.3 GB): edit a half-size
+  // source, like a phone editor's smart preview; exports decode full size.
+  m_halfSize = photon::lowMemoryDevice();
   updateProcessingParams();
 
   // Initialize default tone curve (identity: endpoints only)
@@ -673,7 +678,13 @@ RawEngine::RawEngine(QObject* parent)
     requestHistogramUpdate();
   });
   connect(&m_aiWatcher, &QFutureWatcher<AiJobResult>::finished, this, [this]() {
-    const AiJobResult r = m_aiWatcher.result();
+    if (m_aiWatcher.future().resultCount() == 0) return;  // the emptied watcher (below)
+    AiJobResult r = m_aiWatcher.result();
+    // The finished future keeps its result (the full-size product) until the
+    // next job: drop it once this handler is done.
+    QTimer::singleShot(0, this, [this]() {
+      if (!m_aiWatcher.isRunning()) m_aiWatcher.setFuture(QFuture<AiJobResult>());
+    });
     if (r.source == m_aiRunningSource) {
       m_aiRunning = false;
       m_aiRunningSource.clear();
@@ -689,20 +700,33 @@ RawEngine::RawEngine(QObject* parent)
       case Status::Ok:
         {
           QMutexLocker locker(&m_processorMutex);
+          // Low memory: keep the product at the (half-size) source's size, so
+          // the full-size one (~300 MB at 24 MP) is not held while editing;
+          // previews of this photo develop at that size too.
+          if (photon::lowMemoryDevice() && m_processedImage &&
+              m_processedImage->width < r.product->width &&
+              m_processedImage->height < r.product->height) {
+            r.product = photon::ai::resizedProduct(*r.product, m_processedImage->width,
+                                                   m_processedImage->height);
+          }
           m_aiProduct = r.product;
           m_aiProductSource = r.source;
         }
+        photon::ai::shareProduct(r.source, r.product);
         m_aiTargetAmount = wantsAiDenoise() ? m_denoiseAmount / 100.0f : 0.0f;
         m_aiTargetColor = wantsAiDenoise() ? m_denoiseColor / 100.0f : 0.0f;
         {
           // Short: the panel line is narrow. "AI · Linear · GPU"
+          // The device only when the model ran now (a cached result: none).
           const photon::ai::Model model = r.product->model;
-          const bool gpu = photon::ai::deviceDescription(model).startsWith(
-              QLatin1String("GPU"));
-          setAiStatus(QStringLiteral("AI · %1 · %2")
-                          .arg(QLatin1String(photon::ai::modelName(model)),
-                               gpu ? QStringLiteral("GPU")
-                                   : QStringLiteral("CPU")));
+          const QString device = photon::ai::deviceDescription(model);
+          const QString name = QLatin1String(photon::ai::modelName(model));
+          setAiStatus(device.isEmpty()
+                          ? QStringLiteral("AI · %1").arg(name)
+                          : QStringLiteral("AI · %1 · %2")
+                                .arg(name, device.startsWith(QLatin1String("GPU"))
+                                               ? QStringLiteral("GPU")
+                                               : QStringLiteral("CPU")));
         }
         if (m_hasDenoisedResult) clearDenoisedResult();
         scheduleAiBlend();
@@ -855,6 +879,8 @@ RawEngine::~RawEngine() {
   m_aiWatcher.waitForFinished();
   m_aiMaskWatcher.waitForFinished();  // a model run finishes (seconds at most)
   m_histogramFuture.waitForFinished();
+  m_processFuture.waitForFinished();
+  m_aiResizeFuture.waitForFinished();
 
   releaseGpuResources();
   {
@@ -1635,6 +1661,13 @@ void RawEngine::updateAiDenoise() {
     return;
   }
 
+  // Low memory: the full-size decode and the AI job together exceed what iOS
+  // allows a 4 GB iPhone (~2.3 GB); start once the photo is loaded.
+  if (photon::lowMemoryDevice() && m_isLoading) {
+    QTimer::singleShot(200, this, [this]() { updateAiDenoise(); });
+    return;
+  }
+
   const QString path = m_source;
   m_abortAi = false;
   m_aiRunning = true;
@@ -1697,6 +1730,11 @@ void RawEngine::applyAiBlendLocked() {
 
   // Called with m_processorMutex held; m_aiProduct is only swapped under it.
   const bool haveProduct = m_aiProduct && m_aiProduct->isValid();
+  // Low memory: the product follows the source's size (the full-size one
+  // from the cache while zoomed in, the half-size one otherwise).
+  if (haveProduct && photon::lowMemoryDevice() &&
+      (m_aiProduct->width != w || m_aiProduct->height != h))
+    QMetaObject::invokeMethod(this, &RawEngine::matchAiProductSize, Qt::QueuedConnection);
   const float amount = haveProduct ? m_aiTargetAmount.load() : 0.0f;
   const float color =
       (haveProduct && m_aiProduct->hasColor()) ? m_aiTargetColor.load() : 0.0f;
@@ -1721,29 +1759,80 @@ void RawEngine::applyAiBlendLocked() {
     m_aiPlain.assign(data, data + pixels * 3);
   }
   if (amount > 0.0f || color > 0.0f) {
-    if (m_aiScaledW != w || m_aiScaledH != h) {
-      m_aiScaled.resize(pixels * 3);
-      photon::ai::resampleRgb16(m_aiProduct->rgb.data(), m_aiProduct->width,
-                                m_aiProduct->height, m_aiScaled.data(), w, h);
-      m_aiScaledColor.clear();
-      if (m_aiProduct->hasColor()) {
-        m_aiScaledColor.resize(pixels * 3);
-        photon::ai::resampleRgb16(m_aiProduct->rgbColor.data(),
-                                  m_aiProduct->width, m_aiProduct->height,
-                                  m_aiScaledColor.data(), w, h);
-      }
-      m_aiScaledW = w;
-      m_aiScaledH = h;
-    }
-    photon::ai::blendDenoised(
-        m_aiPlain.data(), m_aiScaled.data(),
-        m_aiScaledColor.empty() ? nullptr : m_aiScaledColor.data(), data,
-        pixels, amount, color);
+    // Another size: resampled row by row (a resampled copy is ~300 MB at
+    // 24 MP).
+    photon::ai::blendDenoisedResampled(m_aiPlain.data(), data, w, h, *m_aiProduct, amount,
+                                       color);
   } else {
     std::memcpy(data, m_aiPlain.data(), pixels * 3 * sizeof(ushort));
   }
   m_aiAppliedAmount = amount;
   m_aiAppliedColor = color;
+#ifdef Q_OS_IOS
+  LogManager::instance()->log(QStringLiteral("[ RawEngine.cpp ] - AI blend applied, app memory %1 MB")
+                                  .arg(photon::appFootprint() >> 20),
+                              PHOTON_DEBUG);
+#endif
+}
+
+void RawEngine::matchAiProductSize() {
+  QMutexLocker guard(&m_processFutureMutex);
+  if (m_aiResizeFuture.isRunning()) return;  // it checks again when done
+  const int loadId = m_currentLoadId;
+  m_aiResizeFuture = QtConcurrent::run([this, loadId]() {
+    QString path;
+    std::shared_ptr<photon::ai::Product> product;
+    int w = 0, h = 0;
+    {
+      QMutexLocker locker(&m_processorMutex);
+      if (loadId != m_currentLoadId || !m_processedImage || !m_aiProduct) return;
+      w = m_processedImage->width;
+      h = m_processedImage->height;
+      if (m_aiProduct->width == w && m_aiProduct->height == h) return;
+      path = m_aiProductSource;
+      product = m_aiProduct;
+    }
+    // Smaller: the full-size one from the cache (the view is zoomed in:
+    // the AI result at the export's detail). Bigger: resampled down, the
+    // same pixels the blend made from it, a quarter of the memory.
+    std::shared_ptr<photon::ai::Product> next;
+    if (product->width < w) {
+      auto loaded = std::make_shared<photon::ai::Product>();
+      QString message;
+      if (photon::ai::obtainProduct(path, *loaded, false, nullptr, {}, &message) !=
+              photon::ai::Status::Ok ||
+          !loaded->isValid()) {
+        LogManager::instance()->log(
+            QString("[ RawEngine.cpp ] - no cached AI result at full size: %1").arg(message),
+            PHOTON_WARNING);
+        return;
+      }
+      next = loaded->width == w && loaded->height == h
+                 ? loaded
+                 : photon::ai::resizedProduct(*loaded, w, h);
+    } else {
+      next = photon::ai::resizedProduct(*product, w, h);
+    }
+    const bool bigger = next->width > product->width;
+    {
+      QMutexLocker locker(&m_processorMutex);
+      if (loadId != m_currentLoadId || m_aiProduct != product) return;
+      m_aiProduct = next;
+    }
+    photon::ai::shareProduct(path, next);
+    LogManager::instance()->log(
+        QString("[ RawEngine.cpp ] - AI result now %1x%2, app memory %3 MB")
+            .arg(next->width)
+            .arg(next->height)
+            .arg(photon::appFootprint() >> 20),
+        PHOTON_DEBUG);
+    // A bigger one adds detail: blend again (a smaller one gives the same
+    // pixels). The source may have changed size meanwhile: check again.
+    QMetaObject::invokeMethod(this, [this, bigger]() {
+      if (bigger) scheduleAiBlend();
+      matchAiProductSize();
+    }, Qt::QueuedConnection);
+  });
 }
 
 void RawEngine::scheduleToneMaskUpdate() {
@@ -1910,6 +1999,7 @@ void RawEngine::startAsyncDenoise(bool final, float zoom,
       }
       libraw_processed_image_t* img_data =
           m_processor->dcraw_make_mem_image(&ret);
+      m_processor->free_image();  // its working copy (~190 MB at 24 MP)
       if (!img_data) {
         m_isDenoising = false;
         emit isDenoisingChanged();
@@ -3305,13 +3395,7 @@ void RawEngine::clearProcessedImage() {
   }
   m_aiPlain.clear();
   m_aiPlain.shrink_to_fit();
-  m_aiScaled.clear();
-  m_aiScaled.shrink_to_fit();
-  m_aiScaledColor.clear();
-  m_aiScaledColor.shrink_to_fit();
   m_aiAppliedColor = 0.0f;
-  m_aiScaledW = 0;
-  m_aiScaledH = 0;
   m_aiAppliedAmount = 0.0f;
   m_customPixels.clear();
   m_customWidth = 0;
@@ -3416,6 +3500,7 @@ void RawEngine::loadRawFileAsync(const QString& path) {
         CrashReporter::setBreadcrumb(QString("postprocess %1").arg(path));
         m_processor->dcraw_process();
         libraw_processed_image_t* img = m_processor->dcraw_make_mem_image();
+        m_processor->free_image();  // its working copy (~190 MB at 24 MP)
         if (img) {
           const ushort* rgb = reinterpret_cast<const ushort*>(img->data);
           m_baseExposure = photon::raw::baseExposure(rgb, img->width,
@@ -3423,8 +3508,15 @@ void RawEngine::loadRawFileAsync(const QString& path) {
           setSceneWhite(
               computeSceneWhite(rgb, img->width, img->height, img->colors));
           computeSceneStats(rgb, img->width, img->height, img->colors);
-          LibRaw::dcraw_clear_mem(img);
+          // Kept as the displayed source: the first paint would decode it
+          // again (seconds, on the render thread).
+          m_processedImage = img;
           img = nullptr;
+          applyAiBlendLocked();
+          QMetaObject::invokeMethod(this, &RawEngine::requestHistogramUpdate,
+                                    Qt::QueuedConnection);
+          QMetaObject::invokeMethod(this, &RawEngine::updateMaskFrame,
+                                    Qt::QueuedConnection);
         }
         return LoadResult{ok, loadId};
       });
@@ -3629,7 +3721,9 @@ QImage RawEngine::extractThumbnail(const QString& id) {
     return ImageDecoder::extractThumbnail(path);
   }
 
-  LibRaw processor;
+  // LibRaw is ~770 KB: on the heap, not on a worker thread's stack (~1 MB on Android).
+  const auto processorOwner = std::make_unique<LibRaw>();
+  LibRaw& processor = *processorOwner;
   int ret = processor.open_file(path.toLocal8Bit().data());
   if (ret != LIBRAW_SUCCESS) return QImage();
 
@@ -3665,7 +3759,11 @@ QImage RawEngine::extractThumbnail(const QString& id) {
 namespace {
 // 16-bit RGB (channels 3, opaque) or RGBA (channels 4) to an RGBA16FPx4
 // image: v / 65535 as half floats, bit-identical to QRgbaFloat16::fromRgba64.
-QImage rgb16ToHalfFloat(const ushort* src, int w, int h, int channels) {
+// `rect` of a 16-bit buffer (`channels` 3: interleaved RGB, 4: RGBA64) as
+// half floats, box-averaged over `step` x `step` blocks, row-parallel
+// through a lookup table (~50 ms at 42 MP, where a per-pixel QRgbaFloat16
+// conversion took ~1.5 s and copy + convertToFormat ~0.5 s).
+QImage halfFloatRegion(const ushort* src, int w, int channels, const QRect& rect, int step) {
   static const std::array<quint16, 65536> lut = [] {
     std::array<quint16, 65536> table{};
     for (int v = 0; v < 65536; ++v) {
@@ -3675,23 +3773,79 @@ QImage rgb16ToHalfFloat(const ushort* src, int w, int h, int channels) {
     return table;
   }();
   const quint16 opaque = lut[65535];
-  QImage image(w, h, QImage::Format_RGBA16FPx4);
+  const int ow = (rect.width() + step - 1) / step;
+  const int oh = (rect.height() + step - 1) / step;
+  QImage image(ow, oh, QImage::Format_RGBA16FPx4);
   if (image.isNull()) return image;
-  std::vector<int> rows(h);
+  std::vector<int> rows(oh);
   std::iota(rows.begin(), rows.end(), 0);
-  QtConcurrent::blockingMap(rows, [&](int y) {
-    auto* out = reinterpret_cast<quint16*>(image.scanLine(y));
-    const ushort* in = src + size_t(y) * size_t(w) * size_t(channels);
-    for (int x = 0; x < w; ++x, in += channels, out += 4) {
-      out[0] = lut[in[0]];
-      out[1] = lut[in[1]];
-      out[2] = lut[in[2]];
-      out[3] = channels == 4 ? lut[in[3]] : opaque;
+  QtConcurrent::blockingMap(rows, [&](int oy) {
+    auto* out = reinterpret_cast<quint16*>(image.scanLine(oy));
+    const int y0 = rect.y() + oy * step;
+    const int y1 = std::min(rect.y() + rect.height(), y0 + step);
+    for (int ox = 0; ox < ow; ++ox, out += 4) {
+      const int x0 = rect.x() + ox * step;
+      const int x1 = std::min(rect.x() + rect.width(), x0 + step);
+      uint32_t acc[4] = {0, 0, 0, 0};
+      for (int y = y0; y < y1; ++y) {
+        const ushort* in = src + (size_t(y) * size_t(w) + size_t(x0)) * size_t(channels);
+        for (int x = x0; x < x1; ++x, in += channels) {
+          acc[0] += in[0];
+          acc[1] += in[1];
+          acc[2] += in[2];
+          acc[3] += channels == 4 ? in[3] : 65535;
+        }
+      }
+      const uint32_t n = uint32_t(y1 - y0) * uint32_t(x1 - x0);
+      out[0] = lut[(acc[0] + n / 2) / n];
+      out[1] = lut[(acc[1] + n / 2) / n];
+      out[2] = lut[(acc[2] + n / 2) / n];
+      out[3] = channels == 4 ? lut[(acc[3] + n / 2) / n] : opaque;
     }
   });
   return image;
 }
 }  // namespace
+
+RawEngine::DisplaySource RawEngine::displaySourceLocked(bool withDenoised, bool mayDecode) {
+  DisplaySource s;
+  // If geometry is baked, use the transformed buffer
+  if (m_geometryBaked && !m_geometryBuffer.empty()) {
+    if (withDenoised && !m_isPanning && m_denoiseEnabled && m_hasDenoisedResult &&
+        m_denoiseAmount > 0.0f && !m_denoisedBuffer.empty()) {
+      return {reinterpret_cast<const ushort*>(m_denoisedBuffer.data()), m_denoisedWidth,
+              m_denoisedHeight, 4, m_denoisedRoi, false, true};
+    }
+    if (m_geometryWidth <= 0 || m_geometryHeight <= 0) return s;
+    return {reinterpret_cast<const ushort*>(m_geometryBuffer.data()), m_geometryWidth,
+            m_geometryHeight, 4};
+  }
+
+  // If panning, always show the noisy developed image (or a proxy)
+  if (withDenoised && !m_isPanning && m_denoiseEnabled && m_hasDenoisedResult &&
+      m_denoiseAmount > 0.0f && !m_denoisedBuffer.empty()) {
+    return {reinterpret_cast<const ushort*>(m_denoisedBuffer.data()), m_denoisedWidth,
+            m_denoisedHeight, 4, m_denoisedRoi, false, true};
+  }
+
+  if (m_isBitmap) {
+    if (m_customPixels.empty() || m_customWidth <= 0 || m_customHeight <= 0) return s;
+    return {m_customPixels.data(), m_customWidth, m_customHeight, 3};
+  }
+
+  if (!m_processedImage) {
+    if (!mayDecode) {
+      s.pending = true;
+      return s;
+    }
+    if (!ensureProcessedImageLocked()) return s;
+  }
+  const int width = m_processedImage->width;
+  const int height = m_processedImage->height;
+  if (width <= 0 || height <= 0) return s;
+  return {reinterpret_cast<const ushort*>(m_processedImage->data), width, height,
+          m_processedImage->colors == 3 ? 3 : 4};
+}
 
 QImage RawEngine::getProcessedImage(QImage::Format format, bool* busy,
                                     QRectF* roi) {
@@ -3709,89 +3863,105 @@ QImage RawEngine::getProcessedImage(QImage::Format format, bool* busy,
 
   if (!m_isLoaded) return QImage();
 
-  // A deep copy of a 16-bit buffer (`channels` 3: interleaved RGB, 4: RGBA64)
-  // in the asked format. The viewport's half-float texture is built through
-  // a lookup table, row-parallel: ~50 ms at 42 MP, where a per-pixel
-  // QRgbaFloat16 conversion took ~1.5 s and copy + convertToFormat ~0.5 s.
-  const auto convert = [format](const ushort* src, int w, int h,
-                                int channels) {
-    if (format == QImage::Format_RGBA16FPx4)
-      return rgb16ToHalfFloat(src, w, h, channels);
-    if (channels == 4) {
-      const QImage view(reinterpret_cast<const uchar*>(src), w, h,
-                        QImage::Format_RGBA64);
-      return format == QImage::Format_Invalid || format == view.format()
-                 ? view.copy()
-                 : view.convertToFormat(format);
-    }
-    QImage image(w, h, QImage::Format_RGBX64);
-    auto* dst = reinterpret_cast<QRgba64*>(image.bits());
-    const size_t count = size_t(w) * size_t(h);
-    for (size_t i = 0; i < count; ++i)
-      dst[i] = QRgba64::fromRgba64(src[i * 3], src[i * 3 + 1], src[i * 3 + 2],
-                                   65535);
-    return format == QImage::Format_Invalid || format == QImage::Format_RGBX64
-               ? image
-               : image.convertToFormat(format);
-  };
-  const auto output = [&convert](const void* data, int w, int h) {
-    return convert(static_cast<const ushort*>(data), w, h, 4);
-  };
-  const auto outputRgb = [&convert](const ushort* src, int w, int h) {
-    return convert(src, w, h, 3);
-  };
-
-  // If geometry is baked, use the transformed buffer
-  if (m_geometryBaked && !m_geometryBuffer.empty()) {
-    if (!m_isPanning && m_denoiseEnabled && m_hasDenoisedResult &&
-        m_denoiseAmount > 0.0f && !m_denoisedBuffer.empty()) {
-      if (roi) *roi = m_denoisedRoi;
-      return output(m_denoisedBuffer.data(), m_denoisedWidth,
-                    m_denoisedHeight);
-    }
-    if (m_geometryWidth <= 0 || m_geometryHeight <= 0) return QImage();
-    return output(m_geometryBuffer.data(), m_geometryWidth, m_geometryHeight);
+  // The render thread (busy set) never decodes: a worker does, and the
+  // viewport keeps its texture and asks again next frame.
+  const DisplaySource s = displaySourceLocked(true, !busy);
+  if (s.pending) {
+    locker.unlock();
+    requestProcessedImage();
+    *busy = true;
+    return QImage();
   }
+  if (!s.data) return QImage();
+  if (roi) *roi = s.roi;
 
-  // If panning, always show the noisy developed image (or a proxy)
-  if (!m_isPanning && m_denoiseEnabled && m_hasDenoisedResult &&
-      m_denoiseAmount > 0.0f && !m_denoisedBuffer.empty()) {
-    if (roi) *roi = m_denoisedRoi;
-    return output(m_denoisedBuffer.data(), m_denoisedWidth, m_denoisedHeight);
+  // A deep copy in the asked format.
+  if (format == QImage::Format_RGBA16FPx4)
+    return halfFloatRegion(s.data, s.width, s.channels, QRect(0, 0, s.width, s.height), 1);
+  if (s.channels == 4) {
+    const QImage view(reinterpret_cast<const uchar*>(s.data), s.width, s.height,
+                      QImage::Format_RGBA64);
+    return format == QImage::Format_Invalid || format == view.format()
+               ? view.copy()
+               : view.convertToFormat(format);
   }
+  QImage image(s.width, s.height, QImage::Format_RGBX64);
+  auto* dst = reinterpret_cast<QRgba64*>(image.bits());
+  const size_t count = size_t(s.width) * size_t(s.height);
+  for (size_t i = 0; i < count; ++i)
+    dst[i] = QRgba64::fromRgba64(s.data[i * 3], s.data[i * 3 + 1], s.data[i * 3 + 2], 65535);
+  return format == QImage::Format_Invalid || format == QImage::Format_RGBX64
+             ? image
+             : image.convertToFormat(format);
+}
 
-  if (m_isBitmap) {
-    if (m_customPixels.empty() || m_customWidth <= 0 || m_customHeight <= 0) {
-      return QImage();
-    }
-    return outputRgb(m_customPixels.data(), m_customWidth, m_customHeight);
+QImage RawEngine::displayTexture(const QRectF& region, int minLongEdge, DisplayLayer layer,
+                                 bool* busy, QRectF* roi, QSize* sourceSize) {
+  CrashReporter::setBreadcrumb(QStringLiteral("displayTexture"));
+  *busy = false;
+  *roi = QRectF(0, 0, 1, 1);
+  if (!m_isLoaded) return QImage();
+  std::unique_lock<QMutex> locker(m_processorMutex, std::try_to_lock);
+  if (!locker.owns_lock()) {
+    *busy = true;
+    return QImage();
   }
-
-  if (!m_processedImage) {
-    int ret = m_processor->dcraw_process();
-    if (ret != LIBRAW_SUCCESS) return QImage();
-
-    m_processedImage = m_processor->dcraw_make_mem_image(&ret);
-    if (!m_processedImage) return QImage();
-    applyAiBlendLocked();
-    // The histogram reads this image: the request made when the photo
-    // finished loading came before it existed (it is built on first paint,
-    // possibly on the render thread).
-    QMetaObject::invokeMethod(this, &RawEngine::requestHistogramUpdate, Qt::QueuedConnection);
-    // The brush masks' frame is this image's size (same reason).
-    QMetaObject::invokeMethod(this, &RawEngine::updateMaskFrame, Qt::QueuedConnection);
+  if (!m_isLoaded) return QImage();
+  const DisplaySource s = displaySourceLocked(layer != DisplayLayer::Source, false);
+  if (layer == DisplayLayer::Denoised && !s.denoised) return QImage();
+  if (s.pending) {
+    locker.unlock();
+    requestProcessedImage();
+    *busy = true;
+    return QImage();
   }
-
-  const int width = m_processedImage->width;
-  const int height = m_processedImage->height;
-  if (width <= 0 || height <= 0) return QImage();
-
-  if (m_processedImage->colors == 3) {
-    return outputRgb(reinterpret_cast<const ushort*>(m_processedImage->data),
-                     width, height);
+  if (!s.data) return QImage();
+  // A partial denoise result is returned whole, with its region.
+  const bool partial = s.roi != QRectF(0, 0, 1, 1);
+  if (sourceSize && !s.denoised) *sourceSize = QSize(s.width, s.height);
+  QRect rect(0, 0, s.width, s.height);
+  if (!partial && !region.isEmpty()) {
+    const int x0 = std::clamp(int(std::floor(region.left() * s.width)), 0, s.width - 1);
+    const int y0 = std::clamp(int(std::floor(region.top() * s.height)), 0, s.height - 1);
+    const int x1 = std::clamp(int(std::ceil(region.right() * s.width)), x0 + 1, s.width);
+    const int y1 = std::clamp(int(std::ceil(region.bottom() * s.height)), y0 + 1, s.height);
+    rect = QRect(x0, y0, x1 - x0, y1 - y0);
   }
+  // A whole step, so that the long edge stays at least minLongEdge.
+  const int longEdge = std::max(rect.width(), rect.height());
+  const int step = minLongEdge > 0 ? std::max(1, longEdge / minLongEdge) : 1;
+  *roi = partial ? s.roi
+                 : QRectF(double(rect.x()) / s.width, double(rect.y()) / s.height,
+                          double(rect.width()) / s.width, double(rect.height()) / s.height);
+  return halfFloatRegion(s.data, s.width, s.channels, rect, step);
+}
 
-  return output(m_processedImage->data, width, height);
+bool RawEngine::ensureProcessedImageLocked() {
+  if (m_processedImage) return true;
+  if (m_isBitmap || !m_isLoaded) return false;
+  int ret = m_processor->dcraw_process();
+  if (ret != LIBRAW_SUCCESS) return false;
+  m_processedImage = m_processor->dcraw_make_mem_image(&ret);
+  m_processor->free_image();  // its working copy (~190 MB at 24 MP)
+  if (!m_processedImage) return false;
+  applyAiBlendLocked();
+  // The histogram reads this image, and the brush masks' frame is its size:
+  // requests made before it existed are made again.
+  QMetaObject::invokeMethod(this, &RawEngine::requestHistogramUpdate, Qt::QueuedConnection);
+  QMetaObject::invokeMethod(this, &RawEngine::updateMaskFrame, Qt::QueuedConnection);
+  return true;
+}
+
+void RawEngine::requestProcessedImage() {
+  QMutexLocker guard(&m_processFutureMutex);
+  if (m_processFuture.isRunning()) return;
+  m_processFuture = QtConcurrent::run([this]() {
+    QMutexLocker locker(&m_processorMutex);
+    if (!ensureProcessedImageLocked()) return;
+    LogManager::instance()->log(
+        QStringLiteral("[ RawEngine ] - processed image built off the render thread"),
+        PHOTON_DEBUG);
+  });
 }
 
 bool RawEngine::sampleSourceLinear(const QRectF& rect, float linear[3]) const {
@@ -5459,13 +5629,7 @@ void RawEngine::reloadWithGeometry(bool showLoading) {
       }
 
       // Get processed image from LibRaw
-      if (!m_processedImage) {
-        int ret = m_processor->dcraw_process();
-        if (ret != LIBRAW_SUCCESS) return LoadResult{false, loadId};
-        m_processedImage = m_processor->dcraw_make_mem_image(&ret);
-        if (!m_processedImage) return LoadResult{false, loadId};
-        applyAiBlendLocked();
-      }
+      if (!ensureProcessedImageLocked()) return LoadResult{false, loadId};
 
       int w = m_processedImage->width;
       int h = m_processedImage->height;
@@ -5853,8 +6017,26 @@ void RawEngine::ensureAiMasks() {
       QMutexLocker locker(&m_processorMutex);
       int w = 0, h = 0;
       const ushort* src = activeRgbSource(w, h);
-      if (!src) return QStringLiteral("the photo is not loaded");
-      in = photon::ai::segment::prepareInput(src, w, h, 3);
+      if (!src && !m_isBitmap && m_isLoaded) {
+        // Dropped since the load (the load keeps only its statistics, crop
+        // mode drops it): decode again for the model only. Half size is
+        // plenty for its 1024 px input, and the decode is freed at once
+        // (a full one kept 1.3 GB on a phone). Failing here would mark the
+        // part failed for good.
+        m_processor->imgdata.params.half_size = 1;
+        int ret = m_processor->dcraw_process();
+        libraw_processed_image_t* img =
+            ret == LIBRAW_SUCCESS ? m_processor->dcraw_make_mem_image(&ret) : nullptr;
+        m_processor->free_image();
+        updateProcessingParams();
+        if (!img) return QStringLiteral("the photo is not loaded");
+        in = photon::ai::segment::prepareInput(reinterpret_cast<const ushort*>(img->data),
+                                               img->width, img->height, 3);
+        LibRaw::dcraw_clear_mem(img);
+      } else {
+        if (!src) return QStringLiteral("the photo is not loaded");
+        in = photon::ai::segment::prepareInput(src, w, h, 3);
+      }
     }
     QString error;
     photon::ai::segment::resolveMasks(todo, key, dir, in, nullptr, &error);

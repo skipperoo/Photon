@@ -38,7 +38,7 @@
 
 namespace photon {
 
-#ifndef PHOTON_HAS_BACKTRACE
+#if !defined(_WIN32) && !defined(PHOTON_HAS_BACKTRACE)
 namespace {
 struct UnwindFrames {
   void** next;

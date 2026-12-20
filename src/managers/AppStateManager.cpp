@@ -15,6 +15,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <QCryptographicHash>
 #include <QDate>
 #include <QDebug>
 #include <QDir>
@@ -783,6 +784,65 @@ void AppStateManager::removeVirtualCopies(const QStringList& paths) {
     removed = true;
   }
   if (removed) emit editsUpdated();
+}
+
+int AppStateManager::removeFromLibrary(const QStringList& paths) {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  const QString library = QDir(libraryFolder()).canonicalPath() + QLatin1Char('/');
+  QStringList copies;
+  int removed = 0;
+  for (const QString& id : paths) {
+    if (photon::photo::copyIndex(id) > 0) {
+      copies << id;
+      continue;
+    }
+    const QFileInfo info(id);
+    if (!info.canonicalFilePath().startsWith(library)) {
+      LogManager::instance()->log(
+          QStringLiteral("[ AppStateManager.cpp ] - not in the library, kept: %1").arg(id), PHOTON_WARNING);
+      continue;
+    }
+    if (m_currentImage == id || photon::photo::filePath(m_currentImage) == id) setCurrentImage(QString());
+    if (!QFile::remove(id)) {
+      LogManager::instance()->log(
+          QStringLiteral("[ AppStateManager.cpp ] - cannot remove %1").arg(id), PHOTON_WARNING);
+      continue;
+    }
+    // Sidecars and caches named after the file (edits, virtual copies,
+    // ratings, previews, camera looks, AI denoise), and the thumbnail.
+    const QString album = info.absolutePath();
+    const QString prefix = info.fileName() + QLatin1Char('.');
+    QDirIterator it(album + QStringLiteral("/.PhotonData"), QDir::Files | QDir::Hidden,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      it.next();
+      if (it.fileName().startsWith(prefix)) QFile::remove(it.filePath());
+    }
+    QFile::remove(album + QStringLiteral("/.PhotonData/cache/thumbnails/") +
+                  QString::fromLatin1(QCryptographicHash::hash(info.fileName().toUtf8(),
+                                                               QCryptographicHash::Md5)
+                                          .toHex()) +
+                  QStringLiteral(".jpg"));
+    // An album left with only Photon's data goes too (not one with other files or folders, e.g. Export).
+    const QStringList left = QDir(album).entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+    if (left.isEmpty()) QDir(album).removeRecursively();
+    LogManager::instance()->log(
+        QStringLiteral("[ AppStateManager.cpp ] - removed from the library: %1").arg(id));
+    ++removed;
+  }
+  QStringList selection = m_selectedImages;
+  for (const QString& id : paths) selection.removeAll(id);
+  if (selection != m_selectedImages) {
+    m_selectedImages = selection;
+    emit selectedImagesChanged();
+  }
+  removeVirtualCopies(copies);
+  if (removed > 0) emit editsUpdated();
+  return removed + int(copies.size());
+#else
+  Q_UNUSED(paths);
+  return 0;
+#endif
 }
 
 QString AppStateManager::photoName(const QString& path) const {

@@ -54,6 +54,7 @@ static PhotonPhotoPicker* s_activePicker = nil;
   [picker dismissViewControllerAnimated:YES completion:nil];
   void (^completion)(NSArray<NSURL*>*) = self.completion;
   s_activePicker = nil;
+  logPhotos(QStringLiteral("picker finished: %1 item(s)").arg(int(results.count)));
   if (results.count == 0) {
     completion(@[]);
     return;
@@ -72,6 +73,9 @@ static PhotonPhotoPicker* s_activePicker = nil;
   for (PHPickerResult* result in results) {
     NSItemProvider* provider = result.itemProvider;
     NSString* type = originalType(provider);
+    logPhotos(QStringLiteral("picked item types: %1, loading %2")
+                  .arg(QString::fromNSString([provider.registeredTypeIdentifiers componentsJoinedByString:@" "]),
+                       type ? QString::fromNSString(type) : QStringLiteral("nothing")));
     if (!type) continue;
     dispatch_group_enter(group);
     [provider loadFileRepresentationForTypeIdentifier:type
@@ -138,6 +142,7 @@ void pickPhotos(std::function<void(const QList<QUrl>&)> done) {
     done(files);
   };
   s_activePicker = delegate;
+  logPhotos(QStringLiteral("showing the photo picker"));
   PHPickerViewController* picker = [[PHPickerViewController alloc] initWithConfiguration:config];
   picker.delegate = delegate;
   [top presentViewController:picker animated:YES completion:nil];

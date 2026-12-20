@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Templates as T
+import QtQuick.Dialogs
 import Main
 import "../components"
 
@@ -81,6 +82,29 @@ Control {
         canRemoveCopy: window.selectionHasVirtualCopy()
         onCreateVirtualCopyRequested: window.createVirtualCopiesOfSelection()
         onRemoveVirtualCopyRequested: AppState.removeVirtualCopies(AppState.selectedImages)
+        canRemoveFromLibrary: Qt.platform.os === "android" || Qt.platform.os === "ios"
+        onRemoveFromLibraryRequested: {
+            removeDialog.paths = AppState.selectedImages
+            removeDialog.open()
+        }
+    }
+
+    // Deletes Photon's copies only: the originals stay in Photos / the gallery.
+    MessageDialog {
+        id: removeDialog
+        popupType: T.Popup.Item
+        property var paths: []
+        title: paths.length === 1 ? "Remove this photo from the library?" : "Remove " + paths.length + " photos from the library?"
+        text: (paths.length === 1 ? "Its edits are" : "Their edits are") + " deleted too. The originals stay in your photo library or files."
+        buttons: MessageDialog.Ok | MessageDialog.Cancel
+        onButtonClicked: (button, role) => {
+            if (button !== MessageDialog.Ok) return
+            AppState.removeFromLibrary(paths)
+            root.selecting = false
+            // The album goes with its last photo: back to the albums.
+            if (!AppState.libraryAlbums().some(a => a.path === AppState.currentFolder))
+                AppState.setCurrentView(AppState.ViewState.Welcome)
+        }
     }
 
     HdrDialog {

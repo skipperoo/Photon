@@ -177,6 +177,11 @@ class AppStateManager : public QObject {
   // Deletes the copies among `paths` (their edits, rating and preview);
   // originals are ignored.
   Q_INVOKABLE void removeVirtualCopies(const QStringList& paths);
+  // Phones: deletes Photon's copies of the photos (the library holds copies;
+  // the originals in Photos / the gallery stay) with their edits and caches.
+  // Virtual copies in the list are removed as copies. Only acts inside
+  // libraryFolder(). Returns how many were removed.
+  Q_INVOKABLE int removeFromLibrary(const QStringList& paths);
   Q_INVOKABLE QString photoName(const QString& path) const;
   Q_INVOKABLE bool isVirtualCopy(const QString& path) const;
 

@@ -1078,6 +1078,13 @@ Rectangle {
                             enabled: rawViewport.canRedo
                             onClicked: rawViewport.redo()
                         }
+                        // Undoable (adds a Reset step), so no confirmation.
+                        PhoneIconButton {
+                            visible: !phoneTopBar.cropping
+                            iconName: "rotate-ccw"; label: "Reset the photo"
+                            enabled: !rawViewport.isDefault
+                            onClicked: rawViewport.resetToOriginal()
+                        }
                         PhoneIconButton {
                             visible: !phoneTopBar.cropping
                             // Shows what is on screen: the edit (eye) or the original (crossed out).

@@ -106,6 +106,49 @@ if(PHOTON_ENABLE_VIDEO_EXPORT)
     endif()
 endif()
 
+# HEIC / HEIF stills (src/engine/HeifDecoder.h): ImageIO on Apple, the
+# system decoder on Android (HeifDecoder.java), libheif elsewhere.
+add_library(photon_heif STATIC src/engine/HeifDecoder.h)
+target_link_libraries(photon_heif PUBLIC Qt6::Core)
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(photon_heif PRIVATE src/engine/HeifDecoderApple.mm)
+    set_source_files_properties(src/engine/HeifDecoderApple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_definitions(photon_heif PRIVATE PHOTON_HEIF_APPLE)
+    target_link_libraries(photon_heif PUBLIC "-framework ImageIO" "-framework CoreGraphics" "-framework Foundation")
+elseif(ANDROID)
+    target_sources(photon_heif PRIVATE src/engine/HeifDecoder.cpp)
+    target_link_libraries(photon_heif PUBLIC jnigraphics)
+else()
+    target_sources(photon_heif PRIVATE src/engine/HeifDecoder.cpp)
+    option(PHOTON_ENABLE_HEIF "Open HEIC / HEIF photos (needs libheif)" ON)
+    if(PHOTON_ENABLE_HEIF)
+        if(WIN32)
+            find_package(libheif CONFIG)  # vcpkg: libheif
+            if(TARGET heif)
+                set(PHOTON_LIBHEIF heif)
+            elseif(TARGET libheif::heif)
+                set(PHOTON_LIBHEIF libheif::heif)
+            endif()
+        else()
+            pkg_check_modules(LIBHEIF IMPORTED_TARGET libheif)
+            if(LIBHEIF_FOUND)
+                set(PHOTON_LIBHEIF PkgConfig::LIBHEIF)
+            endif()
+        endif()
+        if(NOT PHOTON_LIBHEIF)
+            message(FATAL_ERROR "[ CMakeLists.txt ] - libheif development files not found "
+                                "(Fedora: libheif-devel, with libheif-freeworld from RPM Fusion "
+                                "for HEVC; Ubuntu: libheif-dev libheif-plugin-libde265; Windows: "
+                                "vcpkg libheif). Use -DPHOTON_ENABLE_HEIF=OFF to build without "
+                                "HEIC support.")
+        endif()
+        target_compile_definitions(photon_heif PRIVATE PHOTON_HEIF_LIBHEIF)
+        target_link_libraries(photon_heif PRIVATE ${PHOTON_LIBHEIF} ${PHOTON_LCMS2_LIBRARIES})
+        target_include_directories(photon_heif PRIVATE ${LCMS2_INCLUDE_DIRS})
+    endif()
+endif()
+
 # Remote mode: Photon's UI streamed to a browser (e.g. an iPad) over HTTPS
 # with a password. Needs Qt WebSockets and OpenSSL (libcrypto, for the local
 # certificate authority).
@@ -542,7 +585,7 @@ if(WIN32)
         PRIVATE ${OpenCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE ${PHOTON_VULKAN_LIBRARIES}
         PRIVATE Dbghelp
     )
@@ -553,7 +596,7 @@ else()
         PRIVATE ${OPENCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE ${PHOTON_VULKAN_LIBRARIES}
     )
 endif()

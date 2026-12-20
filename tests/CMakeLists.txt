@@ -71,7 +71,7 @@ if(WIN32)
         PRIVATE ${LibRaw_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
         PRIVATE Dbghelp
     )
@@ -81,7 +81,7 @@ else()
         PRIVATE ${LIBRAW_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
     )
 endif()
@@ -182,7 +182,7 @@ if(WIN32)
         PRIVATE ${LibRaw_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
         PRIVATE Dbghelp
     )
@@ -192,7 +192,7 @@ else()
         PRIVATE ${LIBRAW_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
         PRIVATE Vulkan::Vulkan
     )
 endif()
@@ -236,7 +236,7 @@ target_link_libraries(tst_ImageDecoder
     PRIVATE Qt6::Test Qt6::Gui
     PRIVATE ${TIFF_LIBRARIES}
     PRIVATE JPEG::JPEG
-    PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
 )
 
 if(WIN32)
@@ -293,7 +293,7 @@ target_link_libraries(tst_RemoteHttp
     PRIVATE Qt6::Test Qt6::Gui
     PRIVATE ${TIFF_LIBRARIES}
     PRIVATE JPEG::JPEG
-    PRIVATE ${PHOTON_LCMS2_LIBRARIES}
+    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
 )
 
 if(WIN32)
@@ -346,11 +346,11 @@ add_executable(tst_Panorama
 )
 if(WIN32)
     target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LibRaw_LIBRARIES}
-                          ${OpenCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} Dbghelp)
+                          ${OpenCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif Dbghelp)
     target_include_directories(tst_Panorama PRIVATE ${LibRaw_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS})
 else()
     target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LIBRAW_LIBRARIES}
-                          ${OPENCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES})
+                          ${OPENCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif)
     target_include_directories(tst_Panorama PRIVATE ${LIBRAW_INCLUDE_DIRS} ${OPENCV_INCLUDE_DIRS})
 endif()
 target_include_directories(tst_Panorama PRIVATE ../src ../src/engine ../src/managers

@@ -4,6 +4,12 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.8.1] - 2026-12-21
+
+### Added
+
+- **The Android APK and the iOS IPA are attached to each release**, next to the Windows installer and the Linux AppImage. Android and iOS are a preview, still being tested and subject to change. The IPA is unsigned: sign it while sideloading (Sideloadly, AltStore).
+
 ## [v0.8.0] - 2026-12-20
 
 ### Highlights

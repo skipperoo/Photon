@@ -22,6 +22,8 @@ jobs:
         sdk: [iphonesimulator, iphoneos]
     runs-on: macos-15
     timeout-minutes: 240
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -123,3 +125,15 @@ jobs:
           name: Photon-iOS-unsigned-ipa
           path: build-ios/Photon-unsigned.ipa
           compression-level: 0
+
+      # Tags: on the GitHub release too (created by whichever workflow ends first).
+      - name: Attach to the release
+        if: matrix.sdk == 'iphoneos' && startsWith(github.ref, 'refs/tags/v')
+        run: cp build-ios/Photon-unsigned.ipa Photon-iOS-unsigned.ipa
+      - if: matrix.sdk == 'iphoneos' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Photon-iOS-unsigned.ipa
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

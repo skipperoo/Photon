@@ -92,7 +92,8 @@ foreach(m IN LISTS _coreml_missing)
   _photon_coreml_onnx(${m} _onnx)
   message(STATUS "[ CoreMLModels.cmake ] - converting ${m} ONNX -> Core ML")
   file(REMOVE_RECURSE "${_coreml_work}/${m}.mlpackage" "${PHOTON_AI_MODEL_DIR}/${m}.mlmodelc")
-  _photon_coreml_run("conversion of ${m}" "${_coreml_venv}/bin/python"
+  # Unbuffered, with a traceback on a crash (the log must survive one).
+  _photon_coreml_run("conversion of ${m}" "${_coreml_venv}/bin/python" -u -X faulthandler
                      "${CMAKE_SOURCE_DIR}/scripts/coreml-convert.py" "${_onnx}"
                      "${_coreml_work}/${m}.mlpackage" ${_coreml_${m}_args})
   _photon_coreml_run("coremlcompiler of ${m}" "${PHOTON_XCRUN}" coremlcompiler compile

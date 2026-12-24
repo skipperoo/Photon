@@ -12,13 +12,19 @@ per-channel scale, which is checked numerically for each of them. The output
 scale is stored in the metadata (photon.outputScale) and applied by the app
 (src/engine/CoreMLModel.mm).
 
+fp16 rounding still adds up over the denoise models' ~20 layers (7e-3 for
+RawNIND Bayer). --fp32-tail keeps the smallest tail of the network in fp32
+(Core ML runs it on the GPU, the rest on the Neural Engine) that brings the
+error under the tolerance: the last 1, 2, 3, 4, 6, 8, 12, 16 or all
+convolutions, measured with Core ML on macOS.
+
 Fatal checks: the rescaled fp32 model reproduces the original; no rescaled
 activation passes 1/32 of fp16's range on the calibration tile; on macOS,
-Core ML's fp16 prediction matches the fp32 model within 5e-3 (the app's
+Core ML's prediction matches the fp32 model within 5e-3 (the app's
 on-device tolerance, AiDenoiser.cpp).
 
 usage: coreml-convert.py model.onnx out.mlpackage --channels C
-       [--sizes 512,256] [--fp16-rescale]
+       [--sizes 512,256] [--fp16-rescale] [--fp32-tail]
 """
 import argparse
 import math
@@ -211,6 +217,7 @@ def main():
     parser.add_argument("--channels", type=int, required=True)
     parser.add_argument("--sizes", default="512", help="square input sides; the first is the default shape")
     parser.add_argument("--fp16-rescale", action="store_true")
+    parser.add_argument("--fp32-tail", action="store_true")
     args = parser.parse_args()
     name = args.onnx.rsplit("/", 1)[-1]
     sizes = [int(s) for s in args.sizes.split(",")]
@@ -237,28 +244,53 @@ def main():
     traced = torch.jit.trace(model, example)
     shapes = [(1, args.channels, s, s) for s in sizes]
     shape = ct.EnumeratedShapes(shapes=shapes, default=shapes[0]) if len(shapes) > 1 else shapes[0]
-    mlmodel = ct.convert(
-        traced,
-        inputs=[ct.TensorType(name="in0", shape=shape, dtype=np.float32)],
-        outputs=[ct.TensorType(name="out0", dtype=np.float32)],
-        convert_to="mlprogram",
-        compute_precision=ct.precision.FLOAT16,
-        minimum_deployment_target=ct.target.iOS17,
-    )
-    mlmodel.short_description = f"Photon AI model ({name}), fp16"
-    mlmodel.user_defined_metadata["photon.outputScale"] = repr(out_scale)
-    mlmodel.save(args.out)
 
-    if sys.platform == "darwin":
+    def to_coreml(precision):
+        return ct.convert(
+            traced,
+            inputs=[ct.TensorType(name="in0", shape=shape, dtype=np.float32)],
+            outputs=[ct.TensorType(name="out0", dtype=np.float32)],
+            convert_to="mlprogram",
+            compute_precision=precision,
+            minimum_deployment_target=ct.target.iOS17,
+        )
+
+    def error_of(mlmodel):
+        """Worst Core ML vs fp32 error over the input sizes (macOS only)."""
+        worst = 0.0
         for size in sizes:
             inp = calibration(args.channels, size)
             with torch.no_grad():
                 ref = model(torch.from_numpy(inp)) * out_scale
             pred = torch.from_numpy(np.asarray(mlmodel.predict({"in0": inp})["out0"], dtype=np.float32))
-            err = relative_error(pred * out_scale, ref)
-            print(f"[ coreml-convert.py ] - {name} {size}px: Core ML vs fp32 rel. error {err:.3g}")
-            if not err < TOLERANCE:
-                sys.exit(f"[ coreml-convert.py ] - {name}: Core ML result differs ({err:.3g} >= {TOLERANCE})")
+            worst = max(worst, relative_error(pred * out_scale, ref))
+        return worst
+
+    mlmodel = to_coreml(ct.precision.FLOAT16)
+    fp32_convs = 0
+    if sys.platform == "darwin":
+        err = error_of(mlmodel)
+        print(f"[ coreml-convert.py ] - {name}: Core ML fp16 vs fp32 rel. error {err:.3g}")
+        if not err < TOLERANCE and args.fp32_tail:
+            # Op names come from the traced graph: the same in every conversion.
+            ops = list(to_coreml(ct.precision.FLOAT32)._mil_program.functions["main"].operations)
+            convs = [i for i, op in enumerate(ops) if op.op_type in ("conv", "conv_transpose")]
+            for tail in sorted({min(t, len(convs)) for t in (1, 2, 3, 4, 6, 8, 12, 16, len(convs))}):
+                keep = frozenset(op.name for op in ops[convs[-tail]:])
+                mlmodel = to_coreml(ct.transform.FP16ComputePrecision(op_selector=lambda op: op.name not in keep))
+                err = error_of(mlmodel)
+                print(f"[ coreml-convert.py ] - {name}: last {tail} of {len(convs)} convolutions in fp32, "
+                      f"rel. error {err:.3g}")
+                fp32_convs = tail
+                if err < TOLERANCE:
+                    break
+        if not err < TOLERANCE:
+            sys.exit(f"[ coreml-convert.py ] - {name}: Core ML result differs ({err:.3g} >= {TOLERANCE})")
+    elif args.fp32_tail:
+        print(f"[ coreml-convert.py ] - {name}: not on macOS, fp16 throughout (no Core ML to measure)")
+    mlmodel.short_description = f"Photon AI model ({name}), fp16, last {fp32_convs} convolutions fp32"
+    mlmodel.user_defined_metadata["photon.outputScale"] = repr(out_scale)
+    mlmodel.save(args.out)
 
 
 if __name__ == "__main__":

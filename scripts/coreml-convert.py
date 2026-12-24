@@ -108,11 +108,20 @@ def interpolate(input, size=None, scale_factor=None, mode="nearest", align_corne
     return _torch_interpolate(input, size, scale_factor, mode, align_corners, recompute_scale_factor, antialias)
 
 
-def use_convertible_interpolate():
+def use_convertible_interpolate(gm):
+    """Routes every interpolate of `gm` through ours; returns how many fx nodes
+    called torch's directly (fx keeps the function object itself)."""
+    replaced = 0
+    for n in gm.graph.nodes:
+        if n.op == "call_function" and n.target is _torch_interpolate:
+            n.target = interpolate
+            replaced += 1
+    gm.recompile()
     torch.nn.functional.interpolate = interpolate
     for module in list(sys.modules.values()):  # `from torch.nn.functional import interpolate`
         if module and module.__name__.startswith("onnx2torch") and getattr(module, "interpolate", None) is _torch_interpolate:
             module.interpolate = interpolate
+    return replaced
 
 
 class FirstOutput(nn.Module):
@@ -289,9 +298,11 @@ def main():
     gm = convert(onnx.load(args.onnx)).eval()
     with torch.no_grad():
         reference = first(gm(x)).clone()
-    use_convertible_interpolate()
+    replaced = use_convertible_interpolate(gm)
     with torch.no_grad():
         err = relative_error(first(gm(x)), reference)
+    print(f"[ coreml-convert.py ] - {name}: {replaced} interpolate nodes rerouted, "
+          f"vs torch's rel. error {err:.3g}")
     if not err < 1e-5:
         sys.exit(f"[ coreml-convert.py ] - {name}: the convolution bicubic differs from torch's ({err:.3g})")
     out_scale = 1.0

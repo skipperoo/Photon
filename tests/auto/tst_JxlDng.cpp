@@ -21,6 +21,7 @@ class TestJxlDng : public QObject {
  private slots:
   void testDecodesLikeUncompressed();
   void testOtherFilesUntouched();
+  void testHalfSizeLinear();
 };
 
 namespace {
@@ -248,6 +249,49 @@ void TestJxlDng::testOtherFilesUntouched() {
       photon::jxldng::uncompressed(writeFile(dir, "broken.dng", broken), &error)
           .isEmpty());
   QVERIFY(!error.isEmpty());
+}
+
+// LibRaw ignores half_size on linear DNGs; ensureHalfSize halves them like
+// mosaic RAWs (2x2 average), and leaves an already halved image alone.
+void TestJxlDng::testHalfSizeLinear() {
+  QTemporaryDir dir;
+  const QString path = writeFile(dir, "plain.dng", writeDng(false));
+  auto decode = [&](bool half) {
+    auto lr = std::make_unique<LibRaw>();
+    photon::raw::configureDevelopDecode(*lr);
+    lr->imgdata.params.half_size = half ? 1 : 0;
+    QByteArray buffer;
+    int error = 0;
+    libraw_processed_image_t* image = nullptr;
+    if (photon::raw::openFile(*lr, path, buffer) == LIBRAW_SUCCESS &&
+        lr->unpack() == LIBRAW_SUCCESS && lr->dcraw_process() == LIBRAW_SUCCESS)
+      image = lr->dcraw_make_mem_image(&error);
+    photon::raw::ensureHalfSize(*lr, image);
+    photon::raw::ensureHalfSize(*lr, image);  // already half: unchanged
+    return image;
+  };
+  libraw_processed_image_t* full = decode(false);
+  libraw_processed_image_t* half = decode(true);
+  QVERIFY(full && half);
+  QCOMPARE(int(full->width), kWidth);
+  QCOMPARE(int(half->width), kWidth / 2);
+  QCOMPARE(int(half->height), kHeight / 2);
+  QCOMPARE(half->data_size, unsigned(kWidth / 2 * (kHeight / 2) * 6));
+  const auto* f = reinterpret_cast<const uint16_t*>(full->data);
+  const auto* h = reinterpret_cast<const uint16_t*>(half->data);
+  for (int y = 0; y < kHeight / 2; y += 3)
+    for (int x = 0; x < kWidth / 2; x += 5)
+      for (int c = 0; c < 3; ++c) {
+        auto at = [&](int yy, int xx) {
+          return int(f[(size_t(yy) * kWidth + xx) * 3 + c]);
+        };
+        const int mean = (at(2 * y, 2 * x) + at(2 * y, 2 * x + 1) +
+                          at(2 * y + 1, 2 * x) + at(2 * y + 1, 2 * x + 1) + 2) /
+                         4;
+        QCOMPARE(int(h[(size_t(y) * (kWidth / 2) + x) * 3 + c]), mean);
+      }
+  LibRaw::dcraw_clear_mem(full);
+  LibRaw::dcraw_clear_mem(half);
 }
 
 QTEST_MAIN(TestJxlDng)

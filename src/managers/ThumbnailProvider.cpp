@@ -53,6 +53,7 @@ QImage renderRawThumbnail(const QString& path) {
     return QImage();
   int ret = 0;
   libraw_processed_image_t* mem = lr.dcraw_make_mem_image(&ret);
+  photon::raw::ensureHalfSize(lr, mem);
   if (!mem || mem->type != LIBRAW_IMAGE_BITMAP || mem->colors != 3 ||
       mem->bits != 16) {
     if (mem) LibRaw::dcraw_clear_mem(mem);

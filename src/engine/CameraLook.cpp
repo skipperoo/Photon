@@ -169,6 +169,7 @@ CameraLook fitCameraLook(const QString& sourcePath) {
   if (processor.dcraw_process() != LIBRAW_SUCCESS) return look;
   int ret = 0;
   libraw_processed_image_t* raw = processor.dcraw_make_mem_image(&ret);
+  photon::raw::ensureHalfSize(processor, raw);
   std::unique_ptr<libraw_processed_image_t, void (*)(libraw_processed_image_t*)>
       guard(raw, [](libraw_processed_image_t* image) {
         if (image) LibRaw::dcraw_clear_mem(image);

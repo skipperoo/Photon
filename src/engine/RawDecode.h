@@ -48,6 +48,34 @@ inline int openFile(LibRaw& lr, const QString& path, QByteArray& buffer) {
   return lr.open_file(path.toLocal8Bit().constData());
 }
 
+// LibRaw's half_size halves mosaic (Bayer, X-Trans) data only: linear DNGs
+// (ProRAW) come out full size. Halves `image` in place (2x2 box) when `lr`
+// was asked for half size and gave the full one, so half-size callers get the
+// size they plan for (48 MP ProRAW library previews ran an iPhone out of
+// memory).
+inline void ensureHalfSize(const LibRaw& lr, libraw_processed_image_t* image) {
+  if (!image || !lr.imgdata.params.half_size || image->type != LIBRAW_IMAGE_BITMAP ||
+      image->colors != 3 || image->bits != 16)
+    return;
+  const int full = std::max<int>(lr.imgdata.sizes.width, lr.imgdata.sizes.height);
+  if (std::max<int>(image->width, image->height) <= (full + 1) / 2) return;
+  const int width = image->width, w = width / 2, h = image->height / 2;
+  auto* px = reinterpret_cast<uint16_t*>(image->data);
+  // Each output pixel sits at or before the inputs still to be read.
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const uint16_t* a = px + (size_t(2 * y) * width + 2 * x) * 3;
+      const uint16_t* b = a + size_t(width) * 3;
+      uint32_t sum[3];
+      for (int c = 0; c < 3; ++c) sum[c] = uint32_t(a[c]) + a[c + 3] + b[c] + b[c + 3] + 2;
+      uint16_t* out = px + (size_t(y) * w + x) * 3;
+      for (int c = 0; c < 3; ++c) out[c] = uint16_t(sum[c] >> 2);
+    }
+  image->width = ushort(w);
+  image->height = ushort(h);
+  image->data_size = unsigned(size_t(w) * h * 6);
+}
+
 inline void configureDevelopDecode(LibRaw& lr) {
   auto& p = lr.imgdata.params;
   p.output_bps = 16;

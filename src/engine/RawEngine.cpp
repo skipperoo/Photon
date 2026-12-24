@@ -6027,6 +6027,7 @@ void RawEngine::ensureAiMasks() {
         int ret = m_processor->dcraw_process();
         libraw_processed_image_t* img =
             ret == LIBRAW_SUCCESS ? m_processor->dcraw_make_mem_image(&ret) : nullptr;
+        photon::raw::ensureHalfSize(*m_processor, img);
         m_processor->free_image();
         updateProcessingParams();
         if (!img) return QStringLiteral("the photo is not loaded");

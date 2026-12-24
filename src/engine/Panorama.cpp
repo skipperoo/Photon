@@ -237,6 +237,7 @@ cv::Mat Panorama::decodeLinear(const QString& file, const QByteArray& bytes, boo
   }
 
   libraw_processed_image_t* image = processor.dcraw_make_mem_image();
+  photon::raw::ensureHalfSize(processor, image);
   if (!image) {
     LogManager::instance()->log(
         QString("[ Panorama.cpp ] - Cannot create processed image from %1")

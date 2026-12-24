@@ -269,6 +269,7 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
         if (processor.dcraw_process() == LIBRAW_SUCCESS) {
           int ret = 0;
           libraw_processed_image_t* mem = processor.dcraw_make_mem_image(&ret);
+          photon::raw::ensureHalfSize(processor, mem);
           if (mem && mem->type == LIBRAW_IMAGE_BITMAP) {
             // AI denoise: use the cached product only (never run the model
             // for a library preview).

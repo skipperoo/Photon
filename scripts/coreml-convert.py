@@ -27,6 +27,7 @@ usage: coreml-convert.py model.onnx out.mlpackage --channels C
        [--sizes 512,256] [--fp16-rescale] [--fp32-tail]
 """
 import argparse
+import gc
 import math
 import sys
 
@@ -271,12 +272,30 @@ def main():
     if sys.platform == "darwin":
         err = error_of(mlmodel)
         print(f"[ coreml-convert.py ] - {name}: Core ML fp16 vs fp32 rel. error {err:.3g}")
+        if not err < TOLERANCE:
+            # Where the error comes from: conversion (fp32 Core ML) or
+            # precision, the tile edges (padding) or the whole tile.
+            inp = calibration(args.channels, sizes[0])
+            with torch.no_grad():
+                ref = model(torch.from_numpy(inp)) * out_scale
+            pred = torch.from_numpy(np.asarray(mlmodel.predict({"in0": inp})["out0"], dtype=np.float32)) * out_scale
+            m = ref.shape[-1] // 8
+            print(f"[ coreml-convert.py ] - {name}: fp16 error without the outer {m} px "
+                  f"{relative_error(pred[..., m:-m, m:-m], ref[..., m:-m, m:-m]):.3g}, "
+                  f"output peak Core ML {float(pred.abs().max()):.4g} vs fp32 {float(ref.abs().max()):.4g}")
+            ml32 = to_coreml(ct.precision.FLOAT32)
+            p32 = torch.from_numpy(np.asarray(ml32.predict({"in0": inp})["out0"], dtype=np.float32)) * out_scale
+            print(f"[ coreml-convert.py ] - {name}: Core ML fp32 vs torch rel. error {relative_error(p32, ref):.3g}")
+            del ml32, p32
+            gc.collect()
         if not err < TOLERANCE and args.fp32_tail:
             # Op names come from the traced graph: the same in every conversion.
             ops = list(to_coreml(ct.precision.FLOAT32)._mil_program.functions["main"].operations)
             convs = [i for i, op in enumerate(ops) if op.op_type in ("conv", "conv_transpose")]
             for tail in sorted({min(t, len(convs)) for t in (1, 2, 3, 4, 6, 8, 12, 16, len(convs))}):
                 keep = frozenset(op.name for op in ops[convs[-tail]:])
+                del mlmodel
+                gc.collect()
                 mlmodel = to_coreml(ct.transform.FP16ComputePrecision(op_selector=lambda op: op.name not in keep))
                 err = error_of(mlmodel)
                 print(f"[ coreml-convert.py ] - {name}: last {tail} of {len(convs)} convolutions in fp32, "

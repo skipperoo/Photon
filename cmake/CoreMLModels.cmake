@@ -11,10 +11,10 @@
 
 set(_coreml_models rawnind_bayer rawnind_linear isnet_general_use u2netp efficientvit_sam_l0_encoder)
 # Script arguments per model: input channels, square input sides (the AI
-# denoise tile: 512, 256 on low-memory devices), fp16 rescale, the fewest
-# first layers in fp32 that meet the tolerance (see the script).
-set(_coreml_rawnind_bayer_args --channels 4 --sizes 512,256 --fp16-rescale --fp32-search)
-set(_coreml_rawnind_linear_args --channels 3 --sizes 512,256 --fp16-rescale --fp32-search)
+# denoise tile: 512, 256 on low-memory devices), fp16 rescale, and whether
+# the accuracy check is left to the device (see the script).
+set(_coreml_rawnind_bayer_args --channels 4 --sizes 512,256 --fp16-rescale --device-checked)
+set(_coreml_rawnind_linear_args --channels 3 --sizes 512,256 --fp16-rescale --device-checked)
 set(_coreml_isnet_general_use_args --channels 3 --sizes 1024)
 set(_coreml_u2netp_args --channels 3 --sizes 320)
 set(_coreml_efficientvit_sam_l0_encoder_args --channels 3 --sizes 512)

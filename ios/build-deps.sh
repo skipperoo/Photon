@@ -91,13 +91,14 @@ fetch https://www.libraw.org/data/LibRaw-$LIBRAW.tar.gz
 
 # libjxl (JPEG XL compressed DNGs: ProRAW from iOS 17 on), with highway and
 # brotli; lcms2 (above) as its colour management. pkg-config finds them here.
+# Their helper executables are plain binaries (no iOS app bundle to install).
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 fetch https://github.com/google/highway/archive/refs/tags/$HWY.tar.gz
-cmake_build highway-$HWY -DCMAKE_INSTALL_LIBDIR=lib -DHWY_ENABLE_TESTS=OFF -DHWY_ENABLE_EXAMPLES=OFF -DHWY_ENABLE_CONTRIB=OFF
+cmake_build highway-$HWY -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_INSTALL_LIBDIR=lib -DHWY_ENABLE_TESTS=OFF -DHWY_ENABLE_EXAMPLES=OFF -DHWY_ENABLE_CONTRIB=OFF
 fetch https://github.com/google/brotli/archive/refs/tags/v$BROTLI.tar.gz
-cmake_build brotli-$BROTLI -DCMAKE_INSTALL_LIBDIR=lib -DBROTLI_DISABLE_TESTS=ON
+cmake_build brotli-$BROTLI -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_INSTALL_LIBDIR=lib -DBROTLI_DISABLE_TESTS=ON -DBROTLI_BUILD_TOOLS=OFF
 fetch https://github.com/libjxl/libjxl/archive/refs/tags/v$JXL.tar.gz
-cmake_build libjxl-$JXL -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_TESTING=OFF \
+cmake_build libjxl-$JXL -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_TESTING=OFF \
   -DJPEGXL_ENABLE_TOOLS=OFF -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_MANPAGES=OFF \
   -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF -DJPEGXL_ENABLE_JNI=OFF \
   -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_SKCMS=OFF \

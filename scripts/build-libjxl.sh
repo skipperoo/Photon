@@ -30,7 +30,7 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PAT
 fetch https://github.com/google/highway/archive/refs/tags/$HWY.tar.gz
 cmake_build highway-$HWY -DHWY_ENABLE_TESTS=OFF -DHWY_ENABLE_EXAMPLES=OFF -DHWY_ENABLE_CONTRIB=OFF
 fetch https://github.com/google/brotli/archive/refs/tags/v$BROTLI.tar.gz
-cmake_build brotli-$BROTLI -DBROTLI_DISABLE_TESTS=ON
+cmake_build brotli-$BROTLI -DBROTLI_DISABLE_TESTS=ON -DBROTLI_BUILD_TOOLS=OFF
 fetch https://github.com/libjxl/libjxl/archive/refs/tags/v$JXL.tar.gz
 cmake_build libjxl-$JXL -DBUILD_TESTING=OFF -DJPEGXL_STATIC=OFF \
   -DJPEGXL_ENABLE_TOOLS=OFF -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_MANPAGES=OFF \

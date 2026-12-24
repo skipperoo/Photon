@@ -37,6 +37,9 @@
 #ifdef PHOTON_HAS_AI_DENOISE
 #include <gpu.h>
 #include <net.h>
+#ifdef PHOTON_COREML
+#include "CoreMLModel.h"
+#endif
 #endif
 
 namespace photon::ai {
@@ -786,9 +789,9 @@ class Engine {
   // Empty until the model has run (its device is chosen then).
   QString device(Model m) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!ensureLocked() || !net(m).netsTried || !(net(m).cpu || net(m).gpu)) return QString();
-    return net(m).useGpu ? QStringLiteral("GPU: ") + m_gpuName
-                         : QStringLiteral("CPU");
+    if (!ensureLocked() || !net(m).netsTried || !(net(m).cpu || net(m).gpu || hasCoreml(net(m))))
+      return QString();
+    return deviceName(net(m));
   }
 
   // Low memory: the nets go once a photo is done (~1 GB with the GPU's
@@ -810,6 +813,11 @@ class Engine {
     if (!ensureLocked()) return false;
     ModelNet& n = net(m);
     if (!netsLocked(m)) return false;
+#ifdef PHOTON_COREML
+    // A failed prediction (the app just left the foreground and Core ML had
+    // put layers on the GPU) runs the tile with ncnn below.
+    if (n.coreml && runCoreml(*n.coreml, m, in, out)) return true;
+#endif
     // The GPU only in the foreground (iOS refuses it in the background); a
     // tile it fails (the app just left the foreground) runs on the CPU.
     if (n.useGpu && photon::background::gpuAllowed() && runOn(*n.gpu, m, in, out)) return true;
@@ -873,6 +881,15 @@ class Engine {
 #endif
   }
 
+  bool coremlAllowed() {
+#ifdef PHOTON_COREML
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return coremlAllowedLocked();
+#else
+    return false;
+#endif
+  }
+
   void shutdown() {
     std::lock_guard<std::mutex> lock(m_mutex);
     releaseNets();
@@ -915,14 +932,34 @@ class Engine {
     QString fingerprint;
     std::unique_ptr<ncnn::Net> cpu;
     std::unique_ptr<ncnn::Net> gpu;
+#ifdef PHOTON_COREML
+    std::unique_ptr<photon::coreml::Model> coreml;  // checked, correct and faster
+#endif
     bool useGpu = false;
     bool netsTried = false;  // netsLocked() ran since the last release
   };
+
+  static bool hasCoreml(const ModelNet& n) {
+#ifdef PHOTON_COREML
+    return bool(n.coreml);
+#else
+    Q_UNUSED(n);
+    return false;
+#endif
+  }
+
+  QString deviceName(const ModelNet& n) const {
+    if (hasCoreml(n)) return QStringLiteral("Core ML");
+    return n.useGpu ? QStringLiteral("GPU: ") + m_gpuName : QStringLiteral("CPU");
+  }
 
   ModelNet& net(Model m) { return m_nets[modelIndex(m)]; }
 
   void releaseNets() {
     for (ModelNet& n : m_nets) {
+#ifdef PHOTON_COREML
+      n.coreml.reset();
+#endif
       n.gpu.reset();
       n.cpu.reset();
       n.useGpu = false;
@@ -1073,15 +1110,16 @@ class Engine {
       // CPU only (Settings).
     } else if (pref.isEmpty() ||
                pref.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0) {
-      if (!kAutoUsesCpu) tryGpu(m, false, QString());
+      // Core ML first: when it passes, the Vulkan GPU is never set up (its
+      // pools and pipelines take ~1 GB on an iPhone).
+      if (!tryCoreml(m) && !kAutoUsesCpu) tryGpu(m, false, QString());
     } else {
       tryGpu(m, true, pref);  // a specific GPU chosen in Settings
     }
-    if (n.useGpu && photon::lowMemoryDevice()) n.cpu.reset();
+    if ((n.useGpu || hasCoreml(n)) && photon::lowMemoryDevice()) n.cpu.reset();
 
     log(QStringLiteral("%1 model loaded from %2, device: %3, app memory %4 MB")
-            .arg(QLatin1String(modelName(m)), n.dir,
-                 n.useGpu ? QStringLiteral("GPU: ") + m_gpuName : QStringLiteral("CPU"))
+            .arg(QLatin1String(modelName(m)), n.dir, deviceName(n))
             .arg(photon::appFootprint() >> 20));
     return true;
   }
@@ -1115,6 +1153,83 @@ class Engine {
     }
     tryGpuUnguarded(m, forceGpu, wantedName);
     QFile::remove(marker);  // survived: the GPU path is safe to try again
+  }
+
+  // Sum of absolute differences over the reference's sum of magnitudes.
+  static double relativeError(const std::vector<float>& out, const std::vector<float>& ref) {
+    if (out.size() != ref.size()) return 1.0;
+    double diff = 0.0, sum = 0.0;
+    for (size_t k = 0; k < ref.size(); ++k) {
+      diff += std::abs(double(out[k]) - ref[k]);
+      sum += std::abs(double(ref[k]));
+    }
+    return sum > 0.0 ? diff / sum : 1.0;
+  }
+
+#ifdef PHOTON_COREML
+  bool coremlAllowedLocked() const {
+    if (!qEnvironmentVariableIsEmpty("PHOTON_AI_DENOISE_DEVICE")) return false;
+    return m_preference.isEmpty() || m_preference.compare(QLatin1String("Auto"), Qt::CaseInsensitive) == 0;
+  }
+
+  static bool runCoreml(photon::coreml::Model& model, Model m, const float* in, std::vector<float>& out) {
+    int c = 0, h = 0, w = 0;
+    QString error;
+    if (!model.predict(in, inputPlanes(m), kTile, kTile, out, c, h, w, &error)) {
+      log(QStringLiteral("Core ML tile failed: %1").arg(error), PHOTON_WARNING);
+      return false;
+    }
+    return c == 3 && h == outputSide(m) && w == outputSide(m);
+  }
+#endif
+
+  // The model's Core ML copy (iOS), kept when it matches the CPU on the
+  // check tile within fp16 rounding (5e-3) and is faster than it.
+  bool tryCoreml(Model m) {
+#ifndef PHOTON_COREML
+    Q_UNUSED(m);
+    return false;
+#else
+    if (!coremlAllowedLocked()) return false;
+    ModelNet& n = net(m);
+    const QString model = QLatin1String(modelName(m));
+    const QString path = QDir(n.dir).filePath(
+        QString::fromLatin1(kParamFiles[modelIndex(m)]).replace(QStringLiteral(".ncnn.param"), QStringLiteral(".mlmodelc")));
+    if (!QFileInfo::exists(path)) return false;
+    QString error;
+    std::unique_ptr<photon::coreml::Model> coreml = photon::coreml::Model::load(path, &error);
+    if (!coreml) {
+      log(QStringLiteral("cannot load the %1 Core ML model: %2").arg(model, error), PHOTON_WARNING);
+      return false;
+    }
+    const std::vector<float> in = checkTile(m);
+    std::vector<float> outCoreml, outCpu;
+    if (!runCoreml(*coreml, m, in.data(), outCoreml)) return false;  // warm-up (device compile)
+    QElapsedTimer timer;
+    timer.start();
+    runCoreml(*coreml, m, in.data(), outCoreml);
+    const qint64 coremlMs = timer.elapsed();
+    timer.restart();
+    if (!runOn(*n.cpu, m, in.data(), outCpu)) return false;
+    const qint64 cpuMs = timer.elapsed();
+    const double relErr = relativeError(outCoreml, outCpu);
+    log(QStringLiteral("%1 check tile: Core ML %2 ms, CPU %3 ms, rel. error %4")
+            .arg(model)
+            .arg(coremlMs)
+            .arg(cpuMs)
+            .arg(relErr, 0, 'g', 3));
+    if (!(relErr < 5.0e-3)) {
+      log(QStringLiteral("Core ML result of the %1 model differs from the CPU; not using it").arg(model),
+          PHOTON_WARNING);
+      return false;
+    }
+    if (coremlMs >= cpuMs) {
+      log(QStringLiteral("Core ML is not faster than the CPU for the %1 model; not using it").arg(model));
+      return false;
+    }
+    n.coreml = std::move(coreml);
+    return true;
+#endif
   }
 
   void ensureGpuInstanceLocked() {
@@ -1205,14 +1320,10 @@ class Engine {
       if (!runOn(*n.cpu, m, in.data(), outCpu)) return;
       const qint64 cpuMs = timer.elapsed();
 
-      double diff = 0.0, ref = 0.0, inSum = 0.0, outSum = 0.0;
-      for (size_t k = 0; k < outCpu.size(); ++k) {
-        diff += std::abs(double(outGpu[k]) - outCpu[k]);
-        ref += std::abs(double(outCpu[k]));
-        outSum += outCpu[k];
-      }
+      double inSum = 0.0, outSum = 0.0;
+      for (const float v : outCpu) outSum += v;
       for (const float v : in) inSum += v;
-      const double relErr = ref > 0.0 ? diff / ref : 1.0;
+      const double relErr = relativeError(outGpu, outCpu);
       // Output / input scale of the model (cf. TileParams::gainNominal).
       const double scale =
           inSum > 0.0 ? (outSum / double(outCpu.size())) /
@@ -1723,6 +1834,7 @@ void shutdown() { Engine::instance().shutdown(); }
 int gpuForOtherModels(const std::function<void()>& release, QString* name) {
   return Engine::instance().gpuForOtherModels(release, name);
 }
+bool coremlAllowed() { return Engine::instance().coremlAllowed(); }
 void setDevicePreference(const QString& preference, bool userChanged) {
   Engine::instance().setDevicePreference(preference, userChanged);
 }
@@ -1896,6 +2008,7 @@ QString modelFingerprint(Model) { return QString(); }
 void shutdown() {}
 void setDevicePreference(const QString&, bool) {}
 int gpuForOtherModels(const std::function<void()>&, QString*) { return -1; }
+bool coremlAllowed() { return false; }
 bool modelForRaw(const QString&, Model&) { return false; }
 bool isSupportedRaw(const QString&) { return false; }
 

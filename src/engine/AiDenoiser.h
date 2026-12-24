@@ -178,6 +178,10 @@ QStringList modelSearchDirs();
 // caller's GPU nets) runs before it is destroyed. Requires ncnn.
 int gpuForOtherModels(const std::function<void()>& release, QString* name);
 
+// Whether the AI models may use their Core ML copies (iOS): Auto in Settings
+// and no PHOTON_AI_DENOISE_DEVICE override. False without Core ML.
+bool coremlAllowed();
+
 // Device for AI denoise: "Auto" (fastest correct device), "CPU", or a GPU by
 // its Vulkan device name. Applied lazily (next tile). `userChanged` clears a
 // leftover GPU crash marker so an explicit choice is retried.

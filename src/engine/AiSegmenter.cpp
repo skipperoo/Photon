@@ -30,6 +30,9 @@
 #include <gpu.h>
 #include <layer.h>
 #include <net.h>
+#ifdef PHOTON_COREML
+#include "CoreMLModel.h"
+#endif
 #endif
 
 namespace photon::ai::segment {
@@ -230,7 +233,28 @@ struct ModelNets {
   std::unique_ptr<ncnn::Net> cpu;
   std::unique_ptr<ncnn::Net> gpu;
   bool gpuFailed = false;
+#ifdef PHOTON_COREML
+  std::unique_ptr<photon::coreml::Model> coreml;  // in place of the GPU net
+  bool coremlFailed = false;
+#endif
 };
+
+#ifdef PHOTON_COREML
+// The model's Core ML copy (<name>.mlmodelc next to its ncnn files), on the
+// planar input; `out` like the ncnn output.
+bool runCoreml(photon::coreml::Model& model, const ncnn::Mat& in, ncnn::Mat& out, QString* error) {
+  const size_t plane = size_t(in.w) * in.h;
+  std::vector<float> planar(plane * in.c);
+  for (int q = 0; q < in.c; ++q) std::memcpy(planar.data() + q * plane, in.channel(q), plane * sizeof(float));
+  std::vector<float> y;
+  int c = 0, h = 0, w = 0;
+  if (!model.predict(planar.data(), in.c, in.h, in.w, y, c, h, w, error)) return false;
+  out.create(w, h, c);
+  for (int q = 0; q < c; ++q)
+    std::memcpy(out.channel(q), y.data() + size_t(q) * w * h, size_t(w) * h * sizeof(float));
+  return true;
+}
+#endif
 
 class Engine {
  public:
@@ -295,6 +319,21 @@ class Engine {
             QStringLiteral("could not load %1").arg(QLatin1String(files[0]));
       return false;
     }
+#ifdef PHOTON_COREML
+    if (!decoder && photon::ai::coremlAllowed()) {
+      const QString path =
+          findModelFile(QByteArray(files[0]).replace(".ncnn.param", ".mlmodelc").constData());
+      QString coremlError;
+      if (!path.isEmpty()) m.coreml = photon::coreml::Model::load(path, &coremlError);
+      if (m.coreml) {
+        m_device = QStringLiteral("Core ML");
+        log(QStringLiteral("%1 loaded, device: Core ML").arg(QLatin1String(files[0])));
+        return true;
+      }
+      if (!path.isEmpty())
+        log(QStringLiteral("cannot load %1: %2").arg(path, coremlError), PHOTON_WARNING);
+    }
+#endif
     if (!decoder) {
       QString name;
       const int gpu = photon::ai::gpuForOtherModels(
@@ -369,6 +408,9 @@ class Engine {
            ncnn::Mat& out, QString* error) {
     const bool ok = runLoaded(m, files, decoder, inName, in, outName, out, error);
     if (kReleaseAfterRun) {
+#ifdef PHOTON_COREML
+      m.coreml.reset();
+#endif
       m.gpu.reset();
       m.cpu.reset();  // before the weights it references
       m.param = QByteArray();
@@ -383,6 +425,17 @@ class Engine {
                  const char* inName, const ncnn::Mat& in, const char* outName,
                  ncnn::Mat& out, QString* error) {
     if (!load(m, files, decoder, error)) return false;
+#ifdef PHOTON_COREML
+    if (m.coreml && !m.coremlFailed) {
+      QString coremlError;
+      if (runCoreml(*m.coreml, in, out, &coremlError) && finite(out)) return true;
+      log(QStringLiteral("%1 failed on Core ML (%2); using the CPU")
+              .arg(QLatin1String(files[0]), coremlError),
+          PHOTON_WARNING);
+      m.coremlFailed = true;
+      m_device = QStringLiteral("CPU");
+    }
+#endif
     // The GPU only in the foreground (iOS refuses it in the background).
     if (m.gpu && !m.gpuFailed && photon::background::gpuAllowed()) {
       ncnn::Extractor ex = m.gpu->create_extractor();

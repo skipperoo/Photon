@@ -725,6 +725,16 @@ if(PHOTON_ENABLE_AI_DENOISE)
     target_compile_definitions(Photon PRIVATE PHOTON_HAS_AI_DENOISE=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiDenoiseModel.cmake)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AiMaskModels.cmake)
+    # Core ML copies of the models for the Neural Engine (iOS; ncnn stays the
+    # fallback): src/engine/CoreMLModel.h, cmake/CoreMLModels.cmake.
+    option(PHOTON_ENABLE_COREML "Run the AI models with Core ML on iOS (Neural Engine)" ON)
+    if(IOS AND PHOTON_ENABLE_COREML)
+        include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/CoreMLModels.cmake)
+        target_sources(Photon PRIVATE src/engine/CoreMLModel.mm src/engine/CoreMLModel.h)
+        set_source_files_properties(src/engine/CoreMLModel.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(Photon PRIVATE "-framework CoreML")
+        target_compile_definitions(Photon PRIVATE PHOTON_COREML=1)
+    endif()
     if(ANDROID)
         # No folder next to the executable on Android: the staged models go
         # into the APK's assets (read as assets:/models, see modelSearchDirs).
@@ -738,9 +748,17 @@ if(PHOTON_ENABLE_AI_DENOISE)
         endif()
     elseif(IOS)
         # Into the app bundle's models/ (applicationDirPath()/models).
-        file(GLOB _photon_ios_models "${CMAKE_BINARY_DIR}/models/*")
+        file(GLOB _photon_ios_models LIST_DIRECTORIES false "${CMAKE_BINARY_DIR}/models/*")
         target_sources(Photon PRIVATE ${_photon_ios_models})
         set_source_files_properties(${_photon_ios_models} PROPERTIES MACOSX_PACKAGE_LOCATION models)
+        # Core ML models are folders: each file keeps its place in its .mlmodelc.
+        file(GLOB_RECURSE _photon_ios_coreml LIST_DIRECTORIES false "${CMAKE_BINARY_DIR}/models/*.mlmodelc/*")
+        foreach(_f IN LISTS _photon_ios_coreml)
+            file(RELATIVE_PATH _rel "${CMAKE_BINARY_DIR}/models" "${_f}")
+            get_filename_component(_dir "${_rel}" DIRECTORY)
+            target_sources(Photon PRIVATE "${_f}")
+            set_source_files_properties("${_f}" PROPERTIES MACOSX_PACKAGE_LOCATION "models/${_dir}")
+        endforeach()
     endif()
 endif()
 

@@ -57,12 +57,17 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: ios/build-deps.sh ${{ matrix.sdk }} "$RUNNER_TEMP/ios-deps"
 
+      # Core ML conversion (cmake/CoreMLModels.cmake).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       # Downloaded and converted at configure time; skipped when present.
       - name: AI models cache
         uses: actions/cache@v4
         with:
           path: build-ios/${{ matrix.sdk }}/models
-          key: ios-models-${{ matrix.sdk }}-${{ hashFiles('cmake/AiDenoiseModel.cmake', 'cmake/AiMaskModels.cmake', 'cmake/Pnnx.cmake') }}
+          key: ios-models-${{ matrix.sdk }}-${{ hashFiles('cmake/AiDenoiseModel.cmake', 'cmake/AiMaskModels.cmake', 'cmake/Pnnx.cmake', 'cmake/CoreMLModels.cmake', 'scripts/coreml-convert.py', 'scripts/coreml-requirements.txt') }}
 
       # Compiler cache: each run saves its own, the next restores the latest.
       - name: Compiler cache

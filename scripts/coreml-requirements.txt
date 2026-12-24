@@ -1,0 +1,7 @@
+# scripts/coreml-convert.py (iOS builds, cmake/CoreMLModels.cmake). Python 3.12.
+coremltools==8.3.0
+numpy==1.26.4
+onnx==1.17.0
+onnx2torch==1.5.15
+torch==2.5.1
+torchvision==0.20.1

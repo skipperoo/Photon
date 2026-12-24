@@ -7,6 +7,7 @@ All notable changes to Photon. Each release's section is published as its GitHub
 ### Added
 
 - **Apple ProRAW from iPhone 15 Pro and later** (iOS 17+, JPEG XL compressed DNG, lossless or lossy) opens on every platform. Older ProRAW and other DNGs worked already.
+- **AI denoise and the AI masks use the Neural Engine on iPhone and iPad** (Core ML), falling back to the GPU or the CPU when Core ML cannot run them.
 
 ## [v0.8.1] - 2026-12-21
 

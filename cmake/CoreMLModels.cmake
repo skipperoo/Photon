@@ -15,8 +15,8 @@ set(_coreml_models rawnind_bayer rawnind_linear isnet_general_use u2netp efficie
 # the accuracy check is left to the device (see the script).
 set(_coreml_rawnind_bayer_args --channels 4 --sizes 512,256 --fp16-rescale --device-checked)
 set(_coreml_rawnind_linear_args --channels 3 --sizes 512,256 --fp16-rescale --device-checked)
-set(_coreml_isnet_general_use_args --channels 3 --sizes 1024)
-set(_coreml_u2netp_args --channels 3 --sizes 320)
+set(_coreml_isnet_general_use_args --channels 3 --sizes 1024 --mask)
+set(_coreml_u2netp_args --channels 3 --sizes 320 --mask)
 set(_coreml_efficientvit_sam_l0_encoder_args --channels 3 --sizes 512)
 
 set(_coreml_missing "")

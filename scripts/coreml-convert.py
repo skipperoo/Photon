@@ -22,7 +22,8 @@ Neural Engine and falls back to ncnn above the tolerance (AiDenoiser.cpp).
 Fatal checks: the rescaled fp32 model reproduces the original; no rescaled
 activation passes 1/32 of fp16's range on the calibration tile; on macOS,
 Core ML's prediction matches the fp32 model within 5e-3 (the app's
-on-device tolerance), unless --device-checked.
+on-device tolerance; for --mask models, of the 0..1 mask), unless
+--device-checked.
 
 usage: coreml-convert.py model.onnx out.mlpackage --channels C
        [--sizes 512,256] [--fp16-rescale] [--device-checked]
@@ -218,6 +219,8 @@ def main():
     parser.add_argument("--channels", type=int, required=True)
     parser.add_argument("--sizes", default="512", help="square input sides; the first is the default shape")
     parser.add_argument("--fp16-rescale", action="store_true")
+    parser.add_argument("--mask", action="store_true",
+                        help="0..1 mask output: the error is the mean absolute difference")
     parser.add_argument("--device-checked", action="store_true",
                         help="the error is only reported: the app checks the model on the device")
     args = parser.parse_args()
@@ -267,13 +270,18 @@ def main():
         worst = 0.0
         for size in sizes:
             pred = torch.from_numpy(np.asarray(mlmodel.predict({"in0": inputs[size]})["out0"], dtype=np.float32))
-            worst = max(worst, relative_error(pred * out_scale, references[size]))
+            pred = pred * out_scale
+            ref = references[size]
+            # A mask is mostly near 0: relative to its sum, small differences look large.
+            err = float((pred - ref).abs().mean()) if args.mask else relative_error(pred, ref)
+            worst = max(worst, err)
         return worst
 
     mlmodel = to_coreml(ct.precision.FLOAT16)
     if sys.platform == "darwin":
         err = error_of(mlmodel)
-        print(f"[ coreml-convert.py ] - {name}: Core ML vs fp32 rel. error {err:.3g} (this Mac)")
+        kind = "mean abs. error" if args.mask else "rel. error"
+        print(f"[ coreml-convert.py ] - {name}: Core ML vs fp32 {kind} {err:.3g} (this Mac)")
         if not err < TOLERANCE:
             if not args.device_checked:
                 sys.exit(f"[ coreml-convert.py ] - {name}: Core ML result differs ({err:.3g} >= {TOLERANCE})")

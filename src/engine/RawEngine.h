@@ -1301,6 +1301,8 @@ class RawEngine : public QObject {
   QVariantList m_editStack;
   int m_editIndex = -1;
   std::unique_ptr<LibRaw> m_processor;
+  // m_processor's source when it is a decoded JPEG XL DNG (RawDecode.h openFile).
+  QByteArray m_rawBuffer;
   std::unique_ptr<photon::GpuSearcher> m_gpuSearcher;
   libraw_processed_image_t* m_processedImage = nullptr;
   // Decoded RGB16 base buffer for rendered formats (JPEG/TIFF); kept in memory

@@ -37,7 +37,20 @@ jobs:
           sudo apt-get install -y libraw-dev libvulkan-dev libgl1-mesa-dev \
             libopencv-dev libtiff-dev liblcms2-dev libjpeg-turbo8-dev \
             libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libssl-dev \
-            libheif-dev
+            libheif-dev ninja-build
+
+      # Ubuntu 22.04 has no libjxl package: built from source (static), cached.
+      - name: Cache libjxl (Linux)
+        if: runner.os == 'Linux'
+        id: libjxl
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/libjxl
+          key: libjxl-${{ runner.os }}-${{ hashFiles('scripts/build-libjxl.sh') }}
+
+      - name: Build libjxl (Linux)
+        if: runner.os == 'Linux' && steps.libjxl.outputs.cache-hit != 'true'
+        run: scripts/build-libjxl.sh "${{ runner.temp }}/libjxl"
 
       - name: Cache vcpkg packages (Windows)
         if: runner.os == 'Windows'
@@ -53,17 +66,19 @@ jobs:
       - name: Install Dependencies (Windows)
         if: runner.os == 'Windows'
         run: |
-          vcpkg install libraw:x64-windows vulkan:x64-windows opencv4:x64-windows tiff:x64-windows libjpeg-turbo:x64-windows lcms:x64-windows "ffmpeg[core,avcodec,avformat,swscale,gpl,x264]:x64-windows" openssl:x64-windows libheif:x64-windows
+          vcpkg install libraw:x64-windows vulkan:x64-windows opencv4:x64-windows tiff:x64-windows libjpeg-turbo:x64-windows lcms:x64-windows "ffmpeg[core,avcodec,avformat,swscale,gpl,x264]:x64-windows" openssl:x64-windows libheif:x64-windows libjxl:x64-windows
 
       - name: Configure (ASan)
         shell: bash
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/libjxl/lib/pkgconfig
         run: |
           cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Release \
             -DPHOTON_ENABLE_ASAN=ON \
             ${{ runner.os == 'Windows' && '-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake' || '' }}
 
       - name: Build test targets
-        run: cmake --build build_asan --config Release --target tst_RawEngine tst_AppStateManager tst_ImageDecoder tst_PresetManager tst_RemoteHttp -j 4
+        run: cmake --build build_asan --config Release --target tst_RawEngine tst_AppStateManager tst_ImageDecoder tst_PresetManager tst_RemoteHttp tst_JxlDng -j 4
 
       - name: Run tests (Linux)
         if: runner.os == 'Linux'

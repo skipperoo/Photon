@@ -2,6 +2,7 @@
 
 #include <libraw/libraw.h>
 
+#include <QByteArray>
 #include <QJsonObject>
 #include <QString>
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "JxlDng.h"
+#include "../managers/LogManager.h"
 #include "WhiteBalance.h"
 
 // Develop-source RAW decoding shared by every path that renders a photo
@@ -30,6 +33,20 @@ namespace photon::raw {
 //   1: auto-bright, sRGB primaries, BT.709 curve
 //   2: full range (baseExposure), Rec.2020 primaries, sRGB curve
 inline constexpr int kDevelopDecodeVersion = 2;
+
+// Opens `path` in `lr`, as LibRaw::open_file. JPEG XL DNGs (ProRAW from iOS 17
+// on) open from `buffer` instead, the file with that raw data decoded
+// (JxlDng.h): keep `buffer` alive while `lr` is used.
+inline int openFile(LibRaw& lr, const QString& path, QByteArray& buffer) {
+  QString error;
+  buffer = photon::jxldng::uncompressed(path, &error);
+  if (!error.isEmpty())
+    LogManager::instance()->log(
+        QStringLiteral("[ RawDecode.h ] - Cannot decode the JPEG XL raw data of %1: %2").arg(path, error),
+        PHOTON_ERROR);
+  if (!buffer.isEmpty()) return lr.open_buffer(buffer.data(), size_t(buffer.size()));
+  return lr.open_file(path.toLocal8Bit().constData());
+}
 
 inline void configureDevelopDecode(LibRaw& lr) {
   auto& p = lr.imgdata.params;

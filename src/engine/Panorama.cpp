@@ -3,6 +3,7 @@
 #include "Panorama.h"
 #include "../managers/LogManager.h"
 #include "ImageDecoder.h"
+#include "RawDecode.h"
 
 #include <memory>
 #include <QDir>
@@ -202,8 +203,9 @@ cv::Mat Panorama::decodeLinear(const QString& file, const QByteArray& bytes, boo
   processor.imgdata.params.output_color = 0;
   processor.imgdata.params.use_camera_matrix = 1;
   processor.imgdata.params.half_size = halfSize ? 1 : 0;
+  QByteArray jxlBuffer;  // JPEG XL DNGs (RawDecode.h)
   const int opened = bytes.isEmpty()
-                         ? processor.open_file(file.toStdString().c_str())
+                         ? photon::raw::openFile(processor, file, jxlBuffer)
                          // Older LibRaw (Ubuntu 22.04) takes void*; it only reads the buffer.
                          : processor.open_buffer(const_cast<char*>(bytes.constData()),
                                                  size_t(bytes.size()));

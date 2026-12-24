@@ -4,6 +4,10 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+### Added
+
+- **Apple ProRAW from iPhone 15 Pro and later** (iOS 17+, JPEG XL compressed DNG, lossless or lossy) opens on every platform. Older ProRAW and other DNGs worked already.
+
 ## [v0.8.1] - 2026-12-21
 
 ### Added

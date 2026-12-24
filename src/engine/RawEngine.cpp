@@ -3580,7 +3580,7 @@ bool RawEngine::loadRawFileSync(const QString& path, int loadId) {
   m_isLoaded = false;
   clearProcessedImage();
 
-  int ret = m_processor->open_file(photon::photo::filePath(path).toLocal8Bit().data());
+  int ret = photon::raw::openFile(*m_processor, photon::photo::filePath(path), m_rawBuffer);
   if (ret != LIBRAW_SUCCESS) {
     emit errorOccurred(
         QString("Failed to open file: %1").arg(LibRaw::strerror(ret)));

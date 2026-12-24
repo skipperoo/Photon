@@ -161,7 +161,8 @@ CameraLook fitCameraLook(const QString& sourcePath) {
   LibRaw& processor = *processorOwner;
   photon::raw::configureDevelopDecode(processor);
   processor.imgdata.params.half_size = 1;
-  if (processor.open_file(photon::photo::filePath(sourcePath).toLocal8Bit().data()) !=
+  QByteArray jxlBuffer;
+  if (photon::raw::openFile(processor, photon::photo::filePath(sourcePath), jxlBuffer) !=
       LIBRAW_SUCCESS)
     return look;
   if (processor.unpack() != LIBRAW_SUCCESS) return look;

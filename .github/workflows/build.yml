@@ -65,18 +65,33 @@ jobs:
             libwayland-dev wayland-protocols libwayland-server0 libopencv-dev \
             imagemagick libtiff-dev liblcms2-dev libjpeg-turbo8-dev \
             libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libssl-dev \
-            libheif-dev
+            libheif-dev ninja-build
           wget https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           wget https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
 
+      # Ubuntu 22.04 has no libjxl package: built from source (static), cached.
+      - name: Cache libjxl (Linux)
+        if: runner.os == 'Linux'
+        id: libjxl
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/libjxl
+          key: libjxl-${{ runner.os }}-${{ hashFiles('scripts/build-libjxl.sh') }}
+
+      - name: Build libjxl (Linux)
+        if: runner.os == 'Linux' && steps.libjxl.outputs.cache-hit != 'true'
+        run: scripts/build-libjxl.sh "${{ runner.temp }}/libjxl"
+
       - name: Install Dependencies (Windows)
         if: runner.os == 'Windows'
         run: |
-          vcpkg install libraw:x64-windows vulkan:x64-windows opencv4:x64-windows tiff:x64-windows libjpeg-turbo:x64-windows lcms:x64-windows "ffmpeg[core,avcodec,avformat,swscale,gpl,x264]:x64-windows" openssl:x64-windows libheif:x64-windows
+          vcpkg install libraw:x64-windows vulkan:x64-windows opencv4:x64-windows tiff:x64-windows libjpeg-turbo:x64-windows lcms:x64-windows "ffmpeg[core,avcodec,avformat,swscale,gpl,x264]:x64-windows" openssl:x64-windows libheif:x64-windows libjxl:x64-windows
 
       - name: Configure CMake
         shell: bash
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/libjxl/lib/pkgconfig
         run: |
           mkdir -p build_dir
           cd build_dir

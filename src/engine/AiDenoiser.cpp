@@ -1459,7 +1459,8 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
   timer.start();
   auto lr = std::make_unique<LibRaw>();
   configure(*lr);
-  if (lr->open_file(photon::photo::filePath(path).toLocal8Bit().constData()) != LIBRAW_SUCCESS ||
+  QByteArray jxlBuffer;
+  if (photon::raw::openFile(*lr, photon::photo::filePath(path), jxlBuffer) != LIBRAW_SUCCESS ||
       lr->unpack() != LIBRAW_SUCCESS) {
     if (message) *message = QStringLiteral("could not read the RAW file");
     return Status::Failed;

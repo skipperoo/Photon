@@ -3,6 +3,7 @@
 #include "HdrMerge.h"
 #include "HdrMergeMath.h"
 #include "ImageDecoder.h"
+#include "RawDecode.h"
 
 #include <memory>
 #include <QDir>
@@ -138,8 +139,8 @@ bool HdrMerge::loadLinearFrame(const QString& path, Frame& frame) {
   processor.imgdata.params.output_color = 0;
   processor.imgdata.params.use_camera_matrix = 1;
 
-  if (processor.open_file(path.toLocal8Bit().constData()) != LIBRAW_SUCCESS)
-    return false;
+  QByteArray jxlBuffer;
+  if (photon::raw::openFile(processor, path, jxlBuffer) != LIBRAW_SUCCESS) return false;
   if (processor.unpack() != LIBRAW_SUCCESS) return false;
   if (processor.dcraw_process() != LIBRAW_SUCCESS) return false;
 

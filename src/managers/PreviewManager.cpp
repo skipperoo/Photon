@@ -259,7 +259,8 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
     photon::raw::configureDevelopDecode(processor);
     processor.imgdata.params.half_size = 1;  // 1080p is enough, half_size is fast
 
-    if (processor.open_file(file.toLocal8Bit().data()) == LIBRAW_SUCCESS) {
+    QByteArray jxlBuffer;
+    if (photon::raw::openFile(processor, file, jxlBuffer) == LIBRAW_SUCCESS) {
       LogManager::instance()->log(
           QString("[ PreviewManager ] - Unpacking RAW: %1").arg(rawPath));
       if (processor.unpack() == LIBRAW_SUCCESS) {

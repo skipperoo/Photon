@@ -149,6 +149,39 @@ else()
     endif()
 endif()
 
+# JPEG XL compressed DNGs (ProRAW from iOS 17 on, src/engine/JxlDng.h):
+# libjxl decodes the raw tiles LibRaw cannot. The mobile builds get a static
+# libjxl from their build-deps.sh, Ubuntu 22.04 CI from scripts/build-libjxl.sh.
+add_library(photon_jxldng STATIC src/engine/JxlDng.h src/engine/JxlDng.cpp)
+target_link_libraries(photon_jxldng PUBLIC Qt6::Core)
+option(PHOTON_ENABLE_JXL "Open JPEG XL compressed DNGs (Apple ProRAW from iOS 17; needs libjxl)" ON)
+if(PHOTON_ENABLE_JXL)
+    if(WIN32)
+        # vcpkg's libjxl has pkg-config files only.
+        find_path(PHOTON_JXL_INCLUDE_DIR jxl/decode.h)
+        find_library(PHOTON_JXL_LIBRARY NAMES jxl)
+        if(PHOTON_JXL_INCLUDE_DIR AND PHOTON_JXL_LIBRARY)
+            add_library(photon_libjxl INTERFACE)
+            target_include_directories(photon_libjxl INTERFACE ${PHOTON_JXL_INCLUDE_DIR})
+            target_link_libraries(photon_libjxl INTERFACE ${PHOTON_JXL_LIBRARY})
+            set(PHOTON_LIBJXL photon_libjxl)
+        endif()
+    else()
+        pkg_check_modules(LIBJXL IMPORTED_TARGET libjxl)
+        if(LIBJXL_FOUND)
+            set(PHOTON_LIBJXL PkgConfig::LIBJXL)
+        endif()
+    endif()
+    if(NOT PHOTON_LIBJXL)
+        message(FATAL_ERROR "[ CMakeLists.txt ] - libjxl development files not found "
+                            "(Fedora: libjxl-devel; Ubuntu 24.04: libjxl-dev, 22.04: "
+                            "scripts/build-libjxl.sh; Windows: vcpkg libjxl). Use "
+                            "-DPHOTON_ENABLE_JXL=OFF to build without JPEG XL DNG support.")
+    endif()
+    target_compile_definitions(photon_jxldng PRIVATE PHOTON_JXL=1)
+    target_link_libraries(photon_jxldng PRIVATE ${PHOTON_LIBJXL})
+endif()
+
 # Remote mode: Photon's UI streamed to a browser (e.g. an iPad) over HTTPS
 # with a password. Needs Qt WebSockets and OpenSSL (libcrypto, for the local
 # certificate authority).
@@ -585,7 +618,7 @@ if(WIN32)
         PRIVATE ${OpenCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
         PRIVATE ${PHOTON_VULKAN_LIBRARIES}
         PRIVATE Dbghelp
     )
@@ -596,7 +629,7 @@ else()
         PRIVATE ${OPENCV_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
         PRIVATE ${PHOTON_VULKAN_LIBRARIES}
     )
 endif()

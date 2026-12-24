@@ -71,7 +71,7 @@ if(WIN32)
         PRIVATE ${LibRaw_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
         PRIVATE Vulkan::Vulkan
         PRIVATE Dbghelp
     )
@@ -81,7 +81,7 @@ else()
         PRIVATE ${LIBRAW_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
         PRIVATE Vulkan::Vulkan
     )
 endif()
@@ -182,7 +182,7 @@ if(WIN32)
         PRIVATE ${LibRaw_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
         PRIVATE Vulkan::Vulkan
         PRIVATE Dbghelp
     )
@@ -192,7 +192,7 @@ else()
         PRIVATE ${LIBRAW_LIBRARIES}
         PRIVATE ${TIFF_LIBRARIES}
         PRIVATE JPEG::JPEG
-        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+        PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
         PRIVATE Vulkan::Vulkan
     )
 endif()
@@ -236,7 +236,7 @@ target_link_libraries(tst_ImageDecoder
     PRIVATE Qt6::Test Qt6::Gui
     PRIVATE ${TIFF_LIBRARIES}
     PRIVATE JPEG::JPEG
-    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
 )
 
 if(WIN32)
@@ -293,7 +293,7 @@ target_link_libraries(tst_RemoteHttp
     PRIVATE Qt6::Test Qt6::Gui
     PRIVATE ${TIFF_LIBRARIES}
     PRIVATE JPEG::JPEG
-    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif
+    PRIVATE ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng
 )
 
 if(WIN32)
@@ -309,6 +309,24 @@ target_include_directories(tst_RemoteHttp PRIVATE
     ${JPEG_INCLUDE_DIRS}
     ${LCMS2_INCLUDE_DIRS}
 )
+
+# JPEG XL compressed DNGs (src/engine/JxlDng.h); libjxl's encoder writes the fixture.
+if(PHOTON_ENABLE_JXL)
+    add_executable(tst_JxlDng
+        auto/tst_JxlDng.cpp
+        ../src/managers/CrashReporter.cpp
+        ../src/managers/LogManager.cpp
+    )
+    target_link_libraries(tst_JxlDng PRIVATE Qt6::Test Qt6::Gui photon_jxldng ${PHOTON_LIBJXL})
+    if(WIN32)
+        target_link_libraries(tst_JxlDng PRIVATE ${LibRaw_LIBRARIES} Dbghelp)
+    else()
+        target_link_libraries(tst_JxlDng PRIVATE ${LIBRAW_LIBRARIES})
+    endif()
+    target_include_directories(tst_JxlDng PRIVATE ../src ../src/engine ../src/managers
+                               ${CMAKE_BINARY_DIR} ${LIBRAW_INCLUDE_DIRS})
+    add_test(NAME tst_JxlDng COMMAND tst_JxlDng)
+endif()
 
 add_test(NAME tst_RawEngine COMMAND tst_RawEngine)
 add_test(NAME tst_PresetManager COMMAND tst_PresetManager)
@@ -346,11 +364,11 @@ add_executable(tst_Panorama
 )
 if(WIN32)
     target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LibRaw_LIBRARIES}
-                          ${OpenCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif Dbghelp)
+                          ${OpenCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng Dbghelp)
     target_include_directories(tst_Panorama PRIVATE ${LibRaw_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS})
 else()
     target_link_libraries(tst_Panorama PRIVATE Qt6::Test Qt6::Gui Qt6::Qml Qt6::Concurrent ${LIBRAW_LIBRARIES}
-                          ${OPENCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif)
+                          ${OPENCV_LIBRARIES} ${TIFF_LIBRARIES} JPEG::JPEG ${PHOTON_LCMS2_LIBRARIES} photon_heif photon_jxldng)
     target_include_directories(tst_Panorama PRIVATE ${LIBRAW_INCLUDE_DIRS} ${OPENCV_INCLUDE_DIRS})
 endif()
 target_include_directories(tst_Panorama PRIVATE ../src ../src/engine ../src/managers
@@ -386,7 +404,7 @@ if(WIN32)
     target_include_directories(tst_AiSegmenter PRIVATE ${LibRaw_INCLUDE_DIR})
 endif()
 target_link_libraries(tst_AiSegmenter PRIVATE Qt6::Test Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent
-                      Vulkan::Vulkan ${LIBRAW_LIBRARIES})
+                      Vulkan::Vulkan ${LIBRAW_LIBRARIES} photon_jxldng)
 target_include_directories(tst_AiSegmenter PRIVATE ../src ../src/engine ${CMAKE_BINARY_DIR} ${LIBRAW_INCLUDE_DIRS})
 if(TARGET ncnn)
     target_link_libraries(tst_AiSegmenter PRIVATE ncnn)

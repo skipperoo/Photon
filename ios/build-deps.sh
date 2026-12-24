@@ -13,6 +13,9 @@ IOS_MIN=17.0
 LIBRAW=0.22.0
 LCMS2=2.16
 TIFF=4.7.0
+HWY=1.4.0
+BROTLI=1.2.1
+JXL=0.13.0
 # libjpeg-turbo: Qt's own version and API (qtbase/src/3rdparty/libjpeg, here
 # 3.2.0 with the libjpeg 8 API). Everything is linked statically into one
 # binary on iOS, so Qt's JPEG reader may call these functions: a different
@@ -86,6 +89,22 @@ fetch https://www.libraw.org/data/LibRaw-$LIBRAW.tar.gz
    --enable-static --disable-shared --disable-openmp --disable-examples --enable-jpeg --enable-zlib --disable-lcms --disable-jasper \
    && make -j"$JOBS" install)
 
+# libjxl (JPEG XL compressed DNGs: ProRAW from iOS 17 on), with highway and
+# brotli; lcms2 (above) as its colour management. pkg-config finds them here.
+export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+fetch https://github.com/google/highway/archive/refs/tags/$HWY.tar.gz
+cmake_build highway-$HWY -DCMAKE_INSTALL_LIBDIR=lib -DHWY_ENABLE_TESTS=OFF -DHWY_ENABLE_EXAMPLES=OFF -DHWY_ENABLE_CONTRIB=OFF
+fetch https://github.com/google/brotli/archive/refs/tags/v$BROTLI.tar.gz
+cmake_build brotli-$BROTLI -DCMAKE_INSTALL_LIBDIR=lib -DBROTLI_DISABLE_TESTS=ON
+fetch https://github.com/libjxl/libjxl/archive/refs/tags/v$JXL.tar.gz
+cmake_build libjxl-$JXL -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_TESTING=OFF \
+  -DJPEGXL_ENABLE_TOOLS=OFF -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_MANPAGES=OFF \
+  -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF -DJPEGXL_ENABLE_JNI=OFF \
+  -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_SKCMS=OFF \
+  -DJPEGXL_ENABLE_TRANSCODE_JPEG=OFF -DJPEGXL_BUNDLE_LIBPNG=OFF \
+  -DJPEGXL_FORCE_SYSTEM_HWY=ON -DJPEGXL_FORCE_SYSTEM_BROTLI=ON -DJPEGXL_FORCE_SYSTEM_LCMS2=ON
+unset PKG_CONFIG_LIBDIR
+
 # x264 and a minimal FFmpeg for the edit video: the H.264 encoders (the
 # hardware VideoToolbox one first, libx264 as the fallback), the MP4 muxer and
 # swscale. No autodetected system libraries.
@@ -130,6 +149,7 @@ PC=$PREFIX/lib/pkgconfig
 sed -i '' 's/^Libs: .*/Libs: -L${libdir} -lraw -ljpeg -lz -lm -lc++/; /^Libs.private/d; /^Requires.private/d' "$PC/libraw.pc"
 sed -i '' 's/^Libs: .*/Libs: -L${libdir} -ltiff -ljpeg -lz -lm/; /^Libs.private/d; /^Requires.private/d' "$PC/libtiff-4.pc"
 sed -i '' 's/^Libs: .*/Libs: -L${libdir} -llcms2 -lm/; /^Libs.private/d' "$PC/lcms2.pc"
+sed -i '' 's|^Libs: .*|Libs: -L${libdir} -ljxl -ljxl_cms -lhwy -lbrotlienc -lbrotlidec -lbrotlicommon -llcms2 -lm -lc++|; /^Libs.private/d; /^Requires/d; s|^Cflags: .*|Cflags: -I${includedir} -DJXL_STATIC_DEFINE -DJXL_CMS_STATIC_DEFINE|' "$PC/libjxl.pc"
 for f in libavcodec libavformat libavutil libswscale x264; do
   priv=$(sed -n 's/^Libs.private: *//p' "$PC/$f.pc")
   priv=$(echo "$priv" | sed -E 's/-framework [A-Za-z]+//g')

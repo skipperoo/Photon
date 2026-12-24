@@ -203,8 +203,8 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
   const auto processorOwner = std::make_unique<LibRaw>();
   LibRaw& processor = *processorOwner;
   photon::raw::configureDevelopDecode(processor);
-  if (processor.open_file(file.toLocal8Bit().data()) != LIBRAW_SUCCESS)
-    return false;
+  QByteArray jxlBuffer;
+  if (photon::raw::openFile(processor, file, jxlBuffer) != LIBRAW_SUCCESS) return false;
   // Transient EXIF fields for lens-profile matching during develop.
   state["exifMake"] =
       QString::fromLocal8Bit(processor.imgdata.idata.make).trimmed();

@@ -223,8 +223,8 @@ def main():
     args = parser.parse_args()
     name = args.onnx.rsplit("/", 1)[-1]
     sizes = [int(s) for s in args.sizes.split(",")]
-    # Calibrate at most at 512 px: the peaks do not depend on the tile size.
-    x = torch.from_numpy(calibration(args.channels, min(sizes[0], 512)))
+    # At the default size: some exports only run at theirs (ISNet: 1024).
+    x = torch.from_numpy(calibration(args.channels, sizes[0]))
 
     gm = convert(onnx.load(args.onnx)).eval()
     with torch.no_grad():
@@ -244,6 +244,11 @@ def main():
     model = FirstOutput(gm).eval()
     example = torch.from_numpy(calibration(args.channels, sizes[0]))
     traced = torch.jit.trace(model, example)
+    # Every torch run before Core ML loads a model: torch's convolutions
+    # crashed once a Core ML model was in the process.
+    inputs = {size: calibration(args.channels, size) for size in sizes}
+    with torch.no_grad():
+        references = {size: model(torch.from_numpy(inp)) * out_scale for size, inp in inputs.items()}
     shapes = [(1, args.channels, s, s) for s in sizes]
     shape = ct.EnumeratedShapes(shapes=shapes, default=shapes[0]) if len(shapes) > 1 else shapes[0]
 
@@ -261,11 +266,8 @@ def main():
         """Worst Core ML vs fp32 error over the input sizes (macOS only)."""
         worst = 0.0
         for size in sizes:
-            inp = calibration(args.channels, size)
-            with torch.no_grad():
-                ref = model(torch.from_numpy(inp)) * out_scale
-            pred = torch.from_numpy(np.asarray(mlmodel.predict({"in0": inp})["out0"], dtype=np.float32))
-            worst = max(worst, relative_error(pred * out_scale, ref))
+            pred = torch.from_numpy(np.asarray(mlmodel.predict({"in0": inputs[size]})["out0"], dtype=np.float32))
+            worst = max(worst, relative_error(pred * out_scale, references[size]))
         return worst
 
     mlmodel = to_coreml(ct.precision.FLOAT16)

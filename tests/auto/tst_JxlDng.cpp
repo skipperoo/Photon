@@ -201,8 +201,10 @@ void TestJxlDng::testDecodesLikeUncompressed() {
   QVERIFY(plainBuffer.isEmpty());
   QCOMPARE(photon::raw::openFile(*viaJxl, jxlPath, jxlBuffer), LIBRAW_SUCCESS);
   QVERIFY(!jxlBuffer.isEmpty());
-  QCOMPARE(plain->unpack(), LIBRAW_SUCCESS);
-  QCOMPARE(viaJxl->unpack(), LIBRAW_SUCCESS);
+  QCOMPARE(photon::raw::unpack(*plain, plainBuffer), LIBRAW_SUCCESS);
+  QCOMPARE(photon::raw::unpack(*viaJxl, jxlBuffer), LIBRAW_SUCCESS);
+  QVERIFY(jxlBuffer.isEmpty());  // freed once unpacked; processing below must
+                                 // not need it
   QCOMPARE(viaJxl->imgdata.sizes.width, kWidth);
   QCOMPARE(viaJxl->imgdata.sizes.height, kHeight);
   // The raw values are the ones written, edge tiles included.

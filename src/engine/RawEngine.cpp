@@ -3590,7 +3590,7 @@ bool RawEngine::loadRawFileSync(const QString& path, int loadId) {
 
   if (loadId != m_currentLoadId) return false;
 
-  ret = m_processor->unpack();
+  ret = photon::raw::unpack(*m_processor, m_rawBuffer);
   if (ret != LIBRAW_SUCCESS) {
     emit errorOccurred(
         QString("Failed to unpack: %1").arg(LibRaw::strerror(ret)));

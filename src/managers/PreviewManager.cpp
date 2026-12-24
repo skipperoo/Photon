@@ -263,7 +263,7 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
     if (photon::raw::openFile(processor, file, jxlBuffer) == LIBRAW_SUCCESS) {
       LogManager::instance()->log(
           QString("[ PreviewManager ] - Unpacking RAW: %1").arg(rawPath));
-      if (processor.unpack() == LIBRAW_SUCCESS) {
+      if (photon::raw::unpack(processor, jxlBuffer) == LIBRAW_SUCCESS) {
         LogManager::instance()->log(
             QString("[ PreviewManager ] - Processing RAW: %1").arg(rawPath));
         if (processor.dcraw_process() == LIBRAW_SUCCESS) {

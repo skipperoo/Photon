@@ -222,7 +222,7 @@ cv::Mat Panorama::decodeLinear(const QString& file, const QByteArray& bytes, boo
                                  : cv::Size(sizes.width, sizes.height);
   }
 
-  if (processor.unpack() != LIBRAW_SUCCESS) {
+  if (photon::raw::unpack(processor, jxlBuffer) != LIBRAW_SUCCESS) {
     LogManager::instance()->log(
         QString("[ Panorama.cpp ] - Cannot unpack data of file %1").arg(file),
         PHOTON_ERROR);

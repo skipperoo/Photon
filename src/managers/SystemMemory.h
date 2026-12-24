@@ -5,6 +5,9 @@
 
 #include <QSemaphore>
 #include <QThread>
+#ifdef Q_OS_IOS
+#include <os/proc.h>
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -43,7 +46,12 @@ class HeavyDecodeSlot {
   HeavyDecodeSlot& operator=(const HeavyDecodeSlot&) = delete;
 
   static int count() {
+#ifdef Q_OS_IOS
+    // iOS ends the app at its own limit (6 GB on an 11 GB iPhone), not the RAM.
+    const std::uint64_t ram = os_proc_available_memory();
+#else
     const std::uint64_t ram = totalMemoryBytes();
+#endif
     const int byMemory = ram == 0 ? 64 : int(ram / (3ull << 30));
     return std::max(1, std::min(QThread::idealThreadCount() / 2, byMemory));
   }

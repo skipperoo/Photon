@@ -213,7 +213,7 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
   state["exifLens"] = QString::fromUtf8(processor.imgdata.lens.Lens).trimmed();
   state["exifFocal"] = double(processor.imgdata.other.focal_len);
   state["exifAperture"] = double(processor.imgdata.other.aperture);
-  if (processor.unpack() != LIBRAW_SUCCESS ||
+  if (photon::raw::unpack(processor, jxlBuffer) != LIBRAW_SUCCESS ||
       processor.dcraw_process() != LIBRAW_SUCCESS)
     return false;
   // Kelvin white balance relative to the camera's as-shot temperature, the

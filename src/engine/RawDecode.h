@@ -48,6 +48,18 @@ inline int openFile(LibRaw& lr, const QString& path, QByteArray& buffer) {
   return lr.open_file(path.toLocal8Bit().constData());
 }
 
+// unpack() for files opened with openFile: frees the JPEG XL decode (a full
+// uncompressed copy, ~370 MB at 48 MP) at once, since nothing reads the stream
+// after unpack (embedded thumbnails open the file on their own).
+inline int unpack(LibRaw& lr, QByteArray& buffer) {
+  const int ret = lr.unpack();
+  if (!buffer.isEmpty()) {
+    lr.recycle_datastream();
+    buffer = QByteArray();
+  }
+  return ret;
+}
+
 // LibRaw's half_size halves mosaic (Bayer, X-Trans) data only: linear DNGs
 // (ProRAW) come out full size. Halves `image` in place (2x2 box) when `lr`
 // was asked for half size and gave the full one, so half-size callers get the

@@ -49,7 +49,7 @@ QImage renderRawThumbnail(const QString& path) {
   lr.imgdata.params.half_size = 1;
   QByteArray jxlBuffer;
   if (photon::raw::openFile(lr, photon::photo::filePath(path), jxlBuffer) != LIBRAW_SUCCESS ||
-      lr.unpack() != LIBRAW_SUCCESS || lr.dcraw_process() != LIBRAW_SUCCESS)
+      photon::raw::unpack(lr, jxlBuffer) != LIBRAW_SUCCESS || lr.dcraw_process() != LIBRAW_SUCCESS)
     return QImage();
   int ret = 0;
   libraw_processed_image_t* mem = lr.dcraw_make_mem_image(&ret);

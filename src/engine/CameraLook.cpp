@@ -165,7 +165,7 @@ CameraLook fitCameraLook(const QString& sourcePath) {
   if (photon::raw::openFile(processor, photon::photo::filePath(sourcePath), jxlBuffer) !=
       LIBRAW_SUCCESS)
     return look;
-  if (processor.unpack() != LIBRAW_SUCCESS) return look;
+  if (photon::raw::unpack(processor, jxlBuffer) != LIBRAW_SUCCESS) return look;
   if (processor.dcraw_process() != LIBRAW_SUCCESS) return look;
   int ret = 0;
   libraw_processed_image_t* raw = processor.dcraw_make_mem_image(&ret);

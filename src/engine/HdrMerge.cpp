@@ -141,7 +141,7 @@ bool HdrMerge::loadLinearFrame(const QString& path, Frame& frame) {
 
   QByteArray jxlBuffer;
   if (photon::raw::openFile(processor, path, jxlBuffer) != LIBRAW_SUCCESS) return false;
-  if (processor.unpack() != LIBRAW_SUCCESS) return false;
+  if (photon::raw::unpack(processor, jxlBuffer) != LIBRAW_SUCCESS) return false;
   if (processor.dcraw_process() != LIBRAW_SUCCESS) return false;
 
   libraw_processed_image_t* image = processor.dcraw_make_mem_image();

@@ -58,6 +58,63 @@ def calibration(channels, size):
     return np.stack(planes)[None].astype(np.float32)
 
 
+def _cubic(t, a=-0.75):
+    """torch's bicubic kernel (a = -0.75)."""
+    t = abs(t)
+    if t <= 1:
+        return ((a + 2) * t - (a + 3)) * t * t + 1
+    if t < 2:
+        return ((a * t - 5 * a) * t + 8 * a) * t - 4 * a
+    return 0.0
+
+
+def _bicubic_taps(r):
+    """Per output phase, the weights of the input samples q-2..q+2 for an
+    integer upscale by r (align_corners=False, edges replicated)."""
+    taps = np.zeros((r, 5))
+    for p in range(r):
+        src = (p + 0.5) / r - 0.5
+        i0 = math.floor(src)
+        t = src - i0
+        for j, w in zip(range(-1, 3), (_cubic(t + 1), _cubic(t), _cubic(1 - t), _cubic(2 - t))):
+            taps[p, i0 + j + 2] += w
+    return taps
+
+
+_torch_interpolate = torch.nn.functional.interpolate
+
+
+def interpolate(input, size=None, scale_factor=None, mode="nearest", align_corners=None,
+                recompute_scale_factor=None, antialias=False):
+    """torch's interpolate, with bicubic upscales by an integer factor done as
+    replicate padding, a fixed grouped convolution and a pixel shuffle: Core ML
+    has no bicubic resize (EfficientViT-SAM's neck uses one)."""
+    if mode == "bicubic" and not align_corners and not antialias and input.dim() == 4:
+        h, w = int(input.shape[-2]), int(input.shape[-1])
+        if size is not None:
+            oh, ow = (size, size) if isinstance(size, int) else size
+        else:
+            sf = scale_factor if isinstance(scale_factor, (tuple, list)) else (scale_factor, scale_factor)
+            oh, ow = h * sf[0], w * sf[1]
+        oh, ow = int(oh), int(ow)
+        r = oh // h
+        if r > 1 and oh == r * h and ow == r * w:
+            channels = int(input.shape[1])
+            taps = torch.from_numpy(_bicubic_taps(r)).to(input.dtype)
+            kernel = (taps[:, None, :, None] * taps[None, :, None, :]).reshape(r * r, 1, 5, 5)
+            padded = torch.nn.functional.pad(input, (2, 2, 2, 2), mode="replicate")
+            y = torch.nn.functional.conv2d(padded, kernel.repeat(channels, 1, 1, 1), groups=channels)
+            return torch.nn.functional.pixel_shuffle(y, r)
+    return _torch_interpolate(input, size, scale_factor, mode, align_corners, recompute_scale_factor, antialias)
+
+
+def use_convertible_interpolate():
+    torch.nn.functional.interpolate = interpolate
+    for module in list(sys.modules.values()):  # `from torch.nn.functional import interpolate`
+        if module and module.__name__.startswith("onnx2torch") and getattr(module, "interpolate", None) is _torch_interpolate:
+            module.interpolate = interpolate
+
+
 class FirstOutput(nn.Module):
     """The app reads the first output only (ISNet and U2-Net add side outputs)."""
 
@@ -232,6 +289,11 @@ def main():
     gm = convert(onnx.load(args.onnx)).eval()
     with torch.no_grad():
         reference = first(gm(x)).clone()
+    use_convertible_interpolate()
+    with torch.no_grad():
+        err = relative_error(first(gm(x)), reference)
+    if not err < 1e-5:
+        sys.exit(f"[ coreml-convert.py ] - {name}: the convolution bicubic differs from torch's ({err:.3g})")
     out_scale = 1.0
     if args.fp16_rescale:
         out_scale = rescale(gm, x)

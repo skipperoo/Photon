@@ -105,6 +105,9 @@ def interpolate(input, size=None, scale_factor=None, mode="nearest", align_corne
             padded = torch.nn.functional.pad(input, (2, 2, 2, 2), mode="replicate")
             y = torch.nn.functional.conv2d(padded, kernel.repeat(channels, 1, 1, 1), groups=channels)
             return torch.nn.functional.pixel_shuffle(y, r)
+    if mode == "bicubic":
+        print(f"[ coreml-convert.py ] - bicubic left to torch: input {tuple(input.shape)}, size {size}, "
+              f"scale {scale_factor}, align_corners {align_corners}, antialias {antialias}")
     return _torch_interpolate(input, size, scale_factor, mode, align_corners, recompute_scale_factor, antialias)
 
 

@@ -4,6 +4,12 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.9.2] - 2026-12-26
+
+### Fixed
+
+- **Bulk edit, paste settings, rotate and flip lost their change on the photo open in Develop** when used from the Library: its next edit saved the old values back. That photo now takes the change through Develop, as an undoable step.
+
 ## [v0.9.1] - 2026-12-25
 
 ### Highlights

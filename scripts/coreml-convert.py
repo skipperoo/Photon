@@ -97,6 +97,8 @@ def interpolate(input, size=None, scale_factor=None, mode="nearest", align_corne
             sf = scale_factor if isinstance(scale_factor, (tuple, list)) else (scale_factor, scale_factor)
             oh, ow = h * sf[0], w * sf[1]
         oh, ow = int(oh), int(ow)
+        if (oh, ow) == (h, w):
+            return input  # every sample lands on an input pixel: the identity
         r = oh // h
         if r > 1 and oh == r * h and ow == r * w:
             channels = int(input.shape[1])

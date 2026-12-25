@@ -764,3 +764,21 @@ Short entries for features that predate this document; details live in `TASKS.md
 - Edit video on Android: x264 + a minimal static FFmpeg (H.264 encoder, MP4 muxer, swscale) in the Android image; the video goes to the gallery (MediaStore video collection, Pictures/Photon). Its dialog is one column on phones.
 - CI: `.github/workflows/android.yml` builds the arm64 APK in the photon-android image (optional stable key: `ANDROID_KEYSTORE_BASE64`).
 - Files: `content/components/{PhoneAdjustPanel,RulerScrubber,CropPanel,EditVideoDialog,MasksPanel}.qml`, `content/views/{AppContent,SettingView}.qml`, `src/engine/{AiSegmenter.cpp,RawEngine.cpp,DeviceMemory.h}`, `src/managers/{AppStateManager,ExportManager,ServiceManager}.*`, `src/platform/{Haptics,AndroidGallery}.*`, `cmake/AiMaskModels.cmake`, `cmake/aimask/NOTICE.md`, `android/{build.sh,build-deps.sh}`, `.github/workflows/android.yml`, `assets/icons/eye-off.svg`.
+
+## JPEG XL DNGs (Apple ProRAW, iOS 17+) (2026-12-25)
+
+- Purpose: ProRAW from iPhone 15 Pro and later stores its tiles JPEG XL compressed (DNG 1.7, compression 52546), which LibRaw cannot decode; those photos failed to open on every platform.
+- Algorithm: `src/engine/JxlDng.h` parses the DNG's IFDs, decodes each JPEG XL tile with libjxl (lossless or lossy) and hands LibRaw an uncompressed copy of the file; `photon::raw::openFile` (`RawDecode.h`) routes every RAW open that decodes pixels through it. The decoded buffer is freed right after LibRaw's unpack.
+- Memory: half-size decodes of linear DNGs (`ensureHalfSize`) for previews, so 48 MP ProRAW no longer runs iPhones out of memory; on iOS the heavy-job budget (`HeavyDecodeSlot`) comes from `os_proc_available_memory`.
+- Build: libjxl (`-DPHOTON_ENABLE_JXL=OFF` builds without it); Android / iOS build it in their `build-deps.sh`, Ubuntu 22.04 with `scripts/build-libjxl.sh`.
+- Files: `src/engine/{JxlDng.h,JxlDng.cpp,RawDecode.h,RawEngine.*,AiDenoiser.cpp,CameraLook.cpp,HdrMerge.cpp,Panorama.cpp}`, `src/managers/{PreviewManager.cpp,ThumbnailProvider.cpp,ExportManager.cpp,SystemMemory.h}` (`HeavyDecodeSlot`), `tests/auto/tst_JxlDng.cpp`, `CMakeLists.txt`, `android/build-deps.sh`, `ios/build-deps.sh`, `scripts/build-libjxl.sh`, CI workflows.
+
+## AI denoise and AI masks on the Neural Engine (Core ML, iOS) (2026-12-25)
+
+- Purpose: ncnn reaches the iPhone's GPU through MoltenVK or the CPU; the Neural Engine is only reachable through Core ML.
+- Conversion (`cmake/CoreMLModels.cmake`, `scripts/coreml-convert.py`, macOS configure): ONNX → onnx2torch → `torch.jit.trace` → coremltools ML program (iOS 17, fp16, input `in0`, output `out0`; denoise with enumerated 512 / 256 tiles) → `xcrun coremlcompiler` → `models/<name>.mlmodelc`. SAM's bicubic upsample is replaced by an exact conv + pixel-shuffle form (5 taps per phase).
+- fp16 rescale for RawNIND: its activations reach 3.7e5 (Bayer) and 1.1e9 (Linear), past fp16's 65504. The network is positively homogeneous (conv, deconv, LeakyReLU, maxpool, concat, pixel shuffle), so a power-of-two divisor per conv (target peak 1024, per-channel scales through concat) is folded into the weights; the output scale is stored as `photon.outputScale` in the model metadata and applied by `CoreMLModel`.
+- Precision: denoise, ISNet and U²-Net-P in fp16 (Neural Engine); the SAM encoder in fp32 (its linear attention overflows fp16; Core ML runs it on the GPU); the SAM decoder stays on ncnn.
+- Runtime: `src/engine/CoreMLModel.{h,mm}` (compute units All). In Auto (no `PHOTON_AI_DENOISE_DEVICE` override) AI denoise times Core ML against the ncnn CPU on its check tile and accepts it when the relative error is below 5e-3 and it is faster, else the GPU / CPU as before; the masks use Core ML when the `.mlmodelc` loads and fall back to the CPU for the session if a prediction fails.
+- Measured (iPhone, A20 Pro): Bayer check tile 6 ms, rel. error 1.6e-3, 24 MP denoise 1.6 s (GPU 3.0-5.3 s); Linear check tile 9 ms, rel. error 2.0e-3; SAM encode 2.2 s; the first ISNet load takes ~9 s while iOS compiles it for the Neural Engine, later loads are fast.
+- Files: `src/engine/{CoreMLModel.h,CoreMLModel.mm,AiDenoiser.h,AiDenoiser.cpp,AiSegmenter.cpp}`, `cmake/CoreMLModels.cmake`, `scripts/{coreml-convert.py,coreml-requirements.txt}`, `CMakeLists.txt`, `.github/workflows/ios.yml`.

@@ -4,10 +4,21 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.9.0] - 2026-12-25
+
+### Highlights
+
+- **Apple ProRAW from iPhone 15 Pro and later opens on every platform.**
+- **AI on the iPhone's Neural Engine:** AI denoise is 2-3× faster and the AI masks are quicker on iPhone and iPad. Android and iOS are still a preview, being tested and subject to change.
+
 ### Added
 
 - **Apple ProRAW from iPhone 15 Pro and later** (iOS 17+, JPEG XL compressed DNG, lossless or lossy) opens on every platform. Older ProRAW and other DNGs worked already.
-- **AI denoise and the AI masks use the Neural Engine on iPhone and iPad** (Core ML), falling back to the GPU or the CPU when Core ML cannot run them.
+- **AI denoise and the AI masks use the Neural Engine on iPhone and iPad** (Core ML), falling back to the GPU or the CPU when Core ML cannot run them. The first Subject mask after installing takes a few seconds longer while iOS prepares the model.
+
+### Fixed
+
+- **iPhone: opening or denoising a 48 MP ProRAW could close the app** (out of memory): previews decode at half size, and the JPEG XL copy is freed right after decoding.
 
 ## [v0.8.1] - 2026-12-21
 

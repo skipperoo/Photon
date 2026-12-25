@@ -54,6 +54,7 @@ QImage renderRawThumbnail(const QString& path) {
   int ret = 0;
   libraw_processed_image_t* mem = lr.dcraw_make_mem_image(&ret);
   photon::raw::ensureHalfSize(lr, mem);
+  const bool rendered = photon::raw::applyDngProfile(lr, mem, photon::photo::filePath(path));
   if (!mem || mem->type != LIBRAW_IMAGE_BITMAP || mem->colors != 3 ||
       mem->bits != 16) {
     if (mem) LibRaw::dcraw_clear_mem(mem);
@@ -63,7 +64,7 @@ QImage renderRawThumbnail(const QString& path) {
   int w = mem->width;
   int h = mem->height;
   QJsonObject settings;
-  settings["baseExposure"] = photon::raw::baseExposure(rgb, w, h, 3);
+  settings["baseExposure"] = rendered ? 0.0f : photon::raw::baseExposure(rgb, w, h, 3);
   settings["outputBits"] = 8;
   std::vector<ushort> pixels;
   const double scale = double(kMaxEdge) / std::max(w, h);

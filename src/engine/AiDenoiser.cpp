@@ -651,7 +651,8 @@ QString cachePath(const QString& photoPath, const QString& modelFingerprint) {
   const QFileInfo fi(photon::photo::filePath(photoPath));  // virtual copies share it
   const QString key = QString::fromLatin1(
       QCryptographicHash::hash(QStringLiteral("%1|%2|%3|%4")
-                                   .arg(modelFingerprint)
+                                   .arg(modelFingerprint +
+                                        photon::raw::decodeTag(fi.absoluteFilePath()))
                                    .arg(fi.size())
                                    .arg(fi.lastModified().toMSecsSinceEpoch())
                                    .arg(fi.fileName())
@@ -1426,7 +1427,7 @@ void configure(LibRaw& lr) {
 // (Decoding linear camera RGB and converting it in float instead was
 // measured: no difference, since LibRaw already clips each channel at the
 // black level before demosaicking.)
-Status computeLinear(LibRaw& lr, Product& out, std::atomic<bool>* abort,
+Status computeLinear(LibRaw& lr, const QString& path, Product& out, std::atomic<bool>* abort,
                      const ProgressFn& progress, QString* message,
                      const QElapsedTimer& timer) {
   if (lr.dcraw_process() != LIBRAW_SUCCESS) {
@@ -1442,6 +1443,8 @@ Status computeLinear(LibRaw& lr, Product& out, std::atomic<bool>* abort,
     if (message) *message = QStringLiteral("could not build the source image");
     return Status::Failed;
   }
+  // The model denoises the source the editor shows (its DNG tone map applied).
+  photon::raw::applyDngProfile(lr, mem, path);
   const int W = mem->width;
   const int H = mem->height;
   const size_t pixels = size_t(W) * size_t(H);
@@ -1583,7 +1586,7 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
   }
   out.model = model;
   if (model == Model::Linear)
-    return computeLinear(*lr, out, abort, progress, message, timer);
+    return computeLinear(*lr, photon::photo::filePath(path), out, abort, progress, message, timer);
   if (!isBayerLayout(*lr) || !lr->imgdata.rawdata.raw_image) {
     if (message) *message = QStringLiteral("not a Bayer mosaic");
     return Status::Unsupported;
@@ -1788,6 +1791,7 @@ Status computeFromRaw(const QString& path, Model model, Product& out,
     if (message) *message = QStringLiteral("could not build the output image");
     return Status::Failed;
   }
+  photon::raw::applyDngProfile(*lr, mem, photon::photo::filePath(path));
   out.width = mem->width;
   out.height = mem->height;
   out.rgb.resize(size_t(mem->width) * mem->height * 3);

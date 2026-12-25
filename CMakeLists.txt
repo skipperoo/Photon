@@ -152,8 +152,11 @@ endif()
 # JPEG XL compressed DNGs (ProRAW from iOS 17 on, src/engine/JxlDng.h):
 # libjxl decodes the raw tiles LibRaw cannot. The mobile builds get a static
 # libjxl from their build-deps.sh, Ubuntu 22.04 CI from scripts/build-libjxl.sh.
-add_library(photon_jxldng STATIC src/engine/JxlDng.h src/engine/JxlDng.cpp)
-target_link_libraries(photon_jxldng PUBLIC Qt6::Core)
+# DngProfile (the DNG's own gain table map, RawDecode.h) lives with it: every
+# develop decode links this library.
+add_library(photon_jxldng STATIC src/engine/JxlDng.h src/engine/JxlDng.cpp
+    src/engine/DngProfile.h src/engine/DngProfile.cpp)
+target_link_libraries(photon_jxldng PUBLIC Qt6::Core Qt6::Concurrent)
 option(PHOTON_ENABLE_JXL "Open JPEG XL compressed DNGs (Apple ProRAW from iOS 17; needs libjxl)" ON)
 if(PHOTON_ENABLE_JXL)
     if(WIN32)

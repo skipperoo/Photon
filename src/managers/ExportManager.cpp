@@ -226,13 +226,14 @@ bool loadDevelopSource(const QString& path, DevelopSource& out) {
     if (mem) LibRaw::dcraw_clear_mem(mem);
     return false;
   }
+  const bool rendered = photon::raw::applyDngProfile(processor, mem, file);
   const ushort* rgb = reinterpret_cast<const ushort*>(mem->data);
   out.pixels.assign(rgb, rgb + size_t(mem->width) * mem->height * 3);
   out.width = mem->width;
   out.height = mem->height;
   out.raw = true;
   state["baseExposure"] =
-      photon::raw::baseExposure(rgb, mem->width, mem->height, 3);
+      rendered ? 0.0f : photon::raw::baseExposure(rgb, mem->width, mem->height, 3);
   LibRaw::dcraw_clear_mem(mem);
   out.settings = state;
   return true;

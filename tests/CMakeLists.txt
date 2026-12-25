@@ -310,6 +310,12 @@ target_include_directories(tst_RemoteHttp PRIVATE
     ${LCMS2_INCLUDE_DIRS}
 )
 
+# The DNG's own gain table map and tone curve (src/engine/DngProfile.h).
+add_executable(tst_DngProfile auto/tst_DngProfile.cpp)
+target_link_libraries(tst_DngProfile PRIVATE Qt6::Test photon_jxldng)
+target_include_directories(tst_DngProfile PRIVATE ../src/engine)
+add_test(NAME tst_DngProfile COMMAND tst_DngProfile)
+
 # JPEG XL compressed DNGs (src/engine/JxlDng.h); libjxl's encoder writes the fixture.
 if(PHOTON_ENABLE_JXL)
     add_executable(tst_JxlDng

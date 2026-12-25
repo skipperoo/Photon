@@ -270,6 +270,7 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
           int ret = 0;
           libraw_processed_image_t* mem = processor.dcraw_make_mem_image(&ret);
           photon::raw::ensureHalfSize(processor, mem);
+          const bool rendered = photon::raw::applyDngProfile(processor, mem, file);
           if (mem && mem->type == LIBRAW_IMAGE_BITMAP) {
             // AI denoise: use the cached product only (never run the model
             // for a library preview).
@@ -278,9 +279,11 @@ void PreviewManager::processItem(const QString& rawPath, bool skipGpu) {
             photon::raw::applyRawWhiteBalance(
                 lastState, photon::raw::asShotKelvin(processor));
             if (mem->colors == 3 && mem->bits == 16) {
-              lastState["baseExposure"] = photon::raw::baseExposure(
-                  reinterpret_cast<const ushort*>(mem->data), mem->width,
-                  mem->height, 3);
+              lastState["baseExposure"] =
+                  rendered ? 0.0f
+                           : photon::raw::baseExposure(
+                                 reinterpret_cast<const ushort*>(mem->data), mem->width,
+                                 mem->height, 3);
               lastState["denoiseMode"] =
                   ::AppStateManager::instance()->denoiseEngine();
               photon::ai::applyToDevelopSource(

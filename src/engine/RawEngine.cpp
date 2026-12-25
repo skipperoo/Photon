@@ -2000,6 +2000,7 @@ void RawEngine::startAsyncDenoise(bool final, float zoom,
       libraw_processed_image_t* img_data =
           m_processor->dcraw_make_mem_image(&ret);
       m_processor->free_image();  // its working copy (~190 MB at 24 MP)
+      photon::raw::applyDngProfile(*m_processor, img_data, photon::photo::filePath(m_source));
       if (!img_data) {
         m_isDenoising = false;
         emit isDenoisingChanged();
@@ -3501,10 +3502,13 @@ void RawEngine::loadRawFileAsync(const QString& path) {
         m_processor->dcraw_process();
         libraw_processed_image_t* img = m_processor->dcraw_make_mem_image();
         m_processor->free_image();  // its working copy (~190 MB at 24 MP)
+        const bool rendered =
+            photon::raw::applyDngProfile(*m_processor, img, photon::photo::filePath(path));
         if (img) {
           const ushort* rgb = reinterpret_cast<const ushort*>(img->data);
-          m_baseExposure = photon::raw::baseExposure(rgb, img->width,
-                                                     img->height, img->colors);
+          m_baseExposure = rendered ? 0.0f
+                                    : photon::raw::baseExposure(rgb, img->width,
+                                                                img->height, img->colors);
           setSceneWhite(
               computeSceneWhite(rgb, img->width, img->height, img->colors));
           computeSceneStats(rgb, img->width, img->height, img->colors);
@@ -3944,6 +3948,7 @@ bool RawEngine::ensureProcessedImageLocked() {
   m_processedImage = m_processor->dcraw_make_mem_image(&ret);
   m_processor->free_image();  // its working copy (~190 MB at 24 MP)
   if (!m_processedImage) return false;
+  photon::raw::applyDngProfile(*m_processor, m_processedImage, photon::photo::filePath(m_source));
   applyAiBlendLocked();
   // The histogram reads this image, and the brush masks' frame is its size:
   // requests made before it existed are made again.
@@ -6028,6 +6033,7 @@ void RawEngine::ensureAiMasks() {
         libraw_processed_image_t* img =
             ret == LIBRAW_SUCCESS ? m_processor->dcraw_make_mem_image(&ret) : nullptr;
         photon::raw::ensureHalfSize(*m_processor, img);
+        photon::raw::applyDngProfile(*m_processor, img, photon::photo::filePath(m_source));
         m_processor->free_image();
         updateProcessingParams();
         if (!img) return QStringLiteral("the photo is not loaded");

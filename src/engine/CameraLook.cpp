@@ -1,6 +1,7 @@
 #include "PhotoId.h"
 #include "AgxToneMap.h"
 #include "ColorSpace.h"
+#include "DngProfile.h"
 #include "ToneMath.h"
 #include "RawDecode.h"
 #include "CameraLook.h"
@@ -76,6 +77,33 @@ QImage extractCameraJpeg(const QString& path) {
   return img.transformed(trans);
 }
 
+// The DNG's ProfileToneCurve (linear in, linear out) as a look: knots evenly
+// spaced in sRGB-encoded input, so the shadows get their share.
+CameraToneCurve curveFromProfile(const std::vector<std::pair<float, float>>& points) {
+  CameraToneCurve curve;
+  if (points.size() < 2) return curve;
+  for (int i = 0; i < kToneKnots; ++i) {
+    const float x = srgbToLinearF(float(i + 1) / float(kToneKnots + 1));
+    auto it = std::lower_bound(points.begin(), points.end(), x,
+                               [](const std::pair<float, float>& p, float v) { return p.first < v; });
+    float y;
+    if (it == points.begin()) {
+      y = it->second;
+    } else if (it == points.end()) {
+      y = points.back().second;
+    } else {
+      const auto& a = *(it - 1);
+      const auto& b = *it;
+      y = b.first > a.first ? a.second + (x - a.first) / (b.first - a.first) * (b.second - a.second)
+                            : b.second;
+    }
+    curve.knots[i][0] = x;
+    curve.knots[i][1] = std::clamp(y, 0.0f, 0.9999f);
+  }
+  if (!curve.validate()) return CameraToneCurve();
+  return curve;
+}
+
 }  // namespace
 
 QString cameraLookCachePath(const QString& sourcePath) {
@@ -120,7 +148,9 @@ CameraLook loadCameraLook(const QString& sourcePath) {
   const QJsonObject obj = QJsonDocument::fromJson(file.readAll()).object();
   // The fit is made against the develop decode: refit when it changed.
   if (obj.value("version").toInt() != kCameraLookVersion ||
-      obj.value("decode").toInt() != photon::raw::kDevelopDecodeVersion)
+      obj.value("decode").toInt() != photon::raw::kDevelopDecodeVersion ||
+      obj.value("decodeTag").toString() !=
+          photon::raw::decodeTag(photon::photo::filePath(sourcePath)))
     return look;
   if (obj.value("unavailable").toBool()) {
     look.unavailable = true;
@@ -145,6 +175,8 @@ bool saveCameraLook(const QString& sourcePath, const CameraLook& look) {
   }
   obj["version"] = kCameraLookVersion;
   obj["decode"] = photon::raw::kDevelopDecodeVersion;
+  const QString tag = photon::raw::decodeTag(photon::photo::filePath(sourcePath));
+  if (!tag.isEmpty()) obj["decodeTag"] = tag;
   QFile file(path);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
   return file.write(QJsonDocument(obj).toJson(QJsonDocument::Compact)) > 0;
@@ -152,6 +184,22 @@ bool saveCameraLook(const QString& sourcePath, const CameraLook& look) {
 
 CameraLook fitCameraLook(const QString& sourcePath) {
   CameraLook look;
+
+  // A DNG that renders itself (Apple ProRAW): the decode already has its
+  // local tone map (RawDecode.h), and the look is the profile's tone curve.
+  const photon::dngprofile::Profile profile =
+      photon::dngprofile::read(photon::photo::filePath(sourcePath));
+  if (profile.gainTableMap.valid()) {
+    look.tone = curveFromProfile(profile.toneCurve);
+    look.unavailable = !look.tone.valid;
+    LogManager::instance()->log(
+        QString("[ CameraLook.cpp ] - %1: %2")
+            .arg(QFileInfo(sourcePath).fileName(),
+                 look.tone.valid ? QStringLiteral("the DNG's own tone curve")
+                                 : QStringLiteral("DNG tone map without a tone curve, no look")),
+        PHOTON_DEBUG);
+    return look;
+  }
 
   // Decode the sensor proxy the way the render does: the same LibRaw
   // parameters as the engine (camera white balance, auto-bright threshold),

@@ -724,6 +724,8 @@ QByteArray sourceKey(const QString& photoPath, const QJsonObject& state) {
   id[QStringLiteral("size")] = double(fi.size());
   id[QStringLiteral("mtime")] = double(fi.lastModified().toMSecsSinceEpoch());
   id[QStringLiteral("decode")] = photon::raw::kDevelopDecodeVersion;
+  if (!photon::raw::decodeTag(fi.absoluteFilePath()).isEmpty())
+    id[QStringLiteral("dngProfile")] = true;
   const bool lens = state.value(QStringLiteral("lensProfileEnabled")).toBool();
   id[QStringLiteral("lens")] = lens;
   if (lens) {

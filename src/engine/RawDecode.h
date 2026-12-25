@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "DngProfile.h"
 #include "JxlDng.h"
 #include "../managers/LogManager.h"
 #include "WhiteBalance.h"
@@ -86,6 +87,32 @@ inline void ensureHalfSize(const LibRaw& lr, libraw_processed_image_t* image) {
   image->width = ushort(w);
   image->height = ushort(h);
   image->data_size = unsigned(size_t(w) * h * 6);
+}
+
+// The DNG's own local tone map (DngProfile.h: Apple ProRAW's
+// ProfileGainTableMap with its BaselineExposure) applied to a develop decode
+// of `path`, always, as Lightroom does: call it after dcraw_make_mem_image
+// (and ensureHalfSize) wherever a develop source is decoded, so every path
+// renders the same pixels. Not for HDR merges and panoramas, which want the
+// scene-linear frames. True when applied: the decode is then display-referred
+// and takes no RAW base exposure.
+inline bool applyDngProfile(const LibRaw& lr, libraw_processed_image_t* image,
+                            const QString& path) {
+  if (!image || image->type != LIBRAW_IMAGE_BITMAP || image->colors != 3 ||
+      image->bits != 16 || !photon::dngprofile::hasGainTableMap(path))
+    return false;
+  const photon::dngprofile::Profile profile = photon::dngprofile::read(path);
+  if (!profile.gainTableMap.valid()) return false;
+  photon::dngprofile::apply(profile, reinterpret_cast<uint16_t*>(image->data), image->width,
+                            image->height, lr.imgdata.sizes.flip);
+  return true;
+}
+
+// Added to the keys of caches of decode-derived data (AI denoise products,
+// AI masks, camera looks) for files whose decode applyDngProfile changes;
+// empty otherwise, so the other files keep their caches.
+inline QString decodeTag(const QString& path) {
+  return photon::dngprofile::hasGainTableMap(path) ? QStringLiteral("|gtm1") : QString();
 }
 
 inline void configureDevelopDecode(LibRaw& lr) {

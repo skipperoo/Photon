@@ -17,8 +17,8 @@ set(_coreml_rawnind_bayer_args --channels 4 --sizes 512,256 --fp16-rescale --dev
 set(_coreml_rawnind_linear_args --channels 3 --sizes 512,256 --fp16-rescale --device-checked)
 set(_coreml_isnet_general_use_args --channels 3 --sizes 1024 --mask)
 set(_coreml_u2netp_args --channels 3 --sizes 320 --mask)
-# The attention's products and normalization overflow fp16: kept in fp32.
-set(_coreml_efficientvit_sam_l0_encoder_args --channels 3 --sizes 512 --fp32-ops matmul,real_div)
+# Its attention overflows fp16: fp32, for the GPU (see the script).
+set(_coreml_efficientvit_sam_l0_encoder_args --channels 3 --sizes 512 --fp32)
 
 set(_coreml_missing "")
 foreach(m IN LISTS _coreml_models)

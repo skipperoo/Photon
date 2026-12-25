@@ -15,9 +15,10 @@ scale is stored in the metadata (photon.outputScale) and applied by the app
 fp16 rounding still costs RawNIND Bayer 7e-3 on a CI Mac (the fp32 Core ML
 conversion matches torch to 2e-7; the error is spread over the tile, an fp32
 tail does not change it, and models mixing fp16 and fp32 crash Core ML there).
-EfficientViT-SAM's linear attention sums over thousands of positions in its
-matrix products, past fp16 (0.6 relative error): --fp32-ops keeps those op
-types (matmul, real_div) in fp32, the rest in fp16.
+EfficientViT-SAM's linear attention sums over thousands of positions, past
+fp16 (0.6 relative error, also with its products and division in fp32: the
+results pass through fp16 ops before the division): --fp32 converts it in
+fp32, for the GPU.
 
 A CI Mac has no Neural Engine, so for the denoise models --device-checked
 only reports the error: the app compares them with ncnn on the device's own
@@ -294,8 +295,8 @@ def main():
     parser.add_argument("--channels", type=int, required=True)
     parser.add_argument("--sizes", default="512", help="square input sides; the first is the default shape")
     parser.add_argument("--fp16-rescale", action="store_true")
-    parser.add_argument("--fp32-ops", default="",
-                        help="comma-separated MIL op types kept in fp32 (Core ML runs them on the GPU)")
+    parser.add_argument("--fp32", action="store_true",
+                        help="the whole model in fp32 (Core ML runs it on the GPU)")
     parser.add_argument("--mask", action="store_true",
                         help="0..1 mask output: the error is the mean absolute difference")
     parser.add_argument("--device-checked", action="store_true",
@@ -361,10 +362,7 @@ def main():
             worst = max(worst, err)
         return worst
 
-    fp32_types = frozenset(t for t in args.fp32_ops.split(",") if t)
-    precision = (ct.transform.FP16ComputePrecision(op_selector=lambda op: op.op_type not in fp32_types)
-                 if fp32_types else ct.precision.FLOAT16)
-    mlmodel = to_coreml(precision)
+    mlmodel = to_coreml(ct.precision.FLOAT32 if args.fp32 else ct.precision.FLOAT16)
     if sys.platform == "darwin":
         err = error_of(mlmodel)
         kind = "mean abs. error" if args.mask else "rel. error"
@@ -374,8 +372,7 @@ def main():
                 sys.exit(f"[ coreml-convert.py ] - {name}: Core ML result differs ({err:.3g} >= {TOLERANCE})")
             print(f"[ coreml-convert.py ] - {name}: above {TOLERANCE}; the app checks it on the device "
                   "and falls back to ncnn there")
-    mlmodel.short_description = f"Photon AI model ({name}), fp16" + (
-        f" ({args.fp32_ops} in fp32)" if fp32_types else "")
+    mlmodel.short_description = f"Photon AI model ({name}), {'fp32' if args.fp32 else 'fp16'}"
     mlmodel.user_defined_metadata["photon.outputScale"] = repr(out_scale)
     mlmodel.save(args.out)
 

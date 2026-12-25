@@ -85,6 +85,7 @@ class TestRawEngine : public QObject {
   void testHdrMergeRadiometric();
   void testCameraLookToneFit();
   void testCameraLookAgxFit();
+  void testCameraLookAgxDerived();
   void testWhiteBalanceKelvin();
   void testLensFunRealDatabase();
   void testOklabCreativeOps();
@@ -1201,6 +1202,37 @@ void TestRawEngine::testCameraLookAgxFit() {
     QVERIFY(nightLook.tone.valid);
     QVERIFY(!nightLook.unavailable);
     QVERIFY(nightLook.tone.apply(0.02f) < 0.02f * 0.8f);
+  }
+}
+
+void TestRawEngine::testCameraLookAgxDerived() {
+  // A scene look's AgX counterpart lands a neutral grey on the same camera
+  // value: AgX(x) through the AgX look equals the scene look at x.
+  photon::cameralook::CameraToneCurve tone;
+  for (int i = 0; i < photon::cameralook::kToneKnots; ++i) {
+    const float x = std::pow(float(i + 1) / float(photon::cameralook::kToneKnots + 1), 2.2f);
+    tone.knots[i][0] = x;
+    tone.knots[i][1] = 0.9f * std::pow(x, 1.2f);
+  }
+  QVERIFY(tone.validate());
+  const auto agx = photon::cameralook::agxToneFromSceneTone(tone);
+  QVERIFY(agx.valid);
+  for (float x : {0.02f, 0.18f, 0.5f}) {
+    float r = x, g = x, b = x;
+    photon::agx::tonemap(r, g, b);
+    const float agxGrey = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    QVERIFY2(std::abs(agx.apply(agxGrey) - tone.apply(x)) < 0.01f,
+             qPrintable(QString("x %1: %2 vs %3").arg(x).arg(agx.apply(agxGrey)).arg(tone.apply(x))));
+  }
+  QVERIFY(!photon::cameralook::agxToneFromSceneTone(photon::cameralook::CameraToneCurve()).valid);
+
+  // A ProRAW sample (its own tone curve) gets an AgX look too.
+  const QString proraw = QCoreApplication::applicationDirPath() +
+                         QStringLiteral("/../../testphoton/IMG_0065.DNG");
+  if (QFileInfo::exists(proraw)) {
+    const auto look = photon::cameralook::fitCameraLook(proraw);
+    QVERIFY(look.tone.valid);
+    QVERIFY(look.agxTone.valid);
   }
 }
 

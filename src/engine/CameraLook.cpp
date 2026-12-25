@@ -106,6 +106,41 @@ CameraToneCurve curveFromProfile(const std::vector<std::pair<float, float>>& poi
 
 }  // namespace
 
+CameraToneCurve agxToneFromSceneTone(const CameraToneCurve& tone) {
+  CameraToneCurve agx;
+  if (!tone.valid) return agx;
+  // AgX of a neutral grey (the same in sRGB primaries); 0 where AgX's toe
+  // gives no light (it is NaN there).
+  const auto agxGrey = [](float x) {
+    float r = x, g = x, b = x;
+    photon::agx::tonemap(r, g, b);
+    const float l = luma709(r, g, b);
+    return std::isfinite(l) ? std::max(l, 0.0f) : 0.0f;
+  };
+  const float lo = tone.knots[0][0];
+  const float hi = tone.knots[kToneKnots - 1][0];
+  const float aLo = std::max(agxGrey(lo), 1e-4f);
+  const float aHi = agxGrey(hi);
+  if (!(aHi > aLo)) return agx;
+  // Knots evenly spaced in AgX's sRGB-encoded output over the scene look's
+  // range; AgX is monotone, so each one's scene value is found by bisection.
+  const float eLo = linearToSrgbF(aLo), eHi = linearToSrgbF(aHi);
+  float prevY = 0.0f;
+  for (int i = 0; i < kToneKnots; ++i) {
+    const float a = srgbToLinearF(eLo + (eHi - eLo) * float(i) / float(kToneKnots - 1));
+    float x0 = std::log2(lo) - 4.0f, x1 = std::log2(hi);
+    for (int k = 0; k < 40; ++k) {
+      const float mid = 0.5f * (x0 + x1);
+      (agxGrey(std::exp2(mid)) < a ? x0 : x1) = mid;
+    }
+    prevY = std::max(prevY, std::min(tone.apply(std::exp2(0.5f * (x0 + x1))), 0.9999f));
+    agx.knots[i][0] = a;
+    agx.knots[i][1] = prevY;
+  }
+  if (!agx.validate()) return CameraToneCurve();
+  return agx;
+}
+
 QString cameraLookCachePath(const QString& sourcePath) {
   const QFileInfo info(photon::photo::filePath(sourcePath));  // shared by virtual copies
   return QDir::toNativeSeparators(
@@ -159,6 +194,7 @@ CameraLook loadCameraLook(const QString& sourcePath) {
   look.tone = toneCurveFromJson(obj);
   if (!look.tone.valid) return CameraLook();
   look.agxTone = toneCurveFromJson(obj.value("agx").toObject());
+  if (!look.agxTone.valid) look.agxTone = agxToneFromSceneTone(look.tone);
   return look;
 }
 
@@ -191,6 +227,7 @@ CameraLook fitCameraLook(const QString& sourcePath) {
       photon::dngprofile::read(photon::photo::filePath(sourcePath));
   if (profile.gainTableMap.valid()) {
     look.tone = curveFromProfile(profile.toneCurve);
+    look.agxTone = agxToneFromSceneTone(look.tone);
     look.unavailable = !look.tone.valid;
     LogManager::instance()->log(
         QString("[ CameraLook.cpp ] - %1: %2")
@@ -357,6 +394,8 @@ CameraLook fitCameraLook(const QString& sourcePath) {
   }
   look.tone = fitCameraToneCurve(pairs);
   look.agxTone = fitCameraToneCurve(agxPairs);
+  const bool agxFitted = look.agxTone.valid;
+  if (!agxFitted) look.agxTone = agxToneFromSceneTone(look.tone);
   if (!look.tone.valid) {
     LogManager::instance()->log(
         QString("[ CameraLook.cpp ] - %1: fit did not pass the acceptance "
@@ -375,7 +414,7 @@ CameraLook fitCameraLook(const QString& sourcePath) {
           .arg(QFileInfo(sourcePath).fileName())
           .arg(double(look.tone.knots[0][0]))
           .arg(double(look.tone.knots[kToneKnots - 1][0]))
-          .arg(look.agxTone.valid ? "fitted" : "not needed"),
+          .arg(agxFitted ? "fitted" : look.agxTone.valid ? "derived" : "unavailable"),
       PHOTON_DEBUG);
   return look;
 }

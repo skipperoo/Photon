@@ -22,8 +22,9 @@ struct CameraLook {
   CameraToneCurve tone;
   // The look for the AgX profile: AgX-rendered luminance -> camera luminance
   // (AgX is a tone map of its own, so the look is fitted on its output; at
-  // 100% both profiles land on the camera's rendering). May be invalid when
-  // AgX alone is already as close to the camera as the fit allows.
+  // 100% both profiles land on the camera's rendering). Derived from `tone`
+  // (agxToneFromSceneTone) when the fit has none or the file brings its own
+  // tone curve.
   CameraToneCurve agxTone;
   // The fit ran and this photo has no usable look (no embedded JPEG, a JPEG
   // that does not match the sensor, too few samples, or a rejected fit). It is
@@ -51,6 +52,11 @@ CameraLook obtainCameraLook(const QString& sourcePath);
 // Sets settings["cameraLook"] (and settings["cameraLookAgx"]) for a RAW whose
 // cameraLookAmount is > 0, so a develop matches the interactive preview.
 void applyToSettings(const QString& sourcePath, QJsonObject& settings);
+
+// The AgX look implied by a scene look: each knot's scene luminance taken
+// through AgX as a neutral grey, paired with the camera luminance the scene
+// look gives it. Invalid when `tone` is, or AgX flattens two knots.
+CameraToneCurve agxToneFromSceneTone(const CameraToneCurve& tone);
 
 QJsonObject toneCurveToJson(const CameraToneCurve& curve);
 CameraToneCurve toneCurveFromJson(const QJsonObject& obj);

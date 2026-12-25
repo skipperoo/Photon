@@ -447,8 +447,9 @@ Rectangle {
         window.applySettingsToSelection(window.copiedSettings)
     }
 
-    // Writes `settings` over the same keys of every selected photo (the open
-    // one through the viewport, so it shows and records the edit).
+    // Writes `settings` over the same keys of every selected photo. The photo
+    // loaded in the viewport (also while the Library shows) goes through the
+    // viewport: written behind it, its next commit would save the old values back.
     function applySettingsToSelection(settings) {
         if (!settings || Object.keys(settings).length === 0)
             return
@@ -457,7 +458,7 @@ Rectangle {
 
         var currentPath = AppState.currentImage
         var currentSelected = AppState.selectedImages.indexOf(currentPath) !== -1
-        if (currentSelected && rawViewport && AppState.currentView === AppState.ViewState.Develop) {
+        if (currentSelected && rawViewport && rawViewport.source === currentPath) {
             rawViewport.applySettings(settings)
             AppState.applySettingsForSelected(settings, currentPath)
         } else {
@@ -468,7 +469,7 @@ Rectangle {
     function rotateSelectionRight() {
         var currentPath = AppState.currentImage
         var currentSelected = AppState.selectedImages.indexOf(currentPath) !== -1
-        if (currentSelected && rawViewport && AppState.currentView === AppState.ViewState.Develop) {
+        if (currentSelected && rawViewport && rawViewport.source === currentPath) {
             rawViewport.orientationSteps = (rawViewport.orientationSteps + 1) % 4
             rawViewport.commitEdit()
             AppState.rotateSelectedRight(currentPath)
@@ -480,7 +481,7 @@ Rectangle {
     function rotateSelectionLeft() {
         var currentPath = AppState.currentImage
         var currentSelected = AppState.selectedImages.indexOf(currentPath) !== -1
-        if (currentSelected && rawViewport && AppState.currentView === AppState.ViewState.Develop) {
+        if (currentSelected && rawViewport && rawViewport.source === currentPath) {
             rawViewport.orientationSteps = (rawViewport.orientationSteps + 3) % 4
             rawViewport.commitEdit()
             AppState.rotateSelectedLeft(currentPath)
@@ -492,7 +493,7 @@ Rectangle {
     function flipSelectionHorizontal() {
         var currentPath = AppState.currentImage
         var currentSelected = AppState.selectedImages.indexOf(currentPath) !== -1
-        if (currentSelected && rawViewport && AppState.currentView === AppState.ViewState.Develop) {
+        if (currentSelected && rawViewport && rawViewport.source === currentPath) {
             rawViewport.flipHorizontal = !rawViewport.flipHorizontal
             rawViewport.commitEdit()
             AppState.flipSelectedHorizontal(currentPath)
@@ -504,7 +505,7 @@ Rectangle {
     function flipSelectionVertical() {
         var currentPath = AppState.currentImage
         var currentSelected = AppState.selectedImages.indexOf(currentPath) !== -1
-        if (currentSelected && rawViewport && AppState.currentView === AppState.ViewState.Develop) {
+        if (currentSelected && rawViewport && rawViewport.source === currentPath) {
             rawViewport.flipVertical = !rawViewport.flipVertical
             rawViewport.commitEdit()
             AppState.flipSelectedVertical(currentPath)

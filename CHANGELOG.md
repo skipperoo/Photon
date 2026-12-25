@@ -4,6 +4,21 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.10.0] - 2026-12-25
+
+### Highlights
+
+- **Apple ProRAW opens the way the iPhone rendered it:** Photon applies the local tone mapping Apple stores in the file, and Camera Look uses Apple's own tone curve.
+
+### Added
+
+- **Apple's tone map for ProRAW** (the DNG's ProfileGainTableMap with its BaselineExposure), on every platform and in every view: Develop, export, library previews and thumbnails, AI denoise and AI masks. Existing ProRAW edits open with brighter shadows, and their AI denoise and AI masks are computed once more.
+- **Camera Look for ProRAW** uses the profile's own tone curve instead of fitting the embedded JPEG.
+
+### Fixed
+
+- **Camera Look did nothing with the AgX profile** on ProRAW and on photos whose AgX fit was rejected: the AgX look is now derived from the photo's look whenever it has none.
+
 ## [v0.9.0] - 2026-12-25
 
 ### Highlights

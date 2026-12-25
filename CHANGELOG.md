@@ -4,7 +4,7 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
-## [v0.10.0] - 2026-12-25
+## [v0.9.1] - 2026-12-25
 
 ### Highlights
 

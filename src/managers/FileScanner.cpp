@@ -16,6 +16,7 @@
 #include <libraw/libraw.h>
 
 #include <algorithm>
+#include <memory>
 #include <QCoreApplication>
 #include <QFile>
 #include <QPointer>
@@ -63,11 +64,12 @@ int readRating(const QString& id, const QSet<QString>& ratingFiles,
 QDateTime readShotTime(const QFileInfo& file) {
   const QString ext = file.suffix().toLower();
   if (photon::ImageDecoder::rawExtensions().contains(ext)) {
-    LibRaw lr;
+    // On the heap: LibRaw is too big for a worker thread's stack (512 KB on iOS).
+    const auto lr = std::make_unique<LibRaw>();
     // The timestamp is parsed with the metadata, also for files LibRaw
     // cannot decode (JPEG XL DNGs).
-    lr.open_file(file.absoluteFilePath().toLocal8Bit().constData());
-    const time_t t = lr.imgdata.other.timestamp;
+    lr->open_file(file.absoluteFilePath().toLocal8Bit().constData());
+    const time_t t = lr->imgdata.other.timestamp;
     return t > 0 ? QDateTime::fromSecsSinceEpoch(qint64(t)) : QDateTime();
   }
   const QString stamp = photon::ImageDecoder::readMetadata(file.absoluteFilePath())
@@ -94,6 +96,7 @@ QThreadPool* scanPool() {
   static QThreadPool* pool = [] {
     auto* p = new QThreadPool(QCoreApplication::instance());
     p->setMaxThreadCount(1);
+    p->setStackSize(4 * 1024 * 1024);  // as the global pool (main.cpp): iOS threads get 512 KB
     return p;
   }();
   return pool;

@@ -673,6 +673,69 @@ Control {
             }
             // ScrollBar.vertical: PhotonScrollBar {}
 
+            // Phone, selecting: swipe sideways from a photo to give every photo
+            // passed (in grid order) the opposite of the first one's state, as
+            // in iOS Photos; back over a photo restores it, the edges scroll.
+            // Vertical swipes still scroll (only the x axis starts the drag).
+            DragHandler {
+                id: swipeSelect
+                enabled: root.phone && root.selecting
+                target: null
+                yAxis.enabled: false
+                property int anchorIndex: -1
+                property bool selectTo: true
+                property var before: []
+                // The finger in the grid's viewport.
+                readonly property point viewPos: grid.mapFromItem(null, centroid.scenePosition.x, centroid.scenePosition.y)
+                function update() {
+                    if (anchorIndex < 0) return
+                    const p = grid.contentItem.mapFromItem(null, centroid.scenePosition.x, centroid.scenePosition.y)
+                    const index = grid.indexAt(Math.max(0, Math.min(p.x, grid.width - 1)), p.y)
+                    if (index < 0) return
+                    const lo = Math.min(anchorIndex, index), hi = Math.max(anchorIndex, index)
+                    const chosen = new Set(before)
+                    for (let i = lo; i <= hi; ++i) {
+                        const path = rawFilesModel.get(i).path
+                        if (selectTo) chosen.add(path)
+                        else chosen.delete(path)
+                    }
+                    if (chosen.size !== AppState.selectionCount
+                            || Array.from(chosen).some(path => !AppState.isSelected(path)))
+                        AppState.selectAll(Array.from(chosen))
+                }
+                onActiveChanged: {
+                    if (active) {
+                        const p = grid.contentItem.mapFromItem(null, centroid.pressPosition.x, centroid.pressPosition.y)
+                        anchorIndex = grid.indexAt(p.x, p.y)
+                        if (anchorIndex < 0) return
+                        before = AppState.selectedImages.slice()
+                        selectTo = !AppState.isSelected(rawFilesModel.get(anchorIndex).path)
+                        update()
+                    } else {
+                        anchorIndex = -1
+                        before = []
+                        if (AppState.selectionCount === 0) root.selecting = false
+                    }
+                }
+                onCentroidChanged: if (active) update()
+            }
+            interactive: !swipeSelect.active
+            // Swiping near the top or bottom edge scrolls, faster closer to it.
+            Timer {
+                interval: 16
+                repeat: true
+                running: swipeSelect.active && swipeSelect.anchorIndex >= 0
+                         && (swipeSelect.viewPos.y < 72 || swipeSelect.viewPos.y > grid.height - 72)
+                onTriggered: {
+                    const y = swipeSelect.viewPos.y
+                    const step = y < 72 ? -(72 - Math.max(0, y)) / 4 : (Math.min(grid.height, y) - grid.height + 72) / 4
+                    const top = grid.originY - grid.topMargin
+                    const bottom = Math.max(top, grid.originY + grid.contentHeight + grid.bottomMargin - grid.height)
+                    grid.contentY = Math.max(top, Math.min(bottom, grid.contentY + step))
+                    swipeSelect.update()
+                }
+            }
+
             model: rawFilesModel
 
             delegate: Item {

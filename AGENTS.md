@@ -95,7 +95,7 @@ Keep local study notes in `research/` as the deep reference for the current phas
 ### General Rules
 
 - **GIT POLICY:** NEVER merge changes or perform git operations (commit, push, checkout) unless explicitly asked by the user.
-- **Mobile work:** any feature or fix that touches the Android / iOS builds is developed on its own branch, never on `develop`, and that branch is always committed and pushed, so CI builds the APK / unsigned IPA for testing on the devices (download them from the run's artifacts: `gh run download`). Pushes to `mobile-*`, `android-*` and `ios-*` branches start the CI by themselves; on any other branch start it with `gh workflow run ios.yml --ref <branch>` (and `android.yml`). Merging into `develop` still waits for the user's confirmation.
+- **Mobile work:** any feature or fix that touches the Android / iOS builds is developed on its own branch, never on `develop`, and that branch is always committed and pushed, so CI builds the APK / unsigned IPA for testing on the devices (download them from the run's artifacts with `gh run download <run> -D build-<ios|android>/<short commit hash>`: always into `build-ios/` / `build-android/` in the repo, both gitignored). Pushes to `mobile-*`, `android-*` and `ios-*` branches start the CI by themselves; on any other branch start it with `gh workflow run ios.yml --ref <branch>` (and `android.yml`). Merging into `develop` still waits for the user's confirmation.
 - **STRICT SAFETY RULE:** ALWAYS build and manually RUN the application (`./build/Photon`) to verify runtime stability and UI correctness BEFORE merging any changes.
 - **STRICT CODE INTEGRITY:** NEVER use ellipses (`...`) placeholders. Provide full content for all modifications.
 

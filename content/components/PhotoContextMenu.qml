@@ -8,6 +8,10 @@ T.Menu {
     topPadding: 4
     bottomPadding: 4
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    // Grows from where it opens (the press).
+    transformOrigin: T.Popup.TopLeft
+    enter: PopupEnter {}
+    exit: PopupExit {}
 
     // ─── Properties ──────────────────────────────────────────────────────────
 

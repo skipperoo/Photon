@@ -132,6 +132,18 @@ Control {
         }
     }
 
+    // Phone: the square of a photo in the grid, in `target`'s coordinates (null when
+    // it is not listed). `reveal` scrolls it into view first.
+    function thumbRect(path, target, reveal) {
+        for (let i = 0; i < rawFilesModel.count; ++i) {
+            if (rawFilesModel.get(i).path !== path) continue
+            if (reveal) grid.positionViewAtIndex(i, GridView.Contain)
+            const cell = grid.itemAtIndex(i)
+            return cell ? cell.mapToItem(target, 1, 1, cell.width - 2, cell.height - 2) : null
+        }
+        return null
+    }
+
     HdrDialog {
         id: hdrDialog
         photoCount: AppState.selectedImages.length
@@ -288,13 +300,36 @@ Control {
                     }
                 }
             }
-            Text {
+            // The album's name gives way to the count while selecting.
+            Item {
                 Layout.fillWidth: true
-                text: root.selecting ? AppState.selectionCount + " selected"
-                                     : window.libraryTitle()
-                font: Theme.fontTitle
-                color: Theme.foreground
-                elide: Text.ElideMiddle
+                Layout.preferredHeight: 52  // not fillHeight: the row would then fill the view
+                Text {
+                    width: parent.width
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: root.selecting ? -6 : 0
+                    opacity: root.selecting ? 0 : 1
+                    visible: opacity > 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.ms(160) } }
+                    Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: Theme.ms(220); easing.type: Theme.easeMove } }
+                    text: window.libraryTitle()
+                    font: Theme.fontTitle
+                    color: Theme.foreground
+                    elide: Text.ElideMiddle
+                }
+                Text {
+                    width: parent.width
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: root.selecting ? 0 : 6
+                    opacity: root.selecting ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.ms(160) } }
+                    Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: Theme.ms(220); easing.type: Theme.easeMove } }
+                    text: AppState.selectionCount + " selected"
+                    font: Theme.fontTitle
+                    color: Theme.foreground
+                    elide: Text.ElideMiddle
+                }
             }
             PhoneIconButton {
                 visible: root.selecting
@@ -324,9 +359,12 @@ Control {
             }
         }
         ListView {
-            visible: root.phone && !root.selecting
+            // Shuts while selecting (the photos move up with it).
+            visible: root.phone && Layout.preferredHeight > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
+            Layout.preferredHeight: root.selecting ? 0 : 44
+            Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.ms(220); easing.type: Theme.easeMove } }
+            clip: true
             orientation: ListView.Horizontal
             spacing: 6
             leftMargin: 12
@@ -757,6 +795,9 @@ Control {
                     visible: root.phone
                     anchors.fill: parent
                     anchors.margins: 1
+                    // A picked photo steps back a little.
+                    scale: root.selecting && isSelected ? 0.92 : 1
+                    Behavior on scale { NumberAnimation { duration: Theme.ms(160); easing.type: Theme.easeMove } }
                     Rectangle { anchors.fill: parent; color: Theme.secondary }
                     Image {
                         id: phoneThumb
@@ -786,7 +827,24 @@ Control {
                         }
                     }
                     Rectangle {
-                        visible: root.selecting
+                        // Pops in when selecting starts, one photo after another down the screen.
+                        id: pickMark
+                        readonly property int order: Math.max(0, Math.min(12, index - grid.indexAt(1, grid.contentY + 1)))
+                        visible: opacity > 0
+                        opacity: root.selecting ? 1 : 0
+                        scale: root.selecting ? 1 : 0.4
+                        Behavior on opacity {
+                            SequentialAnimation {
+                                PauseAnimation { duration: root.selecting ? Theme.ms(18 * pickMark.order) : 0 }
+                                NumberAnimation { duration: Theme.ms(140) }
+                            }
+                        }
+                        Behavior on scale {
+                            SequentialAnimation {
+                                PauseAnimation { duration: root.selecting ? Theme.ms(18 * pickMark.order) : 0 }
+                                NumberAnimation { duration: Theme.ms(220); easing.type: Easing.OutBack }
+                            }
+                        }
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.margins: 6
@@ -982,15 +1040,21 @@ Control {
 
         // --- Phone: the selection's actions ---
         Rectangle {
-            visible: root.phone && root.selecting
+            // Slides up from the bottom edge while selecting.
+            visible: root.phone && Layout.preferredHeight > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: 60 + window.barInset
+            Layout.preferredHeight: root.selecting ? 60 + window.barInset : 0
+            Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.ms(260); easing.type: Theme.easeMove } }
+            clip: true
             color: Theme.background
             Rectangle { width: parent.width; height: 1; color: Theme.border }
+            // Its full height from the start: the bar is revealed, not squeezed.
             RowLayout {
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.topMargin: 2
-                anchors.bottomMargin: window.barInset
+                height: 58
                 spacing: 0
                 PhoneIconButton {
                     Layout.fillWidth: true; Layout.fillHeight: true
@@ -1045,6 +1109,9 @@ Control {
     Popup {
         id: phoneSortPopup
         popupType: Popup.Item
+        transformOrigin: Popup.Top
+        enter: PopupEnter {}
+        exit: PopupExit {}
         focus: true  // closes on Back (Android) and Esc
         x: 12
         y: 56
@@ -1089,6 +1156,9 @@ Control {
     Popup {
         id: ratePopup
         popupType: Popup.Item
+        transformOrigin: Popup.Bottom
+        enter: PopupEnter {}
+        exit: PopupExit {}
         focus: true  // closes on Back (Android) and Esc
         x: 12
         y: root.height - height - 72
@@ -1136,6 +1206,9 @@ Control {
     Popup {
         id: mergePopup
         popupType: Popup.Item
+        transformOrigin: Popup.Bottom
+        enter: PopupEnter {}
+        exit: PopupExit {}
         focus: true  // closes on Back (Android) and Esc
         x: 12
         y: root.height - height - 72
@@ -1165,6 +1238,9 @@ Control {
     Popup {
         id: exportPopup
         popupType: Popup.Item
+        transformOrigin: Popup.Bottom
+        enter: PopupEnter {}
+        exit: PopupExit {}
         focus: true  // closes on Back (Android) and Esc
         y: root.height - height
         width: root.width

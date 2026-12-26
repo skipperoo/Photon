@@ -5,6 +5,7 @@
 #include "../platform/IosPhotos.h"
 #endif
 #include "../platform/Haptics.h"
+#include "../platform/Motion.h"
 #include "../platform/AppIcon.h"
 #include "EditStack.h"
 #include "LibraryAlbums.h"
@@ -50,6 +51,16 @@ AppStateManager::AppStateManager(const QString& appName, QObject* parent)
   s_instance = this;
   detectGpus();
   loadSettings();
+  // Read again whenever the app comes back: the setting may have changed meanwhile.
+  m_reduceMotion = photon::motion::reduced();
+  if (qGuiApp)
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+      if (state != Qt::ApplicationActive) return;
+      const bool reduce = photon::motion::reduced();
+      if (reduce == m_reduceMotion) return;
+      m_reduceMotion = reduce;
+      emit reduceMotionChanged();
+    });
 }
 
 AppStateManager::~AppStateManager() { s_instance = nullptr; }

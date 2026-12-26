@@ -73,6 +73,8 @@ class AppStateManager : public QObject {
   // An Android / iOS device whose shorter screen side is at least 600 logical
   // px (Android's sw600dp): it takes the phone UI, with sliders by default.
   Q_PROPERTY(bool tablet READ tablet CONSTANT)
+  // The system asks for less motion (see Motion.h): the UI's transitions are off.
+  Q_PROPERTY(bool reduceMotion READ reduceMotion NOTIFY reduceMotionChanged)
   // Phone Adjust: the ruler (true, default; false on tablets) or the full slider lists.
   Q_PROPERTY(bool phoneRuler READ phoneRuler WRITE setPhoneRuler NOTIFY phoneRulerChanged)
   Q_PROPERTY(bool haptics READ haptics WRITE setHaptics NOTIFY hapticsChanged)
@@ -126,6 +128,7 @@ class AppStateManager : public QObject {
   int libraryColumns() const { return m_libraryColumns; }
   bool phoneRuler() const { return m_phoneRuler; }
   bool tablet() const;
+  bool reduceMotion() const { return m_reduceMotion; }
   bool lowMemoryDevice() const { return photon::lowMemoryDevice(); }
   // A light haptic tick and a firmer bump on the default (phones; nothing on
   // the desktop). Off with the Haptics setting.
@@ -260,6 +263,7 @@ class AppStateManager : public QObject {
   void libraryColumnsChanged();
   void phoneRulerChanged();
   void hapticsChanged();
+  void reduceMotionChanged();
   void appIconChanged();
 
  private:
@@ -288,6 +292,7 @@ class AppStateManager : public QObject {
   int m_libraryColumns = 0;
   bool m_phoneRuler = true;
   bool m_haptics = true;
+  bool m_reduceMotion = false;
   QString m_appIcon;  // the system's, read at start
 
   QSettings m_settings;

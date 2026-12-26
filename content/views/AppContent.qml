@@ -913,11 +913,14 @@ Rectangle {
         }
 
         // --- Content Area ---
-        StackLayout {
+        // One view at a time; on phones the change between two of them is animated
+        // (both stay visible meanwhile): the album pushes over the albums home and
+        // pops back, a photo grows from its thumbnail into Develop and shrinks back.
+        Item {
             id: mainStack
             anchors.fill: parent
             anchors.bottomMargin: window.phoneLayout ? 0 : window.safeBottom
-            currentIndex: {
+            readonly property int currentIndex: {
                 switch (AppState.currentView) {
                     case AppState.ViewState.Welcome: return window.phoneLayout || window.mobileLibrary ? 4 : 0
                     case AppState.ViewState.Library: return 1
@@ -926,9 +929,76 @@ Rectangle {
                     default: return 0
                 }
             }
+            // The view being left during a transition (-1: none), and how: 1 push,
+            // 2 pop, 3 open a photo, 4 back from Develop. progress runs 0 to 1.
+            property int leavingIndex: -1
+            property int transitionKind: 0
+            property real progress: 1
+            property int lastIndex: currentIndex
+            onCurrentIndexChanged: {
+                const from = lastIndex
+                lastIndex = currentIndex
+                viewAnimation.stop()
+                photoCover.hide()
+                const kind = !window.phoneLayout || !Theme.motion ? 0
+                           : from === 4 && currentIndex === 1 ? 1
+                           : from === 1 && currentIndex === 4 ? 2
+                           : from === 1 && currentIndex === 2 ? 3
+                           : from === 2 && currentIndex === 1 ? 4 : 0
+                leavingIndex = kind ? from : -1
+                transitionKind = kind
+                if (kind === 0) return
+                if (kind === 3) photoCover.flyIn()
+                else if (kind === 4) photoCover.flyOut()
+                progress = 0
+                viewAnimation.restart()
+            }
+            NumberAnimation {
+                id: viewAnimation
+                target: mainStack
+                property: "progress"
+                from: 0
+                to: 1
+                duration: Theme.ms(mainStack.transitionKind >= 3 ? 300 : 320)
+                easing.type: Theme.easeMove
+                onFinished: {
+                    mainStack.leavingIndex = -1
+                    mainStack.transitionKind = 0
+                    photoCover.landed()
+                }
+            }
+            function shows(i) { return currentIndex === i || leavingIndex === i }
+            // The moving view is on top: the one coming in (push, open) or going (pop, back).
+            function viewZ(i) {
+                if (transitionKind === 1 || transitionKind === 3) return i === currentIndex ? 2 : 0
+                if (transitionKind === 2 || transitionKind === 4) return i === leavingIndex ? 2 : 0
+                return 0
+            }
+            // Push: the new view comes in from the right, the old one moves back a little.
+            function viewX(i) {
+                if (transitionKind === 1) return i === currentIndex ? width * (1 - progress) : -0.3 * width * progress
+                if (transitionKind === 2) return i === leavingIndex ? width * progress : -0.3 * width * (1 - progress)
+                return 0
+            }
+            // Develop fades in over the album while the photo flies (and out on the way back).
+            function viewOpacity(i) {
+                if (transitionKind === 3 && i === currentIndex) return Math.min(1, progress / 0.7)
+                if (transitionKind === 4 && i === leavingIndex) return Math.max(0, 1 - progress / 0.7)
+                return 1
+            }
+            // The view underneath a push or pop dims.
+            Rectangle {
+                anchors.fill: parent
+                z: 1
+                color: Theme.scrim
+                visible: mainStack.transitionKind === 1 || mainStack.transitionKind === 2
+                opacity: 0.5 * (mainStack.transitionKind === 1 ? mainStack.progress : 1 - mainStack.progress)
+            }
 
             // 0: Welcome View
             WelcomeView {
+                anchors.fill: parent
+                visible: mainStack.shows(0)
                 onContinueSessionRequested: {
                   let result = AppState.continueSession()
                   if (result.isSet && !result.exists)
@@ -946,12 +1016,22 @@ Rectangle {
             // 1: Library View
             LibraryView {
                 id: libraryView
+                anchors.fill: parent
+                visible: mainStack.shows(1)
+                z: mainStack.viewZ(1)
+                opacity: mainStack.viewOpacity(1)
+                transform: Translate { x: mainStack.viewX(1) }
                 viewTopPadding: window.showTopbar ? 80 : 20
             }
 
             // 2: Develop View Layout
             ColumnLayout {
                 id: developLayout
+                anchors.fill: parent
+                visible: mainStack.shows(2)
+                z: mainStack.viewZ(2)
+                opacity: mainStack.viewOpacity(2)
+                transform: Translate { x: mainStack.viewX(2) }
                 spacing: 0
                 
                 property int activeSidebar: 1 // 0: Metadata, 1: Edit, 2: Crop, 3: Lens, 4: Presets, 5: Export, 6: History, 7: Masks, 8: Spot removal
@@ -1011,6 +1091,18 @@ Rectangle {
                 }
                 // Phone: the sheet closes when its tool is tapped again.
                 property bool phoneSheetOpen: true
+                // It slides open and shut (0 shut, 1 open), and eases to a new tool's
+                // height (not while the grabber drags it).
+                property real phoneSheetReveal: phoneSheetOpen ? 1 : 0
+                Behavior on phoneSheetReveal {
+                    enabled: window.phoneLayout
+                    NumberAnimation { duration: Theme.ms(280); easing.type: Theme.easeMove }
+                }
+                property real phoneSheetShownHeight: phoneSheetHeight
+                Behavior on phoneSheetShownHeight {
+                    enabled: window.phoneLayout && !sheetDrag.pressed
+                    NumberAnimation { duration: Theme.ms(280); easing.type: Theme.easeMove }
+                }
                 // The ruler and Crop have a fixed height; the other sheets follow the
                 // grabber (Export keeps room for its button).
                 readonly property bool phoneRulerSheet: activeSidebar === 1 && phoneAdjust.item && !phoneAdjust.item.showList
@@ -1177,6 +1269,51 @@ Rectangle {
                         color: Theme.background
                         clip: true
 
+                        // Phone: the photo follows a sideways drag, the next one beside it
+                        // (its thumbnail), and settles on whichever the drag leaves in view.
+                        property bool swiping: false
+                        property real swipeX: 0
+                        readonly property int swipeGap: 16
+                        function neighborPath(step) {
+                            const i = developLayout.currentPhotoIndex + step
+                            return developLayout.currentPhotoIndex >= 0 && i >= 0 && i < rawFilesModel.count ? rawFilesModel.get(i).path : ""
+                        }
+                        // step: 1 next, -1 previous, 0 back to this photo.
+                        function settleSwipe(step) {
+                            const path = step ? neighborPath(step) : ""
+                            swipeSettle.step = path !== "" ? step : 0
+                            swipeSettle.to = path !== "" ? -step * (rawViewport.width + swipeGap) : 0
+                            swipeSettle.restart()
+                        }
+                        NumberAnimation {
+                            id: swipeSettle
+                            property int step: 0
+                            target: viewportContainer
+                            property: "swipeX"
+                            duration: Theme.ms(220)
+                            easing.type: Theme.easeMove
+                            onFinished: {
+                                if (step === 0) return
+                                const path = viewportContainer.neighborPath(step)
+                                window.navigateFilmstrip(step)
+                                viewportContainer.swipeX = 0
+                                photoCover.cover(path)
+                            }
+                        }
+                        Image {
+                            readonly property int step: viewportContainer.swipeX < 0 ? 1 : -1
+                            x: rawViewport.x + viewportContainer.swipeX + step * (rawViewport.width + viewportContainer.swipeGap)
+                            y: rawViewport.y
+                            width: rawViewport.width
+                            height: rawViewport.height
+                            readonly property string path: viewportContainer.swiping || viewportContainer.swipeX !== 0 ? viewportContainer.neighborPath(step) : ""
+                            visible: viewportContainer.swipeX !== 0 && path !== ""
+                            source: path !== "" ? "image://thumbnail/" + path : ""
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: false
+                        }
+
                         RawViewport {
                             id: rawViewport
                             onLoadFailed: (error) => toaster.show("This photo cannot be opened. " + error, "error", 5000)
@@ -1248,10 +1385,15 @@ Rectangle {
                         MaskTexture { id: maskDetailTexture; viewport: rawViewport; level: 1 }
 
                         // Clipped transform container for visual rotation/flip
+                        // (What shows the photo: the viewport itself only feeds these passes.)
                         Item {
                             id: shaderClip
                             anchors.fill: rawViewport
                             clip: true
+                            // Phone: follows a sideways swipe; hidden under the moving thumbnail
+                            // (photoCover) until it fades, so the photo never shows twice.
+                            transform: Translate { x: viewportContainer.swipeX }
+                            visible: !photoCover.hidesPhoto
 
                             ShaderEffect {
                                 id: photon001LogPass
@@ -1834,6 +1976,7 @@ Rectangle {
                             
                             property point lastPos
                             property point startPos
+                            property real pressTime: 0
                             property bool isDragging: false
                             // Phone, Adjust: holding the photo shows the original until released.
                             property bool holdingOriginal: false
@@ -1848,6 +1991,10 @@ Rectangle {
                             }
                             // A pinch took the finger over: no swipe, no hold.
                             onCanceled: {
+                                if (viewportContainer.swiping) {
+                                    viewportContainer.swiping = false
+                                    viewportContainer.settleSwipe(0)
+                                }
                                 if (holdingOriginal) { holdingOriginal = false; window.showOriginal = false }
                                 isDragging = false
                                 rawViewport.isPanning = false
@@ -1904,6 +2051,7 @@ Rectangle {
                                     return;
                                 lastPos = Qt.point(mouse.x, mouse.y)
                                 startPos = Qt.point(mouse.x, mouse.y)
+                                pressTime = Date.now()
                                 isDragging = false
                             }
                             
@@ -1928,9 +2076,14 @@ Rectangle {
                                 
                                 if (isDragging) {
                                     interactionDenoiseTimer.restart();
-                                    // Phone: a sideways swipe on the whole photo opens the next one.
+                                    // Phone: a sideways swipe on the whole photo opens the next one:
+                                    // past a quarter of the width, or a quick flick.
                                     const dx = mouse.x - startPos.x, dy = mouse.y - startPos.y
-                                    if (window.phoneLayout && rawViewport.zoom <= 1.0 && developLayout.activeSidebar !== 2
+                                    const flick = Math.abs(dx) > 30 && Date.now() - pressTime < 250
+                                    if (viewportContainer.swiping) {
+                                        viewportContainer.swiping = false
+                                        viewportContainer.settleSwipe(Math.abs(dx) > width / 4 || flick ? (dx < 0 ? 1 : -1) : 0)
+                                    } else if (window.phoneLayout && rawViewport.zoom <= 1.0 && developLayout.activeSidebar !== 2
                                             && Math.abs(dx) > 80 && Math.abs(dx) > 2 * Math.abs(dy))
                                         window.navigateFilmstrip(dx < 0 ? 1 : -1)
                                 }
@@ -1979,11 +2132,18 @@ Rectangle {
                                         doubleClickZoomTimer.stop()
                                     }
                                     
-                                    if (dist > 10) { // 10px threshold
+                                    if (dist > 10 && !isDragging) { // 10px threshold
                                         isDragging = true;
                                         if (rawViewport.zoom > 1.0) {
                                             rawViewport.isPanning = true;
                                         }
+                                        // Phone: a mostly sideways drag carries the photo along.
+                                        viewportContainer.swiping = window.phoneLayout && Theme.motion && rawViewport.zoom <= 1.0
+                                            && developLayout.activeSidebar !== 2 && Math.abs(dx) > Math.abs(dy)
+                                    }
+                                    if (viewportContainer.swiping) {
+                                        // No photo that way: it gives a little (a third of the drag).
+                                        viewportContainer.swipeX = viewportContainer.neighborPath(dx < 0 ? 1 : -1) !== "" ? dx : dx / 3
                                     }
 
                                     if (isDragging && rawViewport.zoom > 1.0) {
@@ -2024,7 +2184,7 @@ Rectangle {
                             anchors.margins: 2
                             source: rawViewport.previewPath ? "file://" + rawViewport.previewPath : ""
                             fillMode: Image.PreserveAspectFit
-                            visible: rawViewport.isLoading && status === Image.Ready
+                            visible: rawViewport.isLoading && status === Image.Ready && !photoCover.hidesPhoto
                             z: 1
                             
                             opacity: visible ? 1.0 : 0.0
@@ -2511,7 +2671,7 @@ Rectangle {
                                 if (!pressed) return
                                 if (window.phoneLayout) {
                                     // Phone: the sheet's top follows the finger, above the tool row.
-                                    const bottom = toolStack.mapToItem(window, 0, toolStack.height).y
+                                    const bottom = toolCell.mapToItem(window, 0, toolCell.height).y
                                     const top = mapToItem(window, 0, mouse.y).y + height / 2
                                     window.phoneSheetFraction = Math.max(0.2, Math.min(0.75, (bottom - top) / window.height))
                                     return
@@ -2526,99 +2686,117 @@ Rectangle {
                         }
                     }
 
-                            // The panels: a side column (wide) or the sheet (narrow).
-                            StackLayout {
-                                id: toolStack
+                            // The panels: a side column (wide) or the sheet (narrow). On phones the
+                            // cell slides open and shut while the panels keep their size (no squeezing).
+                            Item {
+                                id: toolCell
+                                readonly property real reveal: window.phoneLayout ? developLayout.phoneSheetReveal : 1
                                 Layout.row: window.sideSheet ? 0 : window.narrowLayout ? 3 : 0
                                 Layout.column: window.sideSheet || !window.narrowLayout ? 1 : 0
-                                Layout.preferredWidth: window.sideSheet ? window.sideSheetWidth
+                                Layout.preferredWidth: window.sideSheet ? Math.round(window.sideSheetWidth * reveal)
                                                      : window.narrowLayout ? -1 : (window.width >= 1280 ? 320 : 280)
                                 Layout.fillWidth: window.narrowLayout && !window.sideSheet
                                 // A share of the window (Develop fills it), not of a layout: a size
                                 // taken from the enclosing layout makes it rearrange recursively.
                                 Layout.preferredHeight: window.sideSheet ? -1
-                                                      : window.phoneLayout ? developLayout.phoneSheetHeight
+                                                      : window.phoneLayout ? Math.round(developLayout.phoneSheetShownHeight * reveal)
                                                       : window.narrowLayout ? Math.round(window.height * window.sheetFraction) : -1
                                 Layout.fillHeight: window.sideSheet || !window.narrowLayout
                                 // Side sheet: its content stays above the home indicator, and
                                 // under the Info / History switch (same cell, at the top).
                                 Layout.bottomMargin: window.sideSheet ? window.safeBottom : 0
                                 Layout.topMargin: window.sideSheet && infoHistorySwitch.visible ? 48 : 0
-                                visible: !window.focusMode && (!window.phoneLayout || developLayout.phoneSheetOpen)
-                                currentIndex: developLayout.activeSidebar
+                                visible: !window.focusMode && (!window.phoneLayout || reveal > 0)
                                 clip: true
 
-                                // 0: Metadata
-                                MetadataPanel {
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                }
+                                StackLayout {
+                                    id: toolStack
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    width: window.sideSheet ? window.sideSheetWidth : parent.width
+                                    height: window.phoneLayout && !window.sideSheet ? developLayout.phoneSheetShownHeight : parent.height
+                                    currentIndex: developLayout.activeSidebar
+                                    // Phone: a new tool's panel fades in and rises a little.
+                                    transform: Translate { id: toolStackShift }
+                                    ParallelAnimation {
+                                        id: toolSwitchAnimation
+                                        NumberAnimation { target: toolStack; property: "opacity"; from: 0; to: 1; duration: Theme.ms(180) }
+                                        NumberAnimation { target: toolStackShift; property: "y"; from: 8; to: 0; duration: Theme.ms(220); easing.type: Theme.easeMove }
+                                    }
+                                    onCurrentIndexChanged: if (window.phoneLayout && Theme.motion && developLayout.phoneSheetOpen) toolSwitchAnimation.restart()
 
-                                // 1: Edit (Current Development Tools); the ruler sheet on phones
-                                Loader {
-                                    id: phoneAdjust
-                                    sourceComponent: window.phoneLayout ? phoneAdjustComponent : developComponent
-                                    Component {
-                                        id: developComponent
-                                        DevelopView {
-                                            viewport: rawViewport
-                                            viewTopPadding: 10
-                                            maskAltPressed: window.altKeyPressed
-                                            compact: window.narrowLayout
+                                    // 0: Metadata
+                                    MetadataPanel {
+                                        viewport: rawViewport
+                                        viewTopPadding: 10
+                                    }
+
+                                    // 1: Edit (Current Development Tools); the ruler sheet on phones
+                                    Loader {
+                                        id: phoneAdjust
+                                        sourceComponent: window.phoneLayout ? phoneAdjustComponent : developComponent
+                                        Component {
+                                            id: developComponent
+                                            DevelopView {
+                                                viewport: rawViewport
+                                                viewTopPadding: 10
+                                                maskAltPressed: window.altKeyPressed
+                                                compact: window.narrowLayout
+                                            }
+                                        }
+                                        Component {
+                                            id: phoneAdjustComponent
+                                            PhoneAdjustPanel { viewport: rawViewport; side: window.sideSheet }
                                         }
                                     }
-                                    Component {
-                                        id: phoneAdjustComponent
-                                        PhoneAdjustPanel { viewport: rawViewport; side: window.sideSheet }
+
+                                    // 2: Crop
+                                    CropPanel {
+                                        id: cropPanel
+                                        viewport: rawViewport
+                                        viewTopPadding: 10
+                                        onCropConfirmed: developLayout.activeSidebar = 1
+                                        onCropDiscarded: developLayout.activeSidebar = 1
                                     }
-                                }
 
-                                // 2: Crop
-                                CropPanel {
-                                    id: cropPanel
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                    onCropConfirmed: developLayout.activeSidebar = 1
-                                    onCropDiscarded: developLayout.activeSidebar = 1
-                                }
+                                    // 3: Lens
+                                    LensPanel {
+                                        viewport: rawViewport
+                                        viewTopPadding: 10
+                                    }
 
-                                // 3: Lens
-                                LensPanel {
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                }
+                                    // 4: Presets
+                                    PresetPanel {
+                                        viewport: rawViewport
+                                        viewTopPadding: 10
+                                        compact: window.narrowLayout
+                                        onNotify: (message, type) => toaster.show(message, type)
+                                    }
 
-                                // 4: Presets
-                                PresetPanel {
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                    compact: window.narrowLayout
-                                    onNotify: (message, type) => toaster.show(message, type)
-                                }
+                                    // 5: Export
+                                    ExportPanel {
+                                        Layout.fillHeight: true
+                                    }
 
-                                // 5: Export
-                                ExportPanel {
-                                    Layout.fillHeight: true
-                                }
+                                    // 6: History
+                                    HistoryPanel {
+                                        viewport: rawViewport
+                                        viewTopPadding: 10
+                                    }
 
-                                // 6: History
-                                HistoryPanel {
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                }
+                                    // 7: Masks
+                                    MasksPanel {
+                                        viewport: rawViewport
+                                        viewTopPadding: 10
+                                        brush: developLayout.maskBrush
+                                    }
 
-                                // 7: Masks
-                                MasksPanel {
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                    brush: developLayout.maskBrush
-                                }
-
-                                // 8: Spot removal
-                                RetouchPanel {
-                                    viewport: rawViewport
-                                    viewTopPadding: 10
-                                    tool: developLayout.spotTool
+                                    // 8: Spot removal
+                                    RetouchPanel {
+                                        viewport: rawViewport
+                                        viewTopPadding: 10
+                                        tool: developLayout.spotTool
+                                    }
                                 }
                             }
 
@@ -3022,11 +3200,122 @@ Rectangle {
 
             // 3: Settings View
             SettingView {
+                anchors.fill: parent
+                visible: mainStack.shows(3)
+                z: mainStack.viewZ(3)
+                opacity: mainStack.viewOpacity(3)
+                transform: Translate { x: mainStack.viewX(3) }
                 viewTopPadding: window.phoneLayout ? 40 : window.showTopbar ? 80 : 20
             }
 
             // 4: Phone home (albums), in place of Welcome
-            PhoneAlbumsView {}
+            PhoneAlbumsView {
+                anchors.fill: parent
+                visible: mainStack.shows(4)
+                z: mainStack.viewZ(4)
+                opacity: mainStack.viewOpacity(4)
+                transform: Translate { x: mainStack.viewX(4) }
+            }
+
+            // The photo's thumbnail standing in for it while it moves: from its square
+            // in the album into Develop and back, and onto the next photo after a swipe.
+            // It stays over the photo until Develop has drawn it (isLoading ends).
+            Image {
+                id: photoCover
+                z: 3
+                visible: false
+                fillMode: Image.PreserveAspectCrop
+                cache: false
+                property rect fromRect
+                property rect toRect
+                // Follows the view transition while it runs.
+                property bool flying: false
+                readonly property real t: flying ? mainStack.progress : 1
+                property bool waitForPhoto: false
+                readonly property bool hidesPhoto: visible && waitForPhoto && !coverFade.running
+                x: fromRect.x + (toRect.x - fromRect.x) * t
+                y: fromRect.y + (toRect.y - fromRect.y) * t
+                width: fromRect.width + (toRect.width - fromRect.width) * t
+                height: fromRect.height + (toRect.height - fromRect.height) * t
+
+                // Where Develop draws the photo: the thumbnail's shape fitted in the viewport.
+                function photoRect() {
+                    const a = implicitHeight > 0 ? implicitWidth / implicitHeight : 1.5
+                    const w = rawViewport.width, h = rawViewport.height
+                    void developLayout.width  // the viewport moves with the layout too
+                    let fw = w, fh = w / a
+                    if (fh > h) { fh = h; fw = h * a }
+                    return rawViewport.mapToItem(mainStack, (w - fw) / 2, (h - fh) / 2, fw, fh)
+                }
+                function show(path) {
+                    coverFade.stop()
+                    coverTimeout.stop()
+                    source = "image://thumbnail/" + path
+                    opacity = 1
+                    visible = true
+                }
+                function flyIn() {
+                    const from = libraryView.thumbRect(AppState.currentImage, mainStack, false)
+                    if (!from) return
+                    show(AppState.currentImage)
+                    fromRect = from
+                    // Followed: Develop may only now be laid out (the first photo opened).
+                    toRect = Qt.binding(() => photoRect())
+                    waitForPhoto = true
+                    flying = true
+                }
+                function flyOut() {
+                    const path = AppState.currentImage
+                    const to = libraryView.thumbRect(path, mainStack, true)
+                    if (!to) return
+                    show(path)
+                    fromRect = photoRect()
+                    toRect = to
+                    waitForPhoto = false
+                    flying = true
+                }
+                // Swipe: the next photo's thumbnail where Develop will draw it.
+                function cover(path) {
+                    show(path)
+                    fromRect = toRect = photoRect()
+                    waitForPhoto = true
+                    landed()
+                }
+                function landed() {
+                    flying = false
+                    if (!visible) return
+                    if (!waitForPhoto) hide()
+                    else if (!rawViewport.isLoading) reveal()
+                    else coverTimeout.restart()
+                }
+                function reveal() {
+                    coverTimeout.stop()
+                    coverFade.restart()
+                }
+                function hide() {
+                    coverFade.stop()
+                    coverTimeout.stop()
+                    visible = false
+                    flying = false
+                    waitForPhoto = false
+                    source = ""
+                }
+                Connections {
+                    target: rawViewport
+                    enabled: photoCover.visible && photoCover.waitForPhoto && !photoCover.flying
+                    function onIsLoadingChanged() { if (!rawViewport.isLoading) photoCover.reveal() }
+                }
+                // A photo that takes long to open: Develop shows its own progress.
+                Timer { id: coverTimeout; interval: 1500; onTriggered: photoCover.reveal() }
+                NumberAnimation {
+                    id: coverFade
+                    target: photoCover
+                    property: "opacity"
+                    to: 0
+                    duration: Theme.ms(150)
+                    onFinished: photoCover.hide()
+                }
+            }
         }
 
         // Phone: Settings' top bar (the floating bar is not used on phones).

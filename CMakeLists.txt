@@ -451,6 +451,8 @@ qt_add_qml_module(Photon
         content/components/FolderPicker.qml
         content/components/EditVideoDialog.qml
         content/components/PhotoContextMenu.qml
+        content/components/PopupEnter.qml
+        content/components/PopupExit.qml
         content/components/MetadataPanel.qml
         content/components/ExportPanel.qml
         content/components/MasksPanel.qml
@@ -579,6 +581,7 @@ if(IOS)
 endif()
 
 target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h
+    src/platform/Motion.cpp src/platform/Motion.h
     src/platform/AppIcon.cpp src/platform/AppIcon.h)
 # Settings > App icon: thumbnails of the variants (scripts/app-icons.py).
 file(GLOB PHOTON_APP_ICON_THUMBS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS assets/app-icons/*.png)
@@ -589,8 +592,9 @@ endif()
 if(IOS)
     enable_language(OBJCXX)
     target_sources(Photon PRIVATE src/platform/IosPhotos.mm src/platform/IosPhotos.h src/platform/IosHaptics.mm
-        src/platform/IosAppIcon.mm)
+        src/platform/IosAppIcon.mm src/platform/IosMotion.mm)
     set_source_files_properties(src/platform/IosPhotos.mm src/platform/IosHaptics.mm src/platform/IosAppIcon.mm
+        src/platform/IosMotion.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(Photon PRIVATE "-framework Photos" "-framework PhotosUI" "-framework UniformTypeIdentifiers")
     # Background jobs; FFmpeg's VideoToolbox encoder.

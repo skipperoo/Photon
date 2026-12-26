@@ -13,7 +13,16 @@ T.Popup {
     focus: true  // closes on Back (Android) and Esc
     width: Math.min(parent ? parent.width - 24 : 400, 440)
     x: parent ? (parent.width - width) / 2 : 0
-    y: parent ? parent.height - height - 12 - (window.safeBottom || 0) : 0
+    // Slides up from the bottom edge, and back down. The slide is animated, not y,
+    // which stays bound (the height settles once the albums are listed).
+    property real slide: 0
+    y: parent ? parent.height - height - 12 - (window.safeBottom || 0) + slide * (height + 12 + (window.safeBottom || 0)) : 0
+    enter: Transition {
+        NumberAnimation { property: "slide"; from: 1; to: 0; duration: Theme.ms(300); easing.type: Theme.easeMove }
+    }
+    exit: Transition {
+        NumberAnimation { property: "slide"; from: 0; to: 1; duration: Theme.ms(200); easing.type: Easing.InCubic }
+    }
     height: Math.min(implicitHeight, parent ? parent.height * 0.7 : 600)
     padding: 12
 

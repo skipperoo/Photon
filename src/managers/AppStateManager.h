@@ -70,7 +70,10 @@ class AppStateManager : public QObject {
   // Library photos per row (0 = as many 440 px cells as fit).
   Q_PROPERTY(int libraryColumns READ libraryColumns WRITE setLibraryColumns
                  NOTIFY libraryColumnsChanged)
-  // Phone Adjust: the ruler (true, default) or the full slider lists.
+  // An Android / iOS device whose shorter screen side is at least 600 logical
+  // px (Android's sw600dp): it takes the phone UI, with sliders by default.
+  Q_PROPERTY(bool tablet READ tablet CONSTANT)
+  // Phone Adjust: the ruler (true, default; false on tablets) or the full slider lists.
   Q_PROPERTY(bool phoneRuler READ phoneRuler WRITE setPhoneRuler NOTIFY phoneRulerChanged)
   Q_PROPERTY(bool haptics READ haptics WRITE setHaptics NOTIFY hapticsChanged)
   // The home-screen icon ("dark-p", see AppIcon.h); phones and tablets only.
@@ -122,6 +125,7 @@ class AppStateManager : public QObject {
   int scanIntervalSeconds() const { return m_scanIntervalSeconds; }
   int libraryColumns() const { return m_libraryColumns; }
   bool phoneRuler() const { return m_phoneRuler; }
+  bool tablet() const;
   bool lowMemoryDevice() const { return photon::lowMemoryDevice(); }
   // A light haptic tick and a firmer bump on the default (phones; nothing on
   // the desktop). Off with the Haptics setting.

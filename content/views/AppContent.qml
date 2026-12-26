@@ -63,11 +63,12 @@ Rectangle {
     // from 1024. A short landscape window (a phone on its side) keeps the side
     // panels: a bottom sheet would leave no height for the photo.
     readonly property string sizeClass: width >= 1024 ? "wide" : width >= 640 ? "medium" : "compact"
-    readonly property bool narrowLayout: sizeClass !== "wide" && !(sizeClass === "medium" && height < 520)
+    // Tablets (AppState.tablet) take the phone UI at any size, sheets included.
+    readonly property bool narrowLayout: AppState.tablet || (sizeClass !== "wide" && !(sizeClass === "medium" && height < 520))
     readonly property bool compactLayout: sizeClass === "compact"
-    // Phones in portrait (and any window as narrow): the phone UI, with a
-    // top bar, an albums home, bottom sheets and a row of tools.
-    readonly property bool phoneLayout: compactLayout
+    // Phones in portrait (and any window as narrow) and tablets: the phone UI,
+    // with a top bar, an albums home, bottom sheets and a row of tools.
+    readonly property bool phoneLayout: compactLayout || AppState.tablet
     // The home indicator's strip (iOS; 0 elsewhere and in remote sessions):
     // phone bars at the bottom extend under it and pad their content by it,
     // the other layouts stay above it.
@@ -2849,7 +2850,8 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 120
-                    visible: !window.focusMode && window.filmstripShown
+                    // Not in the phone UI (phones and tablets): no button there, photos are swiped.
+                    visible: !window.focusMode && window.filmstripShown && !window.phoneLayout
                     color: Theme.background
                     border.color: Theme.border
                     border.width: 0

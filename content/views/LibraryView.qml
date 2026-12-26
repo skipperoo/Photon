@@ -605,7 +605,8 @@ Control {
             // At most as many as leave cells 150 px wide (below 240 px the cards
             // put the name over the photo); phones start at two per row.
             readonly property int maxColumns: Math.max(1, Math.min(10, Math.floor(parent.width / 150)))
-            readonly property int columns: root.phone ? 3 : AppState.libraryColumns > 0
+            // Phones 3 per row, tablets as many ~180 px squares as fit.
+            readonly property int columns: root.phone ? Math.max(3, Math.floor(parent.width / 180)) : AppState.libraryColumns > 0
                                            ? Math.min(AppState.libraryColumns, maxColumns)
                                            : (parent.width < 600 ? 2 : Math.max(1, Math.floor(parent.width / 440)))
             cellWidth: Math.max(1, Math.floor(parent.width / columns))

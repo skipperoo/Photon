@@ -26,8 +26,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QGuiApplication>
 #include <QLocale>
 #include <QMutexLocker>
+#include <QScreen>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QtConcurrent>
@@ -105,6 +107,18 @@ void AppStateManager::detectGpus() {
 
 QString AppStateManager::version() const { return PHOTON_VERSION_STRING; }
 
+bool AppStateManager::tablet() const {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  static const bool isTablet = [] {
+    const QScreen* screen = QGuiApplication::primaryScreen();
+    return screen && qMin(screen->size().width(), screen->size().height()) >= 600;
+  }();
+  return isTablet;
+#else
+  return false;
+#endif
+}
+
 void AppStateManager::loadSettings() {
   QMutexLocker locker(&m_mutex);
   m_lastOpenedFolder = m_settings.value(KEY_LAST_FOLDER, QString()).toString();
@@ -112,7 +126,7 @@ void AppStateManager::loadSettings() {
   m_scanIntervalSeconds = m_settings.value(KEY_SCAN_INTERVAL, 10).toInt();
   m_libraryColumns =
       qBound(0, m_settings.value(KEY_LIBRARY_COLUMNS, 0).toInt(), kMaxLibraryColumns);
-  m_phoneRuler = m_settings.value(KEY_PHONE_RULER, true).toBool();
+  m_phoneRuler = m_settings.value(KEY_PHONE_RULER, !tablet()).toBool();
   m_haptics = m_settings.value(KEY_HAPTICS, true).toBool();
   // The system's, not a setting: it stays right after a reinstall.
   m_appIcon = photon::appicon::current();

@@ -18,10 +18,14 @@ import "../views"
 //           (Hue / Sat / Lum, Sharpening's parts...); `toggle` adds an on / off switch beside them
 //   lens    {type: "lens", title}: the lens profile switch and pickers instead of the ruler
 // A `stacked` group (Color) shows all its sliders as rulers, without chips.
+// `side` (landscape: the sheet beside the photo): the controls stand parallel
+// to the short side, the chips in a column beside a vertical ruler, and the
+// lists become a row of vertical faders (Curve and Lens keep their lists).
 Item {
     id: root
 
     property var viewport: null
+    property bool side: false
     property int groupIndex: 0
     // Selected entry and tab per group (by group name).
     property var selected: ({})
@@ -199,6 +203,18 @@ Item {
         if (e.modes) return ""
         return format(e, valueOf(e))
     }
+    // Side lists: every slider of the group as a fader, tabbed entries one
+    // per tab (`toggle` on the entry's first).
+    readonly property bool showFaders: side && showList && params.length > 0 && group.name !== "Lens"
+    readonly property var faders: {
+        const out = []
+        for (const e of params) {
+            if (e.type) continue
+            if (e.modes) e.modes.forEach((m, i) => out.push({ q: m, title: e.title, sub: m.tab, color: e.color, toggle: i === 0 ? e.toggle : null }))
+            else out.push({ q: e, title: e.title, sub: "", color: e.color, toggle: null })
+        }
+        return out
+    }
     readonly property bool tempParam: !!param && (param.key === "temperatureKelvin" || param.key === "temperature")
     readonly property bool picking: !!viewport && viewport.pickingWhiteBalance
     function commit(q) {
@@ -270,17 +286,29 @@ Item {
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
-        // Ruler mode: the group's entries, then the ruler (or the lens picker).
+        // Ruler mode: the group's entries, then the ruler (or the lens picker);
+        // side by side in a side sheet.
+        GridLayout {
+            visible: !root.showList
+            columns: root.side ? 2 : 1
+            rowSpacing: 0
+            columnSpacing: 0
+            Layout.fillWidth: true
+            Layout.fillHeight: root.side
+
         ListView {
             id: chipsRow
             visible: !root.showList && !root.stacked
-            Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 48 : 0
+            Layout.fillWidth: !root.side
+            Layout.fillHeight: root.side
+            Layout.preferredWidth: root.side ? 150 : -1
+            Layout.preferredHeight: visible && !root.side ? 48 : -1
             Layout.topMargin: 6
-            orientation: ListView.Horizontal
+            Layout.bottomMargin: root.side ? 6 : 0
+            orientation: root.side ? ListView.Vertical : ListView.Horizontal
             spacing: 6
-            leftMargin: 10
-            rightMargin: 10
+            leftMargin: root.side ? 0 : 10
+            rightMargin: root.side ? 0 : 10
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: root.params
@@ -292,8 +320,9 @@ Item {
                 required property int index
                 readonly property bool current: index === root.paramIndex
                 height: 36
-                y: (ListView.view.height - height) / 2
-                width: chipRow.implicitWidth + 24
+                y: root.side ? 0 : (ListView.view.height - height) / 2
+                x: root.side ? 10 : 0
+                width: root.side ? ListView.view.width - 16 : chipRow.implicitWidth + 24
                 onClicked: root.select(index)
                 // Double-tap resets a value (every tab of a colour).
                 onDoubleClicked: {
@@ -341,12 +370,15 @@ Item {
         Item {
             visible: !root.showList && !root.stacked
             Layout.fillWidth: true
-            Layout.preferredHeight: ruler.implicitHeight
-            Layout.topMargin: 4
+            Layout.fillHeight: root.side
+            Layout.preferredHeight: root.side ? -1 : ruler.implicitHeight
+            Layout.topMargin: root.side ? 10 : 4
+            Layout.bottomMargin: root.side ? 10 : 0
 
             RulerScrubber {
                 id: ruler
                 anchors.fill: parent
+                vertical: root.side
                 visible: root.param !== null
                 stops: root.param && root.param.labels ? root.param.labels.length : 0
                 // Tabbed entries: the tabs take the label's place. Picking the
@@ -497,17 +529,26 @@ Item {
             }
         }
 
-        // Stacked group (Color): every slider on its own ruler.
-        Column {
+        // Stacked group (Color): every slider on its own ruler (side by side
+        // in a side sheet).
+        GridLayout {
             visible: root.stacked
+            Layout.columnSpan: root.side ? 2 : 1
             Layout.fillWidth: true
-            Layout.topMargin: 6
-            spacing: 8
+            Layout.fillHeight: root.side
+            Layout.topMargin: root.side ? 10 : 6
+            Layout.bottomMargin: root.side ? 10 : 0
+            columns: root.side ? Math.max(1, root.params.length) : 1
+            rowSpacing: 8
+            columnSpacing: 0
             Repeater {
                 model: root.stacked ? root.params : []
                 delegate: RulerScrubber {
                     required property var modelData
-                    width: parent.width
+                    Layout.fillWidth: true
+                    Layout.fillHeight: root.side
+                    Layout.preferredHeight: root.side ? -1 : implicitHeight
+                    vertical: root.side
                     label: modelData.title
                     valueText: root.format(modelData, root.valueOf(modelData))
                     position: root.toPos(modelData, root.valueOf(modelData))
@@ -521,10 +562,112 @@ Item {
                 }
             }
         }
+        }
+
+        // Side lists: the group's sliders as vertical faders, scrolling sideways.
+        ListView {
+            visible: root.showFaders
+            Layout.fillWidth: true
+            Layout.fillHeight: visible
+            orientation: ListView.Horizontal
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            leftMargin: 6
+            rightMargin: 6
+            model: root.showFaders ? root.faders : []
+            delegate: ColumnLayout {
+                id: fader
+                required property var modelData
+                readonly property var q: modelData.q
+                readonly property bool temp: q.key === "temperatureKelvin" || q.key === "temperature"
+                width: 72
+                height: ListView.view.height
+                spacing: 2
+                // Denoise's switch, or the white balance picker over Temp; the same
+                // slot on every fader, so their tracks line up.
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    PhotonSwitch {
+                        visible: !!fader.modelData.toggle
+                        anchors.centerIn: parent
+                        padding: 0
+                        checked: visible && fader.modelData.toggle.get()
+                        onToggled: fader.modelData.toggle.set(checked)
+                    }
+                    PhoneIconButton {
+                        visible: fader.temp
+                        anchors.centerIn: parent
+                        iconName: "pipette"
+                        label: "Pick the white balance"
+                        highlighted: root.picking
+                        onClicked: root.viewport.pickingWhiteBalance = !root.picking
+                    }
+                }
+                Row {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 4
+                    Rectangle {
+                        visible: !!fader.modelData.color
+                        width: 8; height: 8; radius: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: fader.modelData.color || "transparent"
+                    }
+                    Text {
+                        width: Math.min(implicitWidth, 64 - (fader.modelData.color ? 12 : 0))
+                        text: fader.modelData.title
+                        font: Theme.fontSmall
+                        color: Theme.mutedFg
+                        elide: Text.ElideRight
+                    }
+                }
+                Text {
+                    // Kept when empty, for the same reason.
+                    Layout.alignment: Qt.AlignHCenter
+                    text: fader.modelData.sub
+                    font: Theme.fontSmall
+                    color: Theme.mutedFg
+                }
+                // A horizontal slider turned a quarter: its low end at the bottom.
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.topMargin: 6
+                    Layout.bottomMargin: 6
+                    PhotonSlider {
+                        id: faderSlider
+                        anchors.centerIn: parent
+                        width: parent.height
+                        height: 40
+                        rotation: -90
+                        from: 0
+                        to: 1
+                        defaultValue: root.toPos(fader.q, fader.q.def)
+                        // Re-bound after a double-tap reset writes the value.
+                        Binding on value { value: root.toPos(fader.q, root.valueOf(fader.q)) }
+                        onMoved: {
+                            root.setValue(fader.q, root.fromPos(fader.q, value))
+                            if (fader.q.preview) root.viewport.showSharpenMask = root.viewport.sharpenMask > 0
+                        }
+                        onReleased: {
+                            if (fader.q.preview) root.viewport.showSharpenMask = false
+                            root.commit(fader.q)
+                        }
+                    }
+                }
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: 8
+                    text: root.format(fader.q, root.valueOf(fader.q))
+                    font: Theme.fontValue
+                    color: Theme.foreground
+                }
+            }
+        }
 
         // List mode: the desktop controls for the group.
         DevelopView {
-            visible: root.showList && root.group.name !== "Lens"
+            visible: root.showList && !root.showFaders && root.group.name !== "Lens"
             Layout.fillWidth: true
             Layout.fillHeight: visible
             viewport: root.viewport
@@ -539,6 +682,6 @@ Item {
             viewport: root.viewport
             viewTopPadding: 4
         }
-        Item { visible: !root.showList; Layout.fillHeight: true }
+        Item { visible: !root.showList && !root.side; Layout.fillHeight: true }
     }
 }

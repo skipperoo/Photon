@@ -284,6 +284,7 @@ T.Menu {
     StyledMenuItem {
         text: "Add to album…"
         icon.source: "qrc:/Main/assets/icons/folder.svg"
+        icon.color: Theme.foreground  // the theme's, as the other entries (the file is black)
         visible: root.albumActions
         height: visible ? implicitHeight : 0
         enabled: root.selectionCount > 0
@@ -293,6 +294,7 @@ T.Menu {
     StyledMenuItem {
         text: "Move to album…"
         icon.source: "qrc:/Main/assets/icons/folder.svg"
+        icon.color: Theme.foreground  // the theme's, as the other entries (the file is black)
         visible: root.albumActions && root.albumId !== ""
         height: visible ? implicitHeight : 0
         enabled: root.selectionCount > 0

@@ -7,6 +7,8 @@ import Main
 // across the screen is about half of it. Double-tap resets. Haptics: a light
 // tick per mark, a firm bump and a short hold on the default. With `stops`
 // (a choice), only the stops are marked and the caller snaps to them.
+// `vertical` (landscape side sheets): the ruler runs down under the label;
+// dragging up raises the value.
 Item {
     id: root
 
@@ -16,9 +18,10 @@ Item {
     property string valueText: ""
     property bool active: true
     property int stops: 0
+    property bool vertical: false
     // Pixels for the whole range: fine enough for one-unit steps on ±100; a
     // choice moves a stop every ~120 px.
-    readonly property real rulerLength: stops > 1 ? (stops - 1) * 120 : Math.max(600, width * 1.6)
+    readonly property real rulerLength: stops > 1 ? (stops - 1) * 120 : Math.max(600, track.width * 1.6)
     // The label line's vertical centre (for a button beside it).
     readonly property real labelCenterY: labelRow.y + labelRow.height / 2
 
@@ -26,7 +29,8 @@ Item {
     signal released()
     signal reset()
 
-    implicitHeight: 78
+    implicitHeight: vertical ? 320 : 78
+    implicitWidth: vertical ? Math.max(72, labelRow.implicitWidth) : 200
     opacity: active ? 1 : 0.4
 
     Row {
@@ -48,11 +52,30 @@ Item {
         }
     }
 
+    // The ruler: along the bottom, or (vertical) turned a quarter clockwise
+    // in the space under the label, so its high end comes from below.
+    Item {
+        id: track
+        readonly property real space: root.height - labelRow.height - 8
+        // The whole control takes the drag: the full height (label included),
+        // or the column's width when vertical (the ticks centred in it).
+        width: root.vertical ? space : root.width
+        height: root.vertical ? root.width : root.height
+        readonly property real inset: root.vertical ? (height - 46) / 2 : 0
+        // Vertical: the major ticks and the needle centred across the column
+        // (they sit low in the strip, which turns into an offset sideways).
+        readonly property real tickShift: root.vertical ? 8 : 0
+        readonly property real needleShift: root.vertical ? 3 : 0
+        x: root.vertical ? (root.width - width) / 2 : 0
+        y: root.vertical ? labelRow.height + 8 + (space - height) / 2 : 0
+        rotation: root.vertical ? 90 : 0
+
     Canvas {
         id: ticks
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
+        anchors.bottomMargin: track.inset + track.tickShift
         height: 40
         renderStrategy: Canvas.Cooperative
         property real pos: root.position
@@ -98,7 +121,7 @@ Item {
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 4
+        anchors.bottomMargin: 4 + track.inset + track.needleShift
         width: 2
         height: 32
         radius: 1
@@ -158,5 +181,6 @@ Item {
         }
         onReleased: if (dragged) root.released()
         onDoubleClicked: root.reset()
+    }
     }
 }

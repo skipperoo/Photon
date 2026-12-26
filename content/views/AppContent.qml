@@ -63,12 +63,17 @@ Rectangle {
     // from 1024. A short landscape window (a phone on its side) keeps the side
     // panels: a bottom sheet would leave no height for the photo.
     readonly property string sizeClass: width >= 1024 ? "wide" : width >= 640 ? "medium" : "compact"
-    // Tablets (AppState.tablet) take the phone UI at any size, sheets included.
-    readonly property bool narrowLayout: AppState.tablet || (sizeClass !== "wide" && !(sizeClass === "medium" && height < 520))
+    // Phones and tablets take the phone UI at any size and orientation.
+    readonly property bool narrowLayout: mobileLibrary || (sizeClass !== "wide" && !(sizeClass === "medium" && height < 520))
     readonly property bool compactLayout: sizeClass === "compact"
-    // Phones in portrait (and any window as narrow) and tablets: the phone UI,
-    // with a top bar, an albums home, bottom sheets and a row of tools.
-    readonly property bool phoneLayout: compactLayout || AppState.tablet
+    // Phones and tablets (and any window as narrow): the phone UI, with a top
+    // bar, an albums home, bottom sheets and a row of tools.
+    readonly property bool phoneLayout: compactLayout || mobileLibrary
+    // The phone UI in landscape: the portrait strips move to the right edge,
+    // the sheet beside the photo and the tools in a column, their controls
+    // parallel to the short side (vertical rulers and faders).
+    readonly property bool sideSheet: phoneLayout && width > height
+    readonly property int sideSheetWidth: Math.round(Math.max(300, Math.min(420, width * 0.36)))
     // The home indicator's strip (iOS; 0 elsewhere and in remote sessions):
     // phone bars at the bottom extend under it and pad their content by it,
     // the other layouts stay above it.
@@ -1156,7 +1161,7 @@ Rectangle {
                 // height, drag to resize). Focus mode hides panel and rail.
                 GridLayout {
                     id: developGrid
-                    columns: window.narrowLayout ? 1 : 3
+                    columns: window.sideSheet ? 3 : window.narrowLayout ? 1 : 3
                     rowSpacing: 0
                     columnSpacing: 0
                     Layout.fillWidth: true
@@ -2489,7 +2494,7 @@ Rectangle {
                         Layout.column: 0
                         Layout.fillWidth: true
                         Layout.preferredHeight: window.phoneLayout ? 24 : 18
-                        visible: window.narrowLayout && !window.focusMode && (!window.phoneLayout || developLayout.phoneSheetResizable)
+                        visible: window.narrowLayout && !window.sideSheet && !window.focusMode && (!window.phoneLayout || developLayout.phoneSheetResizable)
                         color: Theme.background
                         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
                         Rectangle {
@@ -2524,15 +2529,21 @@ Rectangle {
                             // The panels: a side column (wide) or the sheet (narrow).
                             StackLayout {
                                 id: toolStack
-                                Layout.row: window.narrowLayout ? 3 : 0
-                                Layout.column: window.narrowLayout ? 0 : 1
-                                Layout.preferredWidth: window.narrowLayout ? -1 : (window.width >= 1280 ? 320 : 280)
-                                Layout.fillWidth: window.narrowLayout
+                                Layout.row: window.sideSheet ? 0 : window.narrowLayout ? 3 : 0
+                                Layout.column: window.sideSheet || !window.narrowLayout ? 1 : 0
+                                Layout.preferredWidth: window.sideSheet ? window.sideSheetWidth
+                                                     : window.narrowLayout ? -1 : (window.width >= 1280 ? 320 : 280)
+                                Layout.fillWidth: window.narrowLayout && !window.sideSheet
                                 // A share of the window (Develop fills it), not of a layout: a size
                                 // taken from the enclosing layout makes it rearrange recursively.
-                                Layout.preferredHeight: window.phoneLayout ? developLayout.phoneSheetHeight
+                                Layout.preferredHeight: window.sideSheet ? -1
+                                                      : window.phoneLayout ? developLayout.phoneSheetHeight
                                                       : window.narrowLayout ? Math.round(window.height * window.sheetFraction) : -1
-                                Layout.fillHeight: !window.narrowLayout
+                                Layout.fillHeight: window.sideSheet || !window.narrowLayout
+                                // Side sheet: its content stays above the home indicator, and
+                                // under the Info / History switch (same cell, at the top).
+                                Layout.bottomMargin: window.sideSheet ? window.safeBottom : 0
+                                Layout.topMargin: window.sideSheet && infoHistorySwitch.visible ? 48 : 0
                                 visible: !window.focusMode && (!window.phoneLayout || developLayout.phoneSheetOpen)
                                 currentIndex: developLayout.activeSidebar
                                 clip: true
@@ -2558,7 +2569,7 @@ Rectangle {
                                     }
                                     Component {
                                         id: phoneAdjustComponent
-                                        PhoneAdjustPanel { viewport: rawViewport }
+                                        PhoneAdjustPanel { viewport: rawViewport; side: window.sideSheet }
                                     }
                                 }
 
@@ -2767,11 +2778,14 @@ Rectangle {
 
                             // Phone: Info and History share one sheet, switched here.
                             RowLayout {
+                                id: infoHistorySwitch
                                 visible: window.phoneLayout && developLayout.phoneSheetOpen
                                          && (developLayout.activeSidebar === 0 || developLayout.activeSidebar === 6)
-                                Layout.row: 2
-                                Layout.column: 0
-                                Layout.fillWidth: true
+                                Layout.row: window.sideSheet ? 0 : 2
+                                Layout.column: window.sideSheet ? 1 : 0
+                                Layout.preferredWidth: window.sideSheet ? window.sideSheetWidth : -1
+                                Layout.alignment: Qt.AlignTop
+                                Layout.fillWidth: !window.sideSheet
                                 Layout.fillHeight: false  // its buttons fill it; the row stays 48
                                 Layout.preferredHeight: 48
                                 spacing: 0
@@ -2807,18 +2821,24 @@ Rectangle {
                             // Phone: the tools, with labels; tapping the open one closes
                             // its sheet. Crop hides them (it has Cancel and Done).
                             Rectangle {
+                                // Side sheet: a column at the right edge, the labels upright.
                                 visible: window.phoneLayout && developLayout.activeSidebar !== 2
-                                Layout.row: 4
-                                Layout.column: 0
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 60 + window.barInset
+                                Layout.row: window.sideSheet ? 0 : 4
+                                Layout.column: window.sideSheet ? 2 : 0
+                                Layout.fillWidth: !window.sideSheet
+                                Layout.fillHeight: window.sideSheet
+                                Layout.preferredWidth: window.sideSheet ? 76 : -1
+                                Layout.preferredHeight: window.sideSheet ? -1 : 60 + window.barInset
                                 color: Theme.background
-                                Rectangle { width: parent.width; height: 1; color: Theme.border }
-                                RowLayout {
+                                Rectangle { width: window.sideSheet ? 1 : parent.width; height: window.sideSheet ? parent.height : 1; color: Theme.border }
+                                GridLayout {
                                     anchors.fill: parent
-                                    anchors.topMargin: 2
-                                    anchors.bottomMargin: window.barInset
-                                    spacing: 0
+                                    anchors.topMargin: window.sideSheet ? 0 : 2
+                                    anchors.leftMargin: window.sideSheet ? 2 : 0
+                                    anchors.bottomMargin: window.sideSheet ? window.safeBottom : window.barInset
+                                    columns: window.sideSheet ? 1 : 6
+                                    rowSpacing: 0
+                                    columnSpacing: 0
                                     Repeater {
                                         model: [
                                             { icon: "sliders-horizontal", label: "Adjust", index: 1 },

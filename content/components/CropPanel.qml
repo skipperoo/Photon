@@ -332,6 +332,8 @@ Control {
 
                             // Straighten tool button
                             PhotonButton {
+                                // Icon only: the default "Button" label pushed the icon off centre.
+                                display: AbstractButton.IconOnly
                                 icon.source: "qrc:/Main/assets/icons/ruler.svg"
                                 icon.color: root.straightenToolActive ? Theme.accent : Theme.foreground
                                 icon.width: 16; icon.height: 16
@@ -346,6 +348,7 @@ Control {
 
                             // Reset straighten
                             PhotonButton {
+                                display: AbstractButton.IconOnly
                                 icon.source: "qrc:/Main/assets/icons/rotate-ccw.svg"
                                 icon.color: Theme.foreground
                                 icon.width: 14; icon.height: 14
@@ -369,6 +372,7 @@ Control {
                         // Phones: the ruler (0.1 degree steps, snaps at level).
                         RulerScrubber {
                             visible: window.phoneLayout
+                            vertical: window.sideSheet  // parallel to the short side
                             Layout.fillWidth: true
                             Layout.preferredHeight: visible ? implicitHeight : 0
                             readonly property real angle: root.viewport ? root.viewport.straightenAngle : 0

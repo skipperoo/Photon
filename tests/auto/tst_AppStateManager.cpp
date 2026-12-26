@@ -1,4 +1,7 @@
 #include <QtTest>
+#include <QThread>
+
+#include <memory>
 #include <QTemporaryDir>
 
 #include "managers/AppStateManager.h"
@@ -29,6 +32,7 @@ class TestAppStateManager : public QObject {
   void testLibraryAlbums();
   void testCollectionScan();
   void testImportIntoAlbum();
+  void testScanOnSmallStack();
 
  private:
   AppStateManager* m_manager;
@@ -459,6 +463,27 @@ void TestAppStateManager::testImportIntoAlbum() {
   m_manager->setCurrentFolder(QString());
   QDir(library).removeRecursively();
   QStandardPaths::setTestModeEnabled(false);
+}
+
+// iOS gives secondary threads 512 KB of stack (desktop: 8 MB). The scan with
+// shot dates must fit in it: a LibRaw (750 KB) on the stack crashed the app
+// at launch. An overflow here crashes the test.
+void TestAppStateManager::testScanOnSmallStack() {
+  QTemporaryDir folder;
+  QVERIFY(folder.isValid());
+  for (const char* name : {"a.ARW", "b.jpg"}) {
+    QFile f(folder.filePath(name));
+    QVERIFY(f.open(QIODevice::WriteOnly));  // empty: LibRaw is created before the file is read
+  }
+  QVariantList files;
+  std::unique_ptr<QThread> thread(QThread::create([&] {
+    files = FileScanner::scan(folder.path(), {"arw", "jpg"}, true);
+  }));
+  thread->setStackSize(512 * 1024);
+  thread->start();
+  QVERIFY(thread->wait(10000));
+  QCOMPARE(files.size(), 2);
+  for (const QVariant& file : files) QVERIFY(file.toMap().contains("shot"));
 }
 
 QTEST_MAIN(TestAppStateManager)

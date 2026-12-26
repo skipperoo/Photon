@@ -25,6 +25,11 @@ class AppStateManager : public QObject {
                  currentViewChanged)
   Q_PROPERTY(QString currentFolder READ currentFolder WRITE setCurrentFolder
                  NOTIFY currentFolderChanged)
+  // What the Library lists instead of currentFolder: "library" (every photo
+  // in libraryFolder()), "album:<id>" (one of the library's albums), or ""
+  // (currentFolder). Set by openCollection, cleared by setCurrentFolder.
+  Q_PROPERTY(QString currentCollection READ currentCollection NOTIFY
+                 currentCollectionChanged)
   Q_PROPERTY(QString currentImage READ currentImage WRITE setCurrentImage NOTIFY
                  currentImageChanged)
   Q_PROPERTY(QStringList selectedImages READ selectedImages NOTIFY
@@ -96,6 +101,7 @@ class AppStateManager : public QObject {
   // Getters
   ViewState currentView() const { return m_currentView; }
   QString currentFolder() const { return m_currentFolder; }
+  QString currentCollection() const { return m_currentCollection; }
   QString currentImage() const { return m_currentImage; }
   QStringList selectedImages() const { return m_selectedImages; }
   int selectionCount() const { return m_selectedImages.size(); }
@@ -145,11 +151,33 @@ class AppStateManager : public QObject {
   // count (photos), cover (first photo by name, "" when empty)}.
   Q_INVOKABLE QVariantList libraryAlbums() const;
   // Copies `urls` (content:// from Android's file picker, or file:// URLs)
-  // into today's album on a worker thread, never replacing a file ("name (2)").
+  // into today's album on a worker thread, never replacing a file ("name (2)"),
+  // and lists them in the library album `albumId` too when one is given.
   // Emits importProgress per photo, then importFinished.
-  Q_INVOKABLE void importPhotos(const QList<QUrl>& urls);
+  Q_INVOKABLE void importPhotos(const QList<QUrl>& urls, const QString& albumId = QString());
   // iOS: the system photo picker, then importPhotos (no-op elsewhere).
-  Q_INVOKABLE void importFromPhotoLibrary();
+  Q_INVOKABLE void importFromPhotoLibrary(const QString& albumId = QString());
+
+  // The library's albums (LibraryAlbums.h), in creation order: {id, name,
+  // count, cover}; photos no longer in the library are not counted.
+  Q_INVOKABLE QVariantList userAlbums() const;
+  Q_INVOKABLE QString albumName(const QString& id) const;
+  // A new, empty album; returns its id ("" when the name is blank).
+  Q_INVOKABLE QString createAlbum(const QString& name);
+  Q_INVOKABLE void renameAlbum(const QString& id, const QString& name);
+  // Deletes the album only: its photos stay in the library.
+  Q_INVOKABLE void deleteAlbum(const QString& id);
+  // `paths` are photo ids inside libraryFolder() (others are ignored).
+  Q_INVOKABLE void addToAlbum(const QString& id, const QStringList& paths);
+  Q_INVOKABLE void removeFromAlbum(const QString& id, const QStringList& paths);
+  Q_INVOKABLE void moveToAlbum(const QString& fromId, const QString& toId,
+                               const QStringList& paths);
+  // Lists "library" or "album:<id>" in the Library (see currentCollection).
+  Q_INVOKABLE void openCollection(const QString& collection);
+  // The folders to scan for the current collection, and (albums) the photo
+  // ids to keep from them; empty `collectionPhotos` keeps every photo.
+  Q_INVOKABLE QStringList collectionFolders() const;
+  Q_INVOKABLE QStringList collectionPhotos() const;
   // Deletes the workspace's generated data (.PhotonData/cache: thumbnails,
   // library previews, camera looks; .PhotonData/denoise: AI products), never
   // edits or ratings. Everything is rebuilt on demand. Emits cacheCleared.
@@ -207,6 +235,8 @@ class AppStateManager : public QObject {
   void errorReported(const QString& message);
   void currentViewChanged();
   void currentFolderChanged();
+  void currentCollectionChanged();
+  void albumsChanged();
   void currentImageChanged();
   void selectedImagesChanged();
   void lastOpenedFolderChanged();
@@ -239,6 +269,7 @@ class AppStateManager : public QObject {
 
   ViewState m_currentView = ViewState::Welcome;
   QString m_currentFolder;
+  QString m_currentCollection;
   QString m_currentImage;
   QStringList m_selectedImages;
   QString m_lastOpenedFolder;

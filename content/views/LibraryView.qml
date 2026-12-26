@@ -13,7 +13,8 @@ Control {
     readonly property var operatorLabels: window.ratingOperatorLabels
     property int sortProperty: window.sortProperty
     property bool sortAscending: window.sortAscending
-    readonly property var sortLabels: ["Name", "Date", "Rating"]
+    // Phones and tablets import photos: their date is the import date.
+    readonly property var sortLabels: ["Name", window.mobileLibrary ? "Imported" : "Date", "Rating", "Shot date"]
     // Phone: a top bar, filter chips, a square grid; long-press starts
     // selecting, and the selection's actions replace the bottom of the screen.
     readonly property bool phone: window.phoneLayout
@@ -22,6 +23,7 @@ Control {
     Connections {
         target: AppState
         function onCurrentFolderChanged() { root.selecting = false }
+        function onCurrentCollectionChanged() { root.selecting = false }
     }
 
     background: Rectangle {
@@ -32,7 +34,7 @@ Control {
     FileScanner {
         id: fileScanner
         onScanFinished: (folder, files) => {
-            if (folder !== AppState.currentFolder) return
+            if (folder !== window.scanKey()) return
             if (root.fullRefreshPending) {
                 root.fullRefreshPending = false
                 root.applyFiles(files)
@@ -73,16 +75,26 @@ Control {
         onRatingRequested: (rating) => AppState.setRatingForSelected(rating)
         onFilterOperatorCycleRequested: window.ratingOperator = (window.ratingOperator + 1) % 5
         onFilterRatingRequested: (rating) => window.ratingFilter = rating
-        onRotateRightRequested: AppState.rotateSelectedRight("")
-        onRotateLeftRequested: AppState.rotateSelectedLeft("")
-        onFlipHorizontalRequested: AppState.flipSelectedHorizontal("")
-        onFlipVerticalRequested: AppState.flipSelectedVertical("")
+        // Through the window: the photo loaded in Develop takes the change there.
+        onRotateRightRequested: window.rotateSelectionRight()
+        onRotateLeftRequested: window.rotateSelectionLeft()
+        onFlipHorizontalRequested: window.flipSelectionHorizontal()
+        onFlipVerticalRequested: window.flipSelectionVertical()
         onCreatePanoramaRequested: panoramaDialog.open()
         onCreateHdrMergeRequested: hdrDialog.open()
         canRemoveCopy: window.selectionHasVirtualCopy()
         onCreateVirtualCopyRequested: window.createVirtualCopiesOfSelection()
         onRemoveVirtualCopyRequested: AppState.removeVirtualCopies(AppState.selectedImages)
         canRemoveFromLibrary: Qt.platform.os === "android" || Qt.platform.os === "ios"
+        albumActions: window.mobileLibrary
+        albumId: window.currentAlbumId
+        onAddToAlbumRequested: { albumPicker.title = "Add to album"; albumPicker.excludeId = ""; albumPicker.open() }
+        onMoveToAlbumRequested: { albumPicker.title = "Move to album"; albumPicker.excludeId = window.currentAlbumId; albumPicker.open() }
+        onRemoveFromAlbumRequested: {
+            AppState.removeFromAlbum(window.currentAlbumId, AppState.selectedImages)
+            AppState.clearSelection()
+            root.selecting = false
+        }
         onRemoveFromLibraryRequested: {
             removeDialog.paths = AppState.selectedImages
             removeDialog.open()
@@ -101,9 +113,22 @@ Control {
             if (button !== MessageDialog.Ok) return
             AppState.removeFromLibrary(paths)
             root.selecting = false
-            // The album goes with its last photo: back to the albums.
-            if (!AppState.libraryAlbums().some(a => a.path === AppState.currentFolder))
+            // The day goes with its last photo: back to the albums.
+            if (AppState.currentCollection === "" && !AppState.libraryAlbums().some(a => a.path === AppState.currentFolder))
                 AppState.setCurrentView(AppState.ViewState.Welcome)
+        }
+    }
+
+    // Add the selection to an album, or move it out of the open one.
+    AlbumPicker {
+        id: albumPicker
+        onPicked: (albumId) => {
+            const paths = AppState.selectedImages
+            if (excludeId !== "") AppState.moveToAlbum(excludeId, albumId, paths)
+            else AppState.addToAlbum(albumId, paths)
+            toaster.show((paths.length === 1 ? "1 photo" : paths.length + " photos") + " in " + AppState.albumName(albumId), "info")
+            AppState.clearSelection()
+            root.selecting = false
         }
     }
 
@@ -122,7 +147,7 @@ Control {
     // mounts), applyFiles() runs with the result.
     function refreshFiles() {
         root.fullRefreshPending = true
-        fileScanner.scanAsync(AppState.currentFolder)
+        window.scanLibrary(fileScanner)
     }
 
     function passesFilter(file) {
@@ -145,21 +170,8 @@ Control {
         // The selected operator always applies (default >= 0 shows all).
         var filtered = files.filter(root.passesFilter);
 
-        // Sort
-        var dir = root.sortAscending ? 1 : -1;
-        filtered.sort(function(a, b) {
-            switch (root.sortProperty) {
-                case 0: // Name
-                    return dir * a.name.localeCompare(b.name);
-                case 1: // Date (modified)
-                    if (a.modified < b.modified) return -dir;
-                    if (a.modified > b.modified) return dir;
-                    return a.name.localeCompare(b.name);  // virtual copies after their photo
-                case 2: // Rating
-                    return dir * ((a.rating || 0) - (b.rating || 0)) || a.name.localeCompare(b.name);
-                default: return 0;
-            }
-        });
+        // Sort (the same order as the filmstrip)
+        filtered.sort(window.comparePhotos);
 
         for (var j = 0; j < filtered.length; j++) {
             var f = filtered[j];
@@ -191,6 +203,14 @@ Control {
             rawFilesModel.clear();
             refreshFiles();
         }
+        function onCurrentCollectionChanged() {
+            rawFilesModel.clear();
+            refreshFiles();
+        }
+        // The open album gained or lost photos.
+        function onAlbumsChanged() {
+            if (window.currentAlbumId !== "") refreshFiles();
+        }
         function onRatingUpdated() {
             refreshFiles();
         }
@@ -217,7 +237,7 @@ Control {
         interval: AppState.scanIntervalSeconds * 1000
         repeat: true
         running: AppState.currentFolder !== ""
-        onTriggered: fileScanner.scanAsync(AppState.currentFolder)
+        onTriggered: window.scanLibrary(fileScanner)
     }
 
     // Auto-scan result: only the files that are new.
@@ -271,7 +291,7 @@ Control {
             Text {
                 Layout.fillWidth: true
                 text: root.selecting ? AppState.selectionCount + " selected"
-                                     : window.albumTitle(AppState.currentFolder)
+                                     : window.libraryTitle()
                 font: Theme.fontTitle
                 color: Theme.foreground
                 elide: Text.ElideMiddle
@@ -281,6 +301,13 @@ Control {
                 iconName: "square-check"
                 label: "Select all"
                 onClicked: AppState.selectAll(root.getAllPaths())
+            }
+            PhoneIconButton {
+                visible: !root.selecting
+                iconName: root.sortAscending ? "arrow-up" : "arrow-down"
+                label: "Sort: " + root.sortLabels[root.sortProperty]
+                highlighted: phoneSortPopup.opened
+                onClicked: phoneSortPopup.open()
             }
             PhoneIconButton {
                 visible: !root.selecting
@@ -339,7 +366,8 @@ Control {
             // Phones: the top bar already says where we are; the row needs the width.
             Text {
                 visible: !window.compactLayout
-                text: "Library"
+                // Tablets: which collection, album or day is listed.
+                text: window.mobileLibrary ? window.libraryTitle() : "Library"
                 font: Theme.fontLarge
                 color: Theme.foreground
             }
@@ -509,7 +537,7 @@ Control {
                     id: sortPopup
                     y: sortButton.height + 5
                     x: sortButton.width - width
-                    width: 260
+                    width: 300
                     padding: 12
                     background: Rectangle {
                         color: Theme.secondary
@@ -523,8 +551,10 @@ Control {
 
                         Text { text: "Sort By"; font: Theme.fontSmall; color: Theme.mutedFg }
 
-                        RowLayout {
-                            spacing: 4
+                        GridLayout {
+                            columns: 2
+                            rowSpacing: 4
+                            columnSpacing: 4
                             Repeater {
                                 model: root.sortLabels
                                 PhotonButton {
@@ -593,7 +623,9 @@ Control {
                 spacing: Theme.spacingMd
                 Text {
                     Layout.fillWidth: true
-                    text: AppState.currentFolder === "" ? "No folder open" : "No photos in this folder"
+                    text: AppState.currentFolder === "" ? "No folder open"
+                          : window.currentAlbumId !== "" ? "No photos in this album"
+                          : AppState.currentCollection !== "" ? "No photos yet" : "No photos in this folder"
                     font: Theme.fontLarge
                     color: Theme.foreground
                     horizontalAlignment: Text.AlignHCenter
@@ -601,7 +633,8 @@ Control {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: (Qt.platform.os === "android" || Qt.platform.os === "ios") ? "Import photos from your phone, or open an album from Home."
+                    text: window.currentAlbumId !== "" ? "Import photos into this album, or add them from All photos with Add to album."
+                          : (Qt.platform.os === "android" || Qt.platform.os === "ios") ? "Import photos from your phone, or open an album from Home."
                                                        : "Open a folder from Home."
                     font: Theme.fontRegular
                     color: Theme.mutedFg
@@ -938,6 +971,50 @@ Control {
                         const p = moreButton.mapToItem(null, moreButton.width, 0)
                         thumbnailContextMenu.openAt(Math.max(8, p.x - thumbnailContextMenu.width),
                                                     Math.max(8, p.y - thumbnailContextMenu.implicitHeight - 4))
+                    }
+                }
+            }
+        }
+    }
+
+    // Phone: the Library order.
+    Popup {
+        id: phoneSortPopup
+        popupType: Popup.Item
+        focus: true  // closes on Back (Android) and Esc
+        x: 12
+        y: 56
+        width: root.width - 24
+        padding: 12
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
+        contentItem: ColumnLayout {
+            spacing: 4
+            Text { text: "Sort by"; font: Theme.fontSmall; color: Theme.mutedFg }
+            Repeater {
+                model: root.sortLabels
+                T.AbstractButton {
+                    id: sortRow
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.touchTarget
+                    readonly property bool current: root.sortProperty === index
+                    // The current order again flips its direction.
+                    onClicked: {
+                        if (current) window.sortAscending = !window.sortAscending
+                        else window.sortProperty = index
+                    }
+                    background: Rectangle { radius: Theme.radius; color: sortRow.pressed ? Theme.highlight : "transparent" }
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Text { Layout.fillWidth: true; leftPadding: 8; text: sortRow.modelData; font: Theme.fontMedium; color: Theme.foreground }
+                        PhotonIcon {
+                            visible: sortRow.current
+                            name: root.sortAscending ? "arrow-up" : "arrow-down"
+                            size: 18
+                            color: Theme.foreground
+                        }
+                        Item { Layout.preferredWidth: 6 }
                     }
                 }
             }

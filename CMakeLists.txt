@@ -445,6 +445,8 @@ qt_add_qml_module(Photon
         content/components/HdrDialog.qml
         content/components/PanoramaDialog.qml
         content/components/BulkEditDialog.qml
+        content/components/AlbumNameDialog.qml
+        content/components/AlbumPicker.qml
         content/components/PhotonIcon.qml
         content/components/FolderPicker.qml
         content/components/EditVideoDialog.qml

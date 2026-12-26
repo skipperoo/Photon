@@ -15,7 +15,45 @@ Rectangle {
     // Photos being imported (Android): done of total, 0 when idle.
     property int importDone: 0
     property int importTotal: 0
-    function importPhotos() { Qt.platform.os === "ios" ? importSourcePopup.open() : importDialog.open() }
+    // Phones and tablets: photos are imported into the app's library.
+    readonly property bool mobileLibrary: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    // The library album open in the Library ("" otherwise): imports go there too.
+    readonly property string currentAlbumId: AppState.currentCollection.startsWith("album:")
+                                             ? AppState.currentCollection.substring(6) : ""
+    property string importAlbumId: ""
+    // Into `albumId` too ("": only the day's folder; left out: the open album).
+    function importPhotos(albumId) {
+        importAlbumId = albumId === undefined ? currentAlbumId : albumId
+        Qt.platform.os === "ios" ? importSourcePopup.open() : importDialog.open()
+    }
+    // What the Library lists: a collection (the whole library, an album) or
+    // the current folder; scans report it as their key.
+    function scanKey() { return AppState.currentCollection !== "" ? AppState.currentCollection : AppState.currentFolder }
+    function scanLibrary(scanner) {
+        const shotDates = window.sortProperty === 3
+        if (AppState.currentCollection !== "")
+            scanner.scanCollectionAsync(AppState.currentCollection, AppState.collectionFolders(),
+                                        AppState.collectionPhotos(), shotDates)
+        else
+            scanner.scanAsync(AppState.currentFolder, shotDates)
+    }
+    function libraryTitle() {
+        if (AppState.currentCollection === "library") return "All photos"
+        if (currentAlbumId !== "") return AppState.albumName(currentAlbumId)
+        return albumTitle(AppState.currentFolder)
+    }
+    // Library order (sortProperty): name, import (or file) date, rating, shot date.
+    function comparePhotos(a, b) {
+        const dir = window.sortAscending ? 1 : -1
+        const byTime = (x, y) => x < y ? -dir : x > y ? dir : a.name.localeCompare(b.name)  // virtual copies after their photo
+        switch (window.sortProperty) {
+            case 0: return dir * a.name.localeCompare(b.name)
+            case 1: return byTime(a.imported || a.modified, b.imported || b.modified)
+            case 2: return dir * ((a.rating || 0) - (b.rating || 0)) || a.name.localeCompare(b.name)
+            case 3: return byTime(a.shot || a.modified, b.shot || b.modified)
+        }
+        return 0
+    }
     property bool altKeyPressed: KeyTracker.altPressed
 
     // Layout by width, in logical pixels (the same for a desktop window and a
@@ -80,7 +118,7 @@ Rectangle {
     }
 
     // Sort settings shared between library and filmstrip
-    property int sortProperty: 0      // 0: Name, 1: Date, 2: Rating
+    property int sortProperty: 0      // 0: Name, 1: Date (imported), 2: Rating, 3: Shot date
     property bool sortAscending: true
     property int ratingFilter: 0
     property int ratingOperator: 2
@@ -93,7 +131,7 @@ Rectangle {
     FileScanner {
         id: fileScanner
         onScanFinished: (folder, files) => {
-            if (folder !== AppState.currentFolder) return
+            if (folder !== window.scanKey()) return
             window.applyFiles(files)
             // Develop opened before the list arrived: pick its photo now.
             if (AppState.currentView === AppState.ViewState.Develop) window.ensureDevelopPhoto()
@@ -264,7 +302,7 @@ Rectangle {
     // Refresh the file list: the folder is listed off the UI thread (network
     // mounts), applyFiles() runs with the result.
     function refreshFiles() {
-        fileScanner.scanAsync(AppState.currentFolder)
+        window.scanLibrary(fileScanner)
     }
 
     function applyFiles(files) {
@@ -294,18 +332,7 @@ Rectangle {
         }
 
         // Sort to match library view order
-        var dir = window.sortAscending ? 1 : -1;
-        filtered.sort(function(a, b) {
-            switch (window.sortProperty) {
-                case 0: return dir * a.name.localeCompare(b.name);
-                case 1:
-                    if (a.modified < b.modified) return -dir;
-                    if (a.modified > b.modified) return dir;
-                    return a.name.localeCompare(b.name);  // virtual copies after their photo
-                case 2: return dir * ((a.rating || 0) - (b.rating || 0)) || a.name.localeCompare(b.name);
-                default: return 0;
-            }
-        });
+        filtered.sort(window.comparePhotos);
 
         // Fast path: keep model (and filmstrip scroll) stable when ordering doesn't change.
         var sameOrder = rawFilesModel.count === filtered.length;
@@ -564,6 +591,13 @@ Rectangle {
         function onCurrentFolderChanged() {
             refreshFiles();
         }
+        function onCurrentCollectionChanged() {
+            refreshFiles();
+        }
+        // An album open in the Library lost or gained photos.
+        function onAlbumsChanged() {
+            if (window.currentAlbumId !== "") refreshFiles();
+        }
         function onCurrentViewChanged() {
             if (rawViewport) rawViewport.pickingWhiteBalance = false
             // Strictly hide topbar in Develop view
@@ -636,7 +670,7 @@ Rectangle {
             onAccepted: {
                 window.importDone = 0
                 window.importTotal = selectedFiles.length
-                AppState.importPhotos(selectedFiles)
+                AppState.importPhotos(selectedFiles, window.importAlbumId)
             }
         }
         // iOS: photos come from the Photos library or from Files.
@@ -667,7 +701,7 @@ Rectangle {
                     icon.color: Theme.primaryFg
                     onClicked: {
                         importSourcePopup.close()
-                        AppState.importFromPhotoLibrary()
+                        AppState.importFromPhotoLibrary(window.importAlbumId)
                     }
                 }
                 PhotonButton {
@@ -699,7 +733,9 @@ Rectangle {
                 window.importTotal = 0
                 if (failed > 0) toaster.show(failed + " photo(s) could not be imported", "error")
                 if (imported === 0) return
-                AppState.setCurrentFolder(folder)
+                // Imported into an album: that album, else the day's folder.
+                if (window.importAlbumId !== "") AppState.openCollection("album:" + window.importAlbumId)
+                else AppState.setCurrentFolder(folder)
                 AppState.setCurrentView(AppState.ViewState.Library)
             }
         }
@@ -877,7 +913,7 @@ Rectangle {
             anchors.bottomMargin: window.phoneLayout ? 0 : window.safeBottom
             currentIndex: {
                 switch (AppState.currentView) {
-                    case AppState.ViewState.Welcome: return window.phoneLayout ? 4 : 0
+                    case AppState.ViewState.Welcome: return window.phoneLayout || window.mobileLibrary ? 4 : 0
                     case AppState.ViewState.Library: return 1
                     case AppState.ViewState.Develop: return 2
                     case AppState.ViewState.Settings: return 3

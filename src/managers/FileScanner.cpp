@@ -13,10 +13,13 @@
 #include "../engine/ImageDecoder.h"
 #include "../engine/PhotoId.h"
 
+#include <libraw/libraw.h>
+
 #include <algorithm>
 #include <QCoreApplication>
 #include <QFile>
 #include <QPointer>
+#include <QSaveFile>
 #include <QSet>
 #include <QThreadPool>
 
@@ -55,30 +58,72 @@ int readRating(const QString& id, const QSet<QString>& ratingFiles,
   }
   return 0;
 }
+// Capture time: LibRaw's for RAW files (headers only), EXIF DateTimeOriginal
+// for JPEG / TIFF / HEIC; invalid when the file has none.
+QDateTime readShotTime(const QFileInfo& file) {
+  const QString ext = file.suffix().toLower();
+  if (photon::ImageDecoder::rawExtensions().contains(ext)) {
+    LibRaw lr;
+    // The timestamp is parsed with the metadata, also for files LibRaw
+    // cannot decode (JPEG XL DNGs).
+    lr.open_file(file.absoluteFilePath().toLocal8Bit().constData());
+    const time_t t = lr.imgdata.other.timestamp;
+    return t > 0 ? QDateTime::fromSecsSinceEpoch(qint64(t)) : QDateTime();
+  }
+  const QString stamp = photon::ImageDecoder::readMetadata(file.absoluteFilePath())
+                            .value(QStringLiteral("timestamp")).toString();
+  return QDateTime::fromString(stamp, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+}
+
+// The folder's capture times, by file name, for files whose size and time
+// still match: {"name": [size, modified ms, shot ms or 0]}.
+QJsonObject loadShotCache(const QString& path) {
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) return {};
+  return QJsonDocument::fromJson(f.readAll()).object();
+}
 }  // namespace
 
 QVariantList FileScanner::scanForRawFiles(const QString& folderPath) const {
   return scan(folderPath, m_supportedExtensions);
 }
 
-void FileScanner::scanAsync(const QString& folderPath) {
-  // One scan at a time: a burst of refreshes queues instead of piling up.
+namespace {
+// One scan at a time: a burst of refreshes queues instead of piling up.
+QThreadPool* scanPool() {
   static QThreadPool* pool = [] {
     auto* p = new QThreadPool(QCoreApplication::instance());
     p->setMaxThreadCount(1);
     return p;
   }();
+  return pool;
+}
+}  // namespace
+
+void FileScanner::scanAsync(const QString& folderPath, bool shotDates) {
+  scanCollectionAsync(folderPath, {folderPath}, {}, shotDates);
+}
+
+void FileScanner::scanCollectionAsync(const QString& key, const QStringList& folders,
+                                      const QStringList& only, bool shotDates) {
   const quint64 id = ++m_scanId;
   QPointer<FileScanner> self(this);
-  pool->start([self, id, folderPath, extensions = m_supportedExtensions]() {
-    const QVariantList files = scan(folderPath, extensions);
-    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, id, folderPath, files]() {
-      if (self && id == self->m_scanId) emit self->scanFinished(folderPath, files);
+  scanPool()->start([self, id, key, folders, only, shotDates, extensions = m_supportedExtensions]() {
+    const QSet<QString> keep(only.cbegin(), only.cend());
+    QVariantList files;
+    for (const QString& folder : folders) {
+      for (const QVariant& f : scan(folder, extensions, shotDates))
+        if (keep.isEmpty() || keep.contains(f.toMap().value(QStringLiteral("path")).toString()))
+          files << f;
+    }
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, id, key, files]() {
+      if (self && id == self->m_scanId) emit self->scanFinished(key, files);
     });
   });
 }
 
-QVariantList FileScanner::scan(const QString& folderPath, const QStringList& extensions) {
+QVariantList FileScanner::scan(const QString& folderPath, const QStringList& extensions,
+                               bool shotDates) {
   QVariantList rawFiles;
 
   QDir dir(folderPath);
@@ -105,6 +150,13 @@ QVariantList FileScanner::scan(const QString& folderPath, const QStringList& ext
           .entryList({QStringLiteral("*.json")}, QDir::Files);
   const QSet<QString> ratingFiles(ratingList.cbegin(), ratingList.cend());
 
+  // An import-day folder (the phones' library): its date is the import date.
+  const QDate folderDate = QDate::fromString(dir.dirName(), Qt::ISODate);
+  const QString shotCachePath =
+      dir.absoluteFilePath(QStringLiteral(".PhotonData/cache/shot-dates.json"));
+  QJsonObject shotCache = shotDates ? loadShotCache(shotCachePath) : QJsonObject();
+  bool shotCacheChanged = false;
+
   for (const QFileInfo& fileInfo : fileInfoList) {
     if (!extensions.contains(fileInfo.suffix().toLower())) continue;
     QList<int> copies;
@@ -119,6 +171,25 @@ QVariantList FileScanner::scan(const QString& folderPath, const QStringList& ext
     std::sort(copies.begin(), copies.end());
     copies.prepend(0);  // the original
 
+    const QDateTime modified = fileInfo.lastModified();
+    const QDateTime imported = folderDate.isValid() ? QDateTime(folderDate, modified.time()) : modified;
+    QDateTime shot;
+    if (shotDates) {
+      const QJsonArray cached = shotCache.value(fileInfo.fileName()).toArray();
+      if (cached.size() == 3 && cached.at(0).toInteger() == fileInfo.size() &&
+          cached.at(1).toInteger() == modified.toMSecsSinceEpoch()) {
+        const qint64 ms = cached.at(2).toInteger();
+        shot = ms > 0 ? QDateTime::fromMSecsSinceEpoch(ms) : QDateTime();
+      } else {
+        shot = readShotTime(fileInfo);
+        shotCache.insert(fileInfo.fileName(),
+                         QJsonArray{fileInfo.size(), modified.toMSecsSinceEpoch(),
+                                    shot.isValid() ? shot.toMSecsSinceEpoch() : 0});
+        shotCacheChanged = true;
+      }
+      if (!shot.isValid()) shot = modified;
+    }
+
     for (const int n : copies) {
       const QString id = photon::photo::copyId(fileInfo.absoluteFilePath(), n);
       QVariantMap fileMap;
@@ -126,12 +197,22 @@ QVariantList FileScanner::scan(const QString& folderPath, const QStringList& ext
       fileMap["name"] = photon::photo::displayName(id);
       fileMap["copyIndex"] = n;
       fileMap["size"] = fileInfo.size();
-      fileMap["modified"] = fileInfo.lastModified();
+      fileMap["modified"] = modified;
+      fileMap["imported"] = imported;
+      if (shotDates) fileMap["shot"] = shot;
       fileMap["extension"] = fileInfo.suffix().toLower();
       fileMap["rating"] = readRating(id, ratingFiles, sidecars);
       rawFiles.append(fileMap);
     }
   }
 
+  if (shotCacheChanged) {
+    QDir().mkpath(QFileInfo(shotCachePath).absolutePath());
+    QSaveFile out(shotCachePath);
+    if (out.open(QIODevice::WriteOnly)) {
+      out.write(QJsonDocument(shotCache).toJson(QJsonDocument::Compact));
+      out.commit();
+    }
+  }
   return rawFiles;
 }

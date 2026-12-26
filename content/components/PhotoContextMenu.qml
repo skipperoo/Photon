@@ -22,6 +22,9 @@ T.Menu {
     property bool canRemoveCopy: false
     // Phones: the library holds Photon's own copies of the photos.
     property bool canRemoveFromLibrary: false
+    // Phones and tablets: the library's albums; `albumId` is the open album.
+    property bool albumActions: false
+    property string albumId: ""
 
     // ─── Signals ─────────────────────────────────────────────────────────────
 
@@ -40,6 +43,9 @@ T.Menu {
     signal createVirtualCopyRequested()
     signal removeVirtualCopyRequested()
     signal removeFromLibraryRequested()
+    signal addToAlbumRequested()
+    signal moveToAlbumRequested()
+    signal removeFromAlbumRequested()
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
  
@@ -273,6 +279,33 @@ T.Menu {
         height: visible ? implicitHeight : 0
         enabled: root.selectionCount > 0
         onTriggered: { root.removeFromLibraryRequested(); root.close() }
+    }
+
+    StyledMenuItem {
+        text: "Add to album…"
+        icon.source: "qrc:/Main/assets/icons/folder.svg"
+        visible: root.albumActions
+        height: visible ? implicitHeight : 0
+        enabled: root.selectionCount > 0
+        onTriggered: { root.addToAlbumRequested(); root.close() }
+    }
+
+    StyledMenuItem {
+        text: "Move to album…"
+        icon.source: "qrc:/Main/assets/icons/folder.svg"
+        visible: root.albumActions && root.albumId !== ""
+        height: visible ? implicitHeight : 0
+        enabled: root.selectionCount > 0
+        onTriggered: { root.moveToAlbumRequested(); root.close() }
+    }
+
+    StyledMenuItem {
+        text: "Remove from album"
+        icon.source: "qrc:/Main/assets/icons/trash.svg"
+        visible: root.albumActions && root.albumId !== ""
+        height: visible ? implicitHeight : 0
+        enabled: root.selectionCount > 0
+        onTriggered: { root.removeFromAlbumRequested(); root.close() }
     }
 
     StyledSeparator {}

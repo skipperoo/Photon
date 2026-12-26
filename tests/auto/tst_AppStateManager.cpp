@@ -4,6 +4,7 @@
 #include "managers/AppStateManager.h"
 #include "managers/EditStack.h"
 #include "managers/FileScanner.h"
+#include "managers/LibraryAlbums.h"
 
 class TestAppStateManager : public QObject {
   Q_OBJECT
@@ -25,6 +26,9 @@ class TestAppStateManager : public QObject {
   void testClearCacheKeepsUserData();
   void testDamagedSidecarIsMovedAside();
   void testSidecarRoundTrip();
+  void testLibraryAlbums();
+  void testCollectionScan();
+  void testImportIntoAlbum();
 
  private:
   AppStateManager* m_manager;
@@ -320,6 +324,141 @@ void TestAppStateManager::testSidecarRoundTrip() {
                .entryList(QDir::Files | QDir::Hidden)
                .size(),
            1);
+}
+
+// Albums are lists of library-relative ids: no duplicates, survive a round
+// trip, and ids outside the library are not taken.
+void TestAppStateManager::testLibraryAlbums() {
+  QTemporaryDir library;
+  QVERIFY(library.isValid());
+  const QString root = library.path();
+  namespace albums = photon::albums;
+
+  QCOMPARE(albums::relativeId(root, root + "/2026-12-26/a.dng"), QString("2026-12-26/a.dng"));
+  QCOMPARE(albums::relativeId(root, root + "/2026-12-26/a.dng.vc1"), QString("2026-12-26/a.dng.vc1"));
+  QVERIFY(albums::relativeId(root, "/elsewhere/a.dng").isEmpty());
+  QVERIFY(albums::relativeId(root, root + "-other/a.dng").isEmpty());
+  QCOMPARE(albums::absoluteId(root, "2026-12-26/a.dng"), root + "/2026-12-26/a.dng");
+
+  QList<albums::Album> list{{albums::newId(), "Trip", {}}, {albums::newId(), "Family", {}}};
+  QVERIFY(albums::add(list[0], {"d/a.dng", "d/b.dng", "d/a.dng"}));
+  QVERIFY(!albums::add(list[0], {"d/b.dng"}));
+  QCOMPARE(list[0].photos, QStringList({"d/a.dng", "d/b.dng"}));
+  QVERIFY(albums::remove(list[0], {"d/a.dng", "d/missing.dng"}));
+  QVERIFY(!albums::remove(list[0], {"d/a.dng"}));
+  QVERIFY(albums::save(root, list));
+
+  QList<albums::Album> loaded = albums::load(root);
+  QCOMPARE(loaded.size(), 2);
+  QCOMPARE(loaded[0].name, QString("Trip"));
+  QCOMPARE(loaded[0].photos, QStringList({"d/b.dng"}));
+  QVERIFY(albums::find(loaded, list[1].id) != nullptr);
+  QVERIFY(albums::find(loaded, "nope") == nullptr);
+
+  // A damaged file reads as no albums (and is replaced on the next save).
+  QFile damaged(albums::storePath(root));
+  QVERIFY(damaged.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  damaged.write("{not json");
+  damaged.close();
+  QVERIFY(albums::load(root).isEmpty());
+}
+
+// A collection lists several folders as one (keeping only `only` when given);
+// import-day folders give their date as the import date.
+void TestAppStateManager::testCollectionScan() {
+  QTemporaryDir library;
+  QVERIFY(library.isValid());
+  QDir root(library.path());
+  QVERIFY(root.mkpath("2026-12-25"));
+  QVERIFY(root.mkpath("2026-12-26"));
+  for (const char* name : {"2026-12-25/a.jpg", "2026-12-26/b.jpg", "2026-12-26/c.jpg"}) {
+    QFile f(root.filePath(name));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+  }
+  const QStringList folders{root.filePath("2026-12-25"), root.filePath("2026-12-26")};
+
+  FileScanner scanner;
+  QSignalSpy spy(&scanner, &FileScanner::scanFinished);
+  scanner.scanCollectionAsync("library", folders, {}, true);
+  QVERIFY(spy.wait(5000));
+  QCOMPARE(spy.last().at(0).toString(), QString("library"));
+  const QVariantList all = spy.last().at(1).toList();
+  QCOMPARE(all.size(), 3);
+  for (const QVariant& v : all) {
+    const QVariantMap f = v.toMap();
+    const QString day = QFileInfo(f["path"].toString()).dir().dirName();
+    QCOMPARE(f["imported"].toDateTime().date(), QDate::fromString(day, Qt::ISODate));
+    // No EXIF in these files: the shot time falls back to the file's.
+    QCOMPARE(f["shot"].toDateTime(), f["modified"].toDateTime());
+  }
+  QVERIFY(QFileInfo::exists(root.filePath("2026-12-26/.PhotonData/cache/shot-dates.json")));
+
+  scanner.scanCollectionAsync("album:x", folders, {root.filePath("2026-12-26/c.jpg")});
+  QVERIFY(spy.wait(5000));
+  const QVariantList album = spy.last().at(1).toList();
+  QCOMPARE(album.size(), 1);
+  QCOMPARE(album[0].toMap()["path"].toString(), root.filePath("2026-12-26/c.jpg"));
+  QVERIFY(!album[0].toMap().contains("shot"));
+}
+
+// A photo imported into an album lands in today's folder, so it is in the
+// day and in All photos too, and the album lists it.
+void TestAppStateManager::testImportIntoAlbum() {
+  QStandardPaths::setTestModeEnabled(true);  // the library under ~/.qttest
+  const QString library = m_manager->libraryFolder();
+  QDir(library).removeRecursively();
+  QDir().mkpath(library);
+
+  QTemporaryDir source;
+  QVERIFY(source.isValid());
+  QFile photo(source.filePath("IMG_1.jpg"));
+  QVERIFY(photo.open(QIODevice::WriteOnly));
+  photo.close();
+
+  const QString albumId = m_manager->createAlbum("  Trip  ");
+  QVERIFY(!albumId.isEmpty());
+  QCOMPARE(m_manager->albumName(albumId), QString("Trip"));
+  QVERIFY(m_manager->createAlbum("   ").isEmpty());
+
+  QSignalSpy finished(m_manager, &AppStateManager::importFinished);
+  m_manager->importPhotos({QUrl::fromLocalFile(photo.fileName())}, albumId);
+  QVERIFY(finished.wait(5000));
+  const QString day = finished.last().at(0).toString();
+  QCOMPARE(QDir(day).dirName(), QDate::currentDate().toString(Qt::ISODate));
+  const QString imported = day + "/IMG_1.jpg";
+  QVERIFY(QFileInfo::exists(imported));
+
+  // The day and All photos list it; so does the album.
+  QVERIFY(m_manager->libraryAlbums().size() == 1);
+  m_manager->openCollection("library");
+  QCOMPARE(m_manager->currentCollection(), QString("library"));
+  QCOMPARE(m_manager->collectionFolders(), QStringList({day}));
+  QVERIFY(m_manager->collectionPhotos().isEmpty());
+  m_manager->openCollection("album:" + albumId);
+  QCOMPARE(m_manager->collectionPhotos(), QStringList({imported}));
+  const QVariantList albums = m_manager->userAlbums();
+  QCOMPARE(albums.size(), 1);
+  QCOMPARE(albums[0].toMap()["count"].toInt(), 1);
+  QCOMPARE(albums[0].toMap()["cover"].toString(), imported);
+
+  // Moving and removing change albums only; the photo stays in the library.
+  const QString other = m_manager->createAlbum("Best");
+  m_manager->moveToAlbum(albumId, other, {imported, "/outside/x.jpg"});
+  QVERIFY(m_manager->collectionPhotos().isEmpty());
+  m_manager->removeFromAlbum(other, {imported});
+  QCOMPARE(m_manager->userAlbums()[1].toMap()["count"].toInt(), 0);
+  QVERIFY(QFileInfo::exists(imported));
+
+  // Deleting the open album goes back to All photos; a folder ends the collection.
+  m_manager->deleteAlbum(albumId);
+  QCOMPARE(m_manager->currentCollection(), QString("library"));
+  QCOMPARE(m_manager->userAlbums().size(), 1);
+  m_manager->setCurrentFolder(day);
+  QVERIFY(m_manager->currentCollection().isEmpty());
+
+  m_manager->setCurrentFolder(QString());
+  QDir(library).removeRecursively();
+  QStandardPaths::setTestModeEnabled(false);
 }
 
 QTEST_MAIN(TestAppStateManager)

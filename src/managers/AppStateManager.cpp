@@ -7,6 +7,7 @@
 #include "../platform/Haptics.h"
 #include "../platform/AppIcon.h"
 #include "EditStack.h"
+#include "LibraryAlbums.h"
 
 #include "../engine/AiDenoiser.h"
 #include "../engine/FileNames.h"
@@ -228,9 +229,11 @@ QString AppStateManager::libraryFolder() const {
   return folder;
 }
 
-void AppStateManager::importFromPhotoLibrary() {
+void AppStateManager::importFromPhotoLibrary(const QString& albumId) {
 #ifdef Q_OS_IOS
-  photon::ios::pickPhotos([this](const QList<QUrl>& files) { importPhotos(files); });
+  photon::ios::pickPhotos([this, albumId](const QList<QUrl>& files) { importPhotos(files, albumId); });
+#else
+  Q_UNUSED(albumId);
 #endif
 }
 
@@ -251,7 +254,7 @@ QVariantList AppStateManager::libraryAlbums() const {
   return albums;
 }
 
-void AppStateManager::importPhotos(const QList<QUrl>& urls) {
+void AppStateManager::importPhotos(const QList<QUrl>& urls, const QString& albumId) {
   if (urls.isEmpty()) return;
   const QString album =
       libraryFolder() + QLatin1Char('/') + QDate::currentDate().toString(Qt::ISODate);
@@ -260,13 +263,14 @@ void AppStateManager::importPhotos(const QList<QUrl>& urls) {
     return;
   }
   emit importProgress(0, int(urls.size()));
-  (void)QtConcurrent::run([this, urls, album]() {
+  (void)QtConcurrent::run([this, urls, album, albumId]() {
     std::atomic<int> done{0};
     const photon::background::Activity activity(
         QStringLiteral("Importing %1 photos").arg(urls.size()),
         [&done, total = urls.size()]() { return double(done) / double(total); });
     int imported = 0;
     QStringList failed;
+    QStringList targets;
     for (int i = 0; i < urls.size(); ++i) {
       const QUrl& url = urls.at(i);
       // Qt opens content:// addresses as files (Android's content resolver);
@@ -281,6 +285,7 @@ void AppStateManager::importPhotos(const QList<QUrl>& urls) {
           album, dot > 0 ? name.left(dot) : name, dot > 0 ? name.mid(dot + 1) : QString());
       if (QFile::copy(source, target)) {
         ++imported;
+        targets << target;
       } else {
         failed << info.fileName();
         LogManager::instance()->log(
@@ -293,8 +298,141 @@ void AppStateManager::importPhotos(const QList<QUrl>& urls) {
                                     .arg(imported).arg(urls.size()).arg(album));
     if (!failed.isEmpty())
       reportError(QStringLiteral("Could not import: %1").arg(failed.join(QStringLiteral(", "))));
-    emit importFinished(album, imported, int(failed.size()));
+    // The album list is only written on the UI thread.
+    QMetaObject::invokeMethod(this, [this, album, albumId, targets, imported, failedCount = int(failed.size())]() {
+      if (!albumId.isEmpty()) addToAlbum(albumId, targets);
+      emit importFinished(album, imported, failedCount);
+    }, Qt::QueuedConnection);
   });
+}
+
+namespace {
+QStringList relativeIds(const QString& library, const QStringList& paths) {
+  QStringList out;
+  for (const QString& p : paths) {
+    const QString r = photon::albums::relativeId(library, p);
+    if (!r.isEmpty()) out << r;
+  }
+  return out;
+}
+}  // namespace
+
+QVariantList AppStateManager::userAlbums() const {
+  const QString library = libraryFolder();
+  QVariantList out;
+  for (const photon::albums::Album& a : photon::albums::load(library)) {
+    int count = 0;
+    QString cover;
+    for (const QString& p : a.photos) {
+      const QString id = photon::albums::absoluteId(library, p);
+      if (!QFileInfo::exists(photon::photo::filePath(id))) continue;
+      if (cover.isEmpty()) cover = id;
+      ++count;
+    }
+    out << QVariantMap{{QStringLiteral("id"), a.id}, {QStringLiteral("name"), a.name},
+                       {QStringLiteral("count"), count}, {QStringLiteral("cover"), cover}};
+  }
+  return out;
+}
+
+QString AppStateManager::albumName(const QString& id) const {
+  QList<photon::albums::Album> albums = photon::albums::load(libraryFolder());
+  const photon::albums::Album* a = photon::albums::find(albums, id);
+  return a ? a->name : QString();
+}
+
+QString AppStateManager::createAlbum(const QString& name) {
+  const QString trimmed = name.trimmed();
+  if (trimmed.isEmpty()) return QString();
+  const QString library = libraryFolder();
+  QList<photon::albums::Album> albums = photon::albums::load(library);
+  albums << photon::albums::Album{photon::albums::newId(), trimmed, {}};
+  if (!photon::albums::save(library, albums)) {
+    reportError(QStringLiteral("The album could not be created."));
+    return QString();
+  }
+  LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - album created: %1").arg(trimmed));
+  emit albumsChanged();
+  return albums.last().id;
+}
+
+void AppStateManager::renameAlbum(const QString& id, const QString& name) {
+  const QString trimmed = name.trimmed();
+  const QString library = libraryFolder();
+  QList<photon::albums::Album> albums = photon::albums::load(library);
+  photon::albums::Album* a = photon::albums::find(albums, id);
+  if (!a || trimmed.isEmpty() || a->name == trimmed) return;
+  a->name = trimmed;
+  if (photon::albums::save(library, albums)) emit albumsChanged();
+}
+
+void AppStateManager::deleteAlbum(const QString& id) {
+  const QString library = libraryFolder();
+  QList<photon::albums::Album> albums = photon::albums::load(library);
+  const qsizetype before = albums.size();
+  albums.removeIf([&id](const photon::albums::Album& a) { return a.id == id; });
+  if (albums.size() == before || !photon::albums::save(library, albums)) return;
+  LogManager::instance()->log(QStringLiteral("[ AppStateManager.cpp ] - album deleted: %1").arg(id));
+  emit albumsChanged();
+  if (m_currentCollection == QStringLiteral("album:") + id) openCollection(QStringLiteral("library"));
+}
+
+void AppStateManager::addToAlbum(const QString& id, const QStringList& paths) {
+  moveToAlbum(QString(), id, paths);
+}
+
+void AppStateManager::removeFromAlbum(const QString& id, const QStringList& paths) {
+  moveToAlbum(id, QString(), paths);
+}
+
+void AppStateManager::moveToAlbum(const QString& fromId, const QString& toId,
+                                  const QStringList& paths) {
+  const QString library = libraryFolder();
+  const QStringList relative = relativeIds(library, paths);
+  if (relative.isEmpty() || fromId == toId) return;
+  QList<photon::albums::Album> albums = photon::albums::load(library);
+  photon::albums::Album* to = toId.isEmpty() ? nullptr : photon::albums::find(albums, toId);
+  photon::albums::Album* from = fromId.isEmpty() ? nullptr : photon::albums::find(albums, fromId);
+  if (!toId.isEmpty() && !to) return;
+  bool changed = false;
+  if (to) changed = photon::albums::add(*to, relative) || changed;
+  if (from) changed = photon::albums::remove(*from, relative) || changed;
+  if (!changed) return;
+  if (!photon::albums::save(library, albums)) {
+    reportError(QStringLiteral("The album could not be saved."));
+    return;
+  }
+  emit albumsChanged();
+}
+
+void AppStateManager::openCollection(const QString& collection) {
+  setCurrentFolder(libraryFolder());  // clears the collection
+  m_currentCollection = collection;
+  emit currentCollectionChanged();
+}
+
+QStringList AppStateManager::collectionFolders() const {
+  QStringList folders;
+  if (m_currentCollection == QStringLiteral("library")) {
+    for (const QVariant& a : libraryAlbums()) folders << a.toMap().value(QStringLiteral("path")).toString();
+  } else if (m_currentCollection.startsWith(QStringLiteral("album:"))) {
+    for (const QString& id : collectionPhotos()) {
+      const QString folder = QFileInfo(photon::photo::filePath(id)).absolutePath();
+      if (!folders.contains(folder)) folders << folder;
+    }
+  }
+  return folders;
+}
+
+QStringList AppStateManager::collectionPhotos() const {
+  if (!m_currentCollection.startsWith(QStringLiteral("album:"))) return {};
+  const QString library = libraryFolder();
+  QList<photon::albums::Album> albums = photon::albums::load(library);
+  const photon::albums::Album* a = photon::albums::find(albums, m_currentCollection.mid(6));
+  QStringList ids;
+  if (a)
+    for (const QString& p : a->photos) ids << photon::albums::absoluteId(library, p);
+  return ids;
 }
 
 void AppStateManager::clearCache() {
@@ -346,6 +484,12 @@ void AppStateManager::setCurrentFolder(const QString& folder) {
 
   // Ensure native path separators for cross-platform compatibility
   localPath = QDir::toNativeSeparators(localPath);
+
+  // A folder replaces whatever collection the Library listed.
+  if (!m_currentCollection.isEmpty()) {
+    m_currentCollection.clear();
+    emit currentCollectionChanged();
+  }
 
   if (m_currentFolder != localPath) {
     m_currentFolder = localPath;
@@ -837,6 +981,21 @@ int AppStateManager::removeFromLibrary(const QStringList& paths) {
     emit selectedImagesChanged();
   }
   removeVirtualCopies(copies);
+  // Removed photos (and their virtual copies) leave every album.
+  const QString root = libraryFolder();
+  const QStringList relative = relativeIds(root, paths);
+  QList<photon::albums::Album> albums = photon::albums::load(root);
+  bool pruned = false;
+  for (photon::albums::Album& a : albums) {
+    const qsizetype before = a.photos.size();
+    a.photos.removeIf([&relative](const QString& p) {
+      for (const QString& r : relative)
+        if (p == r || p.startsWith(r + QStringLiteral(".vc"))) return true;
+      return false;
+    });
+    pruned = pruned || a.photos.size() != before;
+  }
+  if (pruned && photon::albums::save(root, albums)) emit albumsChanged();
   if (removed > 0) emit editsUpdated();
   return removed + int(copies.size());
 #else

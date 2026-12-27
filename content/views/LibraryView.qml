@@ -599,7 +599,7 @@ Control {
                                     text: modelData
                                     variantOutline: root.sortProperty !== index
                                     Layout.fillWidth: true
-                                    onClicked: window.sortProperty = index
+                                    onClicked: AppState.librarySort = index
                                 }
                             }
                         }
@@ -614,7 +614,7 @@ Control {
                                 icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
                                 variantOutline: !root.sortAscending
                                 Layout.fillWidth: true
-                                onClicked: window.sortAscending = true
+                                onClicked: AppState.librarySortAscending = true
                             }
                             PhotonButton {
                                 text: "Descending"
@@ -622,7 +622,7 @@ Control {
                                 icon.color: variantOutline ? Theme.foreground : Theme.primaryFg
                                 variantOutline: root.sortAscending
                                 Layout.fillWidth: true
-                                onClicked: window.sortAscending = false
+                                onClicked: AppState.librarySortAscending = false
                             }
                         }
                     }
@@ -1132,8 +1132,8 @@ Control {
                     readonly property bool current: root.sortProperty === index
                     // The current order again flips its direction.
                     onClicked: {
-                        if (current) window.sortAscending = !window.sortAscending
-                        else window.sortProperty = index
+                        if (current) AppState.librarySortAscending = !AppState.librarySortAscending
+                        else AppState.librarySort = index
                     }
                     background: Rectangle { radius: Theme.radius; color: sortRow.pressed ? Theme.highlight : "transparent" }
                     contentItem: RowLayout {

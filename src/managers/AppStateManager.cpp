@@ -137,6 +137,8 @@ void AppStateManager::loadSettings() {
   m_scanIntervalSeconds = m_settings.value(KEY_SCAN_INTERVAL, 10).toInt();
   m_libraryColumns =
       qBound(0, m_settings.value(KEY_LIBRARY_COLUMNS, 0).toInt(), kMaxLibraryColumns);
+  m_librarySort = qBound(0, m_settings.value(KEY_LIBRARY_SORT, 0).toInt(), 3);
+  m_librarySortAscending = m_settings.value(KEY_LIBRARY_SORT_ASCENDING, true).toBool();
   m_phoneRuler = m_settings.value(KEY_PHONE_RULER, !tablet()).toBool();
   m_haptics = m_settings.value(KEY_HAPTICS, true).toBool();
   // The system's, not a setting: it stays right after a reinstall.
@@ -163,6 +165,7 @@ void AppStateManager::loadSettings() {
   emit accentColorChanged();
   emit scanIntervalSecondsChanged();
   emit libraryColumnsChanged();
+  emit librarySortChanged();
   emit phoneRulerChanged();
   emit hapticsChanged();
 }
@@ -173,6 +176,8 @@ void AppStateManager::saveSettings() {
   m_settings.setValue(KEY_PREFERRED_GPU, m_preferredGpu);
   m_settings.setValue(KEY_SCAN_INTERVAL, m_scanIntervalSeconds);
   m_settings.setValue(KEY_LIBRARY_COLUMNS, m_libraryColumns);
+  m_settings.setValue(KEY_LIBRARY_SORT, m_librarySort);
+  m_settings.setValue(KEY_LIBRARY_SORT_ASCENDING, m_librarySortAscending);
   m_settings.setValue(KEY_PHONE_RULER, m_phoneRuler);
   m_settings.setValue(KEY_HAPTICS, m_haptics);
   m_settings.setValue(KEY_DARK_MODE, m_isDarkMode);
@@ -868,6 +873,21 @@ void AppStateManager::setAppIcon(const QString& id) {
 }
 
 bool AppStateManager::appIconSupported() const { return photon::appicon::supported(); }
+
+void AppStateManager::setLibrarySort(int sort) {
+  sort = qBound(0, sort, 3);
+  if (m_librarySort == sort) return;
+  m_librarySort = sort;
+  emit librarySortChanged();
+  saveSettings();
+}
+
+void AppStateManager::setLibrarySortAscending(bool ascending) {
+  if (m_librarySortAscending == ascending) return;
+  m_librarySortAscending = ascending;
+  emit librarySortChanged();
+  saveSettings();
+}
 
 void AppStateManager::setPhoneRuler(bool ruler) {
   if (m_phoneRuler == ruler) return;

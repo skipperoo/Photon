@@ -124,8 +124,9 @@ Rectangle {
     }
 
     // Sort settings shared between library and filmstrip
-    property int sortProperty: 0      // 0: Name, 1: Date (imported), 2: Rating, 3: Shot date
-    property bool sortAscending: true
+    // 0: Name, 1: Date (imported), 2: Rating, 3: Shot date; kept in the settings.
+    readonly property int sortProperty: AppState.librarySort
+    readonly property bool sortAscending: AppState.librarySortAscending
     property int ratingFilter: 0
     property int ratingOperator: 2
     readonly property var ratingOperatorLabels: ["=", ">", "≥", "<", "≤"]

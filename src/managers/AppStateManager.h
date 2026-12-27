@@ -70,6 +70,10 @@ class AppStateManager : public QObject {
   // Library photos per row (0 = as many 440 px cells as fit).
   Q_PROPERTY(int libraryColumns READ libraryColumns WRITE setLibraryColumns
                  NOTIFY libraryColumnsChanged)
+  // Library and filmstrip order (0 name, 1 import / file date, 2 rating, 3 shot date), kept.
+  Q_PROPERTY(int librarySort READ librarySort WRITE setLibrarySort NOTIFY librarySortChanged)
+  Q_PROPERTY(bool librarySortAscending READ librarySortAscending WRITE setLibrarySortAscending
+                 NOTIFY librarySortChanged)
   // An Android / iOS device whose shorter screen side is at least 600 logical
   // px (Android's sw600dp): it takes the phone UI, with sliders by default.
   Q_PROPERTY(bool tablet READ tablet CONSTANT)
@@ -126,6 +130,8 @@ class AppStateManager : public QObject {
   QString logLevel() const;
   int scanIntervalSeconds() const { return m_scanIntervalSeconds; }
   int libraryColumns() const { return m_libraryColumns; }
+  int librarySort() const { return m_librarySort; }
+  bool librarySortAscending() const { return m_librarySortAscending; }
   bool phoneRuler() const { return m_phoneRuler; }
   bool tablet() const;
   bool reduceMotion() const { return m_reduceMotion; }
@@ -234,6 +240,8 @@ class AppStateManager : public QObject {
   void setLogLevel(const QString& level);
   void setScanIntervalSeconds(int seconds);
   void setLibraryColumns(int columns);
+  void setLibrarySort(int sort);
+  void setLibrarySortAscending(bool ascending);
 
  signals:
   void cacheCleared(const QVariantMap& result);  // {success, message}
@@ -261,6 +269,7 @@ class AppStateManager : public QObject {
   void logLevelChanged();
   void scanIntervalSecondsChanged();
   void libraryColumnsChanged();
+  void librarySortChanged();
   void phoneRulerChanged();
   void hapticsChanged();
   void reduceMotionChanged();
@@ -290,6 +299,8 @@ class AppStateManager : public QObject {
   QString m_aiDenoiseDevice = QStringLiteral("Auto");
   int m_scanIntervalSeconds = 10;
   int m_libraryColumns = 0;
+  int m_librarySort = 0;
+  bool m_librarySortAscending = true;
   bool m_phoneRuler = true;
   bool m_haptics = true;
   bool m_reduceMotion = false;
@@ -309,6 +320,8 @@ class AppStateManager : public QObject {
   static constexpr const char* KEY_SCAN_INTERVAL =
       "library/scanIntervalSeconds";
   static constexpr const char* KEY_LIBRARY_COLUMNS = "library/columns";
+  static constexpr const char* KEY_LIBRARY_SORT = "library/sort";
+  static constexpr const char* KEY_LIBRARY_SORT_ASCENDING = "library/sortAscending";
   static constexpr const char* KEY_PHONE_RULER = "phone/ruler";
   static constexpr const char* KEY_HAPTICS = "phone/haptics";
 

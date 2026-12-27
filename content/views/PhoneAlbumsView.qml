@@ -327,6 +327,8 @@ Item {
         focus: true
         property var album: ({})
         width: Math.min(parent.width - 24, 440)
+        // A Templates popup has no implicit size: without this its height is 0 and it sits below the screen.
+        implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
         x: (parent.width - width) / 2
         y: parent.height - height - 12 - window.safeBottom
         padding: 12

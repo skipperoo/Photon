@@ -56,9 +56,20 @@ T.Menu {
     // x, y: window (scene) coordinates; the menu is placed in its parent's,
     // which may be offset (iOS safe area).
     function openAt(x, y) {
+        root.transformOrigin = T.Popup.TopLeft
         const p = root.parent ? root.parent.mapFromItem(null, x, y) : Qt.point(x, y)
         root.x = p.x
         root.y = p.y
+        open()
+    }
+
+    // Above a button: its bottom-right corner at (right, bottom), growing from
+    // there; kept there as the entries settle (the height changes after open).
+    function openAbove(right, bottom) {
+        root.transformOrigin = T.Popup.BottomRight
+        const p = root.parent ? root.parent.mapFromItem(null, right, bottom) : Qt.point(right, bottom)
+        root.x = Qt.binding(() => Math.max(8, p.x - root.width))
+        root.y = Qt.binding(() => Math.max(8, p.y - root.height))
         open()
     }
 
@@ -96,6 +107,8 @@ T.Menu {
         topPadding: 0
         bottomPadding: 0
         spacing: 8
+        // An icon drawn in currentColor (black in the file): tinted with this colour.
+        property color tint: "transparent"
 
         background: Rectangle {
             color: item.highlighted ? Theme.accent : "transparent"
@@ -115,9 +128,11 @@ T.Menu {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: item.icon.source != ""
                 fillMode: Image.PreserveAspectFit
-                // Respect icon.color tinting if set
-                layer.enabled: item.icon.color !== Qt.rgba(0,0,0,0) && item.icon.color !== "#000000"
-                layer.effect: null
+                layer.enabled: item.tint.a > 0
+                layer.effect: ShaderEffect {
+                    property color color: item.tint
+                    fragmentShader: "qrc:/Main/shaders/ColorMask.frag.qsb"
+                }
             }
 
             Text {
@@ -288,7 +303,7 @@ T.Menu {
     StyledMenuItem {
         text: "Add to album…"
         icon.source: "qrc:/Main/assets/icons/folder.svg"
-        icon.color: Theme.foreground  // the theme's, as the other entries (the file is black)
+        tint: Theme.foreground
         visible: root.albumActions
         height: visible ? implicitHeight : 0
         enabled: root.selectionCount > 0
@@ -298,7 +313,7 @@ T.Menu {
     StyledMenuItem {
         text: "Move to album…"
         icon.source: "qrc:/Main/assets/icons/folder.svg"
-        icon.color: Theme.foreground  // the theme's, as the other entries (the file is black)
+        tint: Theme.foreground
         visible: root.albumActions && root.albumId !== ""
         height: visible ? implicitHeight : 0
         enabled: root.selectionCount > 0

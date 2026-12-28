@@ -716,14 +716,17 @@ Control {
             // passed (in grid order) the opposite of the first one's state, as
             // in iOS Photos; back over a photo restores it, the edges scroll.
             // Vertical swipes still scroll (only the x axis starts the drag).
+            // A hold on a photo enters select mode and picks it: dragging on from
+            // there picks more (the handler is on outside select mode for this).
             DragHandler {
                 id: swipeSelect
-                enabled: root.phone && root.selecting
+                enabled: root.phone
                 target: null
                 yAxis.enabled: false
                 property int anchorIndex: -1
                 property bool selectTo: true
                 property var before: []
+                property string heldPath: ""  // picked by the hold that started this press
                 // The finger in the grid's viewport.
                 readonly property point viewPos: grid.mapFromItem(null, centroid.scenePosition.x, centroid.scenePosition.y)
                 function update() {
@@ -744,16 +747,20 @@ Control {
                 }
                 onActiveChanged: {
                     if (active) {
-                        const p = grid.contentItem.mapFromItem(null, centroid.pressPosition.x, centroid.pressPosition.y)
+                        if (!root.selecting) return
+                        const p = grid.contentItem.mapFromItem(null, centroid.scenePressPosition.x, centroid.scenePressPosition.y)
                         anchorIndex = grid.indexAt(p.x, p.y)
                         if (anchorIndex < 0) return
                         before = AppState.selectedImages.slice()
-                        selectTo = !AppState.isSelected(rawFilesModel.get(anchorIndex).path)
+                        const path = rawFilesModel.get(anchorIndex).path
+                        selectTo = path === heldPath || !AppState.isSelected(path)
                         update()
                     } else {
+                        const used = anchorIndex >= 0
                         anchorIndex = -1
                         before = []
-                        if (AppState.selectionCount === 0) root.selecting = false
+                        heldPath = ""
+                        if (used && AppState.selectionCount === 0) root.selecting = false
                     }
                 }
                 onCentroidChanged: if (active) update()
@@ -880,7 +887,10 @@ Control {
                                 root.selecting = true
                             }
                             if (!isSelected) AppState.toggleSelection(model.path)
+                            swipeSelect.heldPath = model.path
                         }
+                        // A hold released without a drag: the next swipe starts afresh.
+                        onPressedChanged: if (!pressed) Qt.callLater(() => { if (!swipeSelect.active) swipeSelect.heldPath = "" })
                     }
                 }
 
@@ -1097,8 +1107,7 @@ Control {
                         // Above the button (the bottom bar), right-aligned with it.
                         root.menuSourcePath = AppState.selectedImages[0]
                         const p = moreButton.mapToItem(null, moreButton.width, 0)
-                        thumbnailContextMenu.openAt(Math.max(8, p.x - thumbnailContextMenu.width),
-                                                    Math.max(8, p.y - thumbnailContextMenu.implicitHeight - 4))
+                        thumbnailContextMenu.openAbove(p.x, p.y - 4)
                     }
                 }
             }

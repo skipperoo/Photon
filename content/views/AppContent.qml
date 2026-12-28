@@ -2187,6 +2187,7 @@ Rectangle {
                             fillMode: Image.PreserveAspectFit
                             visible: rawViewport.isLoading && status === Image.Ready && !photoCover.hidesPhoto
                             z: 1
+                            transform: Translate { x: viewportContainer.swipeX }  // with the photo it stands for
                             
                             opacity: visible ? 1.0 : 0.0
                             Behavior on opacity { NumberAnimation { duration: 250 } }
@@ -3234,6 +3235,8 @@ Rectangle {
                 readonly property real t: flying ? mainStack.progress : 1
                 property bool waitForPhoto: false
                 readonly property bool hidesPhoto: visible && waitForPhoto && !coverFade.running
+                // Moves with a swipe that starts while it still covers the photo.
+                transform: Translate { x: photoCover.flying ? 0 : viewportContainer.swipeX }
                 x: fromRect.x + (toRect.x - fromRect.x) * t
                 y: fromRect.y + (toRect.y - fromRect.y) * t
                 width: fromRect.width + (toRect.width - fromRect.width) * t

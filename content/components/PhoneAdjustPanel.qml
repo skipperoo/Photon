@@ -301,7 +301,8 @@ Item {
             visible: !root.showList && !root.stacked
             Layout.fillWidth: !root.side
             Layout.fillHeight: root.side
-            Layout.preferredWidth: root.side ? 150 : -1
+            Layout.preferredWidth: root.side ? 160 : -1
+            Layout.leftMargin: root.side ? 8 : 0  // a vertical list ignores its delegates' x
             Layout.preferredHeight: visible && !root.side ? 48 : -1
             Layout.topMargin: 6
             Layout.bottomMargin: root.side ? 6 : 0
@@ -319,10 +320,13 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool current: index === root.paramIndex
-                height: 36
+                // Side sheet: the open entry's tabs (and its switch) unfold under it.
+                readonly property bool open: root.side && current && !!modelData.modes
+                height: 36 + (open ? subRows.implicitHeight + 4 : 0)
+                // Its tabs in view once they have unfolded.
+                onHeightChanged: if (open) Qt.callLater(() => chipsRow.positionViewAtIndex(index, ListView.Contain))
                 y: root.side ? 0 : (ListView.view.height - height) / 2
-                x: root.side ? 10 : 0
-                width: root.side ? ListView.view.width - 16 : chipRow.implicitWidth + 24
+                width: root.side ? ListView.view.width - 6 : chipRow.implicitWidth + 24
                 onClicked: root.select(index)
                 // Double-tap resets a value (every tab of a colour).
                 onDoubleClicked: {
@@ -330,14 +334,20 @@ Item {
                     for (const q of modelData.modes || [modelData]) root.setValue(q, q.def)
                     root.commit(modelData.modes ? modelData.modes[0] : modelData)
                 }
-                background: Rectangle {
-                    radius: height / 2
-                    color: chip.current ? Theme.foreground : Theme.secondary
+                background: Item {
+                    Rectangle {
+                        width: parent.width
+                        height: 36
+                        radius: height / 2
+                        color: chip.current ? Theme.foreground : Theme.secondary
+                    }
                 }
                 contentItem: Item {
                     Row {
                         id: chipRow
-                        anchors.centerIn: parent
+                        // Side: the name at the left, the value at the right.
+                        x: root.side ? 12 : (parent.width - width) / 2
+                        y: (36 - height) / 2
                         spacing: 6
                         Rectangle {
                             visible: !!chip.modelData.color
@@ -357,10 +367,73 @@ Item {
                             color: chip.current ? Theme.background : Theme.mutedFg
                         }
                         Text {
-                            visible: text !== ""
+                            visible: !root.side && text !== ""
                             text: root.chipValue(chip.modelData)
                             font: Theme.fontSmall
                             color: chip.current ? Theme.background : Theme.foreground
+                        }
+                    }
+                    Text {
+                        visible: root.side
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        y: (36 - height) / 2
+                        text: root.chipValue(chip.modelData)
+                        font: Theme.fontSmall
+                        color: chip.current ? Theme.background : Theme.foreground
+                    }
+                    Rectangle {
+                        visible: chip.open
+                        x: 12; y: 40
+                        width: 2; height: subRows.height
+                        color: Theme.highlight
+                    }
+                    Column {
+                        id: subRows
+                        visible: chip.open
+                        x: 12
+                        y: 40
+                        width: parent.width - 12
+                        leftPadding: 12
+                        spacing: 2
+                        RowLayout {
+                            visible: !!chip.modelData.toggle
+                            width: subRows.width - subRows.leftPadding
+                            height: 32
+                            Text { Layout.fillWidth: true; leftPadding: 10; text: "On"; font: Theme.fontSmall; color: Theme.mutedFg }
+                            PhotonSwitch {
+                                padding: 0
+                                checked: chip.open && !!chip.modelData.toggle && chip.modelData.toggle.get()
+                                onToggled: chip.modelData.toggle.set(checked)
+                            }
+                        }
+                        Repeater {
+                            model: chip.open ? chip.modelData.modes : []
+                            delegate: T.AbstractButton {
+                                id: subTab
+                                required property var modelData
+                                required property int index
+                                readonly property bool current: index === root.tabIndex
+                                width: subRows.width - subRows.leftPadding
+                                height: 32
+                                onClicked: root.selectTab(index)
+                                background: Rectangle { radius: height / 2; color: subTab.current ? Theme.secondary : "transparent" }
+                                contentItem: RowLayout {
+                                    Text {
+                                        Layout.fillWidth: true
+                                        leftPadding: 10
+                                        text: subTab.modelData.tab
+                                        font: subTab.current ? Theme.fontMedium : Theme.fontSmall
+                                        color: subTab.current ? Theme.foreground : Theme.mutedFg
+                                    }
+                                    Text {
+                                        rightPadding: 10
+                                        text: root.format(subTab.modelData, root.valueOf(subTab.modelData))
+                                        font: Theme.fontSmall
+                                        color: subTab.current ? Theme.foreground : Theme.mutedFg
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -383,10 +456,11 @@ Item {
                 stops: root.param && root.param.labels ? root.param.labels.length : 0
                 // Tabbed entries: the tabs take the label's place. Picking the
                 // white balance: the hint takes it.
-                label: !root.param || root.entry.modes ? ""
+                label: !root.param ? ""
+                       : root.entry.modes ? (root.side ? root.param.tab : "")
                        : root.tempParam && root.picking ? "Tap a neutral spot for white balance"
                        : root.param.title
-                valueText: !root.param || root.entry.modes || (root.tempParam && root.picking) ? ""
+                valueText: !root.param || (root.entry.modes && !root.side) || (root.tempParam && root.picking) ? ""
                            : root.format(root.param, root.valueOf(root.param))
                 position: root.param ? root.toPos(root.param, root.valueOf(root.param)) : 0.5
                 defaultPosition: root.param ? root.toPos(root.param, root.param.def) : 0.5
@@ -423,7 +497,7 @@ Item {
             // The tabs of a tabbed entry (with the value of the open one), and
             // its switch when it has one (Denoise).
             Row {
-                visible: root.param !== null && !!root.entry.modes
+                visible: root.param !== null && !!root.entry.modes && !root.side
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
                 spacing: 4

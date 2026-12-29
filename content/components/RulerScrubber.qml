@@ -84,6 +84,13 @@ Item {
         onPosChanged: requestPaint()
         onWidthChanged: requestPaint()
         onTickColorChanged: requestPaint()
+        // Another entry at the same position still draws differently (stops, length, default).
+        Connections {
+            target: root
+            function onStopsChanged() { ticks.requestPaint() }
+            function onRulerLengthChanged() { ticks.requestPaint() }
+            function onDefaultPositionChanged() { ticks.requestPaint() }
+        }
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()

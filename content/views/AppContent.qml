@@ -1072,6 +1072,7 @@ Rectangle {
                 opacity: mainStack.viewOpacity(1)
                 transform: Translate { x: mainStack.viewX(1) }
                 viewTopPadding: window.showTopbar ? 80 : 20
+                edgeDragging: edgeSwipe.active
             }
 
             // 2: Develop View Layout

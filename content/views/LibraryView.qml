@@ -19,6 +19,7 @@ Control {
     // selecting, and the selection's actions replace the bottom of the screen.
     readonly property bool phone: window.phoneLayout
     property bool selecting: false
+    property bool edgeDragging: false  // the iOS back swipe owns the touch: the grid must not take it over
     onPhoneChanged: selecting = false
     Connections {
         target: AppState
@@ -765,7 +766,7 @@ Control {
                 }
                 onCentroidChanged: if (active) update()
             }
-            interactive: !swipeSelect.active
+            interactive: !swipeSelect.active && !root.edgeDragging
             // Swiping near the top or bottom edge scrolls, faster closer to it.
             Timer {
                 interval: 16

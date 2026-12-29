@@ -936,12 +936,16 @@ Rectangle {
             property int transitionKind: 0
             property real progress: 1
             property int lastIndex: currentIndex
+            // iOS: the swipe from the left edge of an album back to the albums home,
+            // following the finger (0 to 1; -1: none). It ends without the pop animation.
+            property real edgeBack: -1
+            property bool edgeBackDone: false
             onCurrentIndexChanged: {
                 const from = lastIndex
                 lastIndex = currentIndex
                 viewAnimation.stop()
                 photoCover.hide()
-                const kind = !window.phoneLayout || !Theme.motion ? 0
+                const kind = !window.phoneLayout || !Theme.motion || edgeBackDone ? 0
                            : from === 4 && currentIndex === 1 ? 1
                            : from === 1 && currentIndex === 4 ? 2
                            : from === 1 && currentIndex === 2 ? 3
@@ -968,15 +972,17 @@ Rectangle {
                     photoCover.landed()
                 }
             }
-            function shows(i) { return currentIndex === i || leavingIndex === i }
+            function shows(i) { return currentIndex === i || leavingIndex === i || (edgeBack >= 0 && i === 4) }
             // The moving view is on top: the one coming in (push, open) or going (pop, back).
             function viewZ(i) {
+                if (edgeBack >= 0) return i === 1 ? 2 : 0
                 if (transitionKind === 1 || transitionKind === 3) return i === currentIndex ? 2 : 0
                 if (transitionKind === 2 || transitionKind === 4) return i === leavingIndex ? 2 : 0
                 return 0
             }
             // Push: the new view comes in from the right, the old one moves back a little.
             function viewX(i) {
+                if (edgeBack >= 0) return i === 1 ? width * edgeBack : i === 4 ? -0.3 * width * (1 - edgeBack) : 0
                 if (transitionKind === 1) return i === currentIndex ? width * (1 - progress) : -0.3 * width * progress
                 if (transitionKind === 2) return i === leavingIndex ? width * progress : -0.3 * width * (1 - progress)
                 return 0
@@ -992,8 +998,51 @@ Rectangle {
                 anchors.fill: parent
                 z: 1
                 color: Theme.scrim
-                visible: mainStack.transitionKind === 1 || mainStack.transitionKind === 2
-                opacity: 0.5 * (mainStack.transitionKind === 1 ? mainStack.progress : 1 - mainStack.progress)
+                visible: mainStack.edgeBack >= 0 || mainStack.transitionKind === 1 || mainStack.transitionKind === 2
+                opacity: mainStack.edgeBack >= 0 ? 0.5 * (1 - mainStack.edgeBack)
+                         : 0.5 * (mainStack.transitionKind === 1 ? mainStack.progress : 1 - mainStack.progress)
+            }
+            // The left edge of an album (iOS): drag it right to go back, as in the system's apps.
+            Item {
+                z: 10
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 20
+                DragHandler {
+                    id: edgeSwipe
+                    enabled: Qt.platform.os === "ios" && window.phoneLayout && mainStack.currentIndex === 1
+                             && !libraryView.selecting && mainStack.transitionKind === 0 && !edgeSettle.running
+                    target: null
+                    yAxis.enabled: false
+                    grabPermissions: PointerHandler.CanTakeOverFromAnything
+                    onActiveChanged: {
+                        if (active) {
+                            mainStack.edgeBack = 0
+                            return
+                        }
+                        // Past a third of the way, or flicked: back; else it springs back.
+                        const done = mainStack.edgeBack > 0.33 || centroid.velocity.x > 600
+                        edgeSettle.to = done ? 1 : 0
+                        edgeSettle.duration = Theme.ms(Math.round(260 * (done ? 1 - mainStack.edgeBack : mainStack.edgeBack)) + 60)
+                        edgeSettle.restart()
+                    }
+                    onTranslationChanged: if (active) mainStack.edgeBack = Math.max(0, Math.min(1, translation.x / mainStack.width))
+                }
+            }
+            NumberAnimation {
+                id: edgeSettle
+                target: mainStack
+                property: "edgeBack"
+                easing.type: Theme.easeMove
+                onFinished: {
+                    if (to === 1) {
+                        mainStack.edgeBackDone = true
+                        AppState.setCurrentView(AppState.ViewState.Welcome)
+                        mainStack.edgeBackDone = false
+                    }
+                    mainStack.edgeBack = -1
+                }
             }
 
             // 0: Welcome View

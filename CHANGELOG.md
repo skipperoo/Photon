@@ -4,6 +4,28 @@ All notable changes to Photon. Each release's section is published as its GitHub
 
 ## [Unreleased]
 
+## [v0.9.3] - 2026-12-29
+
+Android and iOS are still a preview, being tested and subject to change.
+
+### Added
+
+- **All photos and albums on Android and iOS:** besides the import days, the albums home has the whole library, sorted by import date, shot date or name, and albums you create, rename and delete. Photos can be imported straight into an album or moved there from a selection.
+- **Swipe across photos to select them** on Android and iOS, as in iOS Photos: hold a photo and drag, or drag once selecting.
+- **Tablets use the phone interface**, with the slider lists instead of the ruler by default (Settings > Editing).
+- **Landscape on phones and tablets:** the photo turns with the device, the tools stand at the right edge and the ruler runs vertically. An entry with tabs (HSL, Color Grading, Detail) shows them nested under it.
+- **Transitions** between views, sheets, the selection and the photos on Android and iOS (shorter with Reduce Motion).
+- **Swipe from the left edge of an album back to the albums home** on iOS; the album follows the finger.
+- **The Library keeps its last sort** (property and direction) across launches, on every platform.
+
+### Fixed
+
+- **iOS: the app did not open** with a large library: the library scan overflowed the worker thread's stack.
+- **The album menu (Rename, Delete)** opened below the screen on Android and iOS.
+- **Swiping to the next photo while one was loading** moved the photo under its placeholder.
+- **The folder icons in the photo menu** were black instead of following the theme, and the More menu now opens above its button.
+- **The crop ruler and its reset button** were not centred on phones.
+
 ## [v0.9.2] - 2026-12-26
 
 ### Fixed

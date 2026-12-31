@@ -10,6 +10,7 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [master, develop]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -142,6 +143,8 @@ jobs:
           export QML_SOURCES_PATHS="${{ github.workspace }}/content"
           # Explicitly request extra platform plugins for better compatibility
           export EXTRA_QT_PLUGINS="platforms,wayland-graphics-integration-client,wayland-shell-integration,imageformats,styles,controls,quickcontrols2,tls"
+          # The presets server runs Photon --render-preset with no display.
+          export EXTRA_PLATFORM_PLUGINS="libqoffscreen.so"
 
           # AI denoise model (staged by cmake/AiDenoiseModel.cmake): the app
           # looks for it in <executable dir>/models; linuxdeploy only copies

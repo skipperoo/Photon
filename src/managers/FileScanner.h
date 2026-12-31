@@ -12,6 +12,9 @@ class FileScanner : public QObject {
 
  public:
   explicit FileScanner(QObject* parent = nullptr);
+  // The photo's capture time (LibRaw for RAW files, EXIF DateTimeOriginal
+  // otherwise); invalid when the file has none.
+  static QDateTime shotTime(const QString& file);
 
   struct RawFile {
     QString path;

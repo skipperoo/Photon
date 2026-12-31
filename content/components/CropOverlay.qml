@@ -317,8 +317,14 @@ Item {
     Connections {
         target: root.viewport
         function onStraightenAngleChanged() {
+            // Only the open crop tool fits the rect: a photo loading sets its angle against the last photo's frame.
+            if (!root.active) return;
             root.maybeApplyAutoStraightenCrop();
             root.ensureCurrentCropRectValid();
+        }
+        // Crop mode shows the unbaked photo: fit a saved rect that runs past its edges.
+        function onGeometryBakedChanged() {
+            if (root.active && !root.viewport.geometryBaked) Qt.callLater(root.ensureCurrentCropRectValid);
         }
         function onCropRectChanged() {
             if (!root.viewport || root._autoCropUpdate) return;

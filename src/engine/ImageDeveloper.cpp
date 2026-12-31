@@ -1,3 +1,4 @@
+#include "CropFit.h"
 #include "ImageDeveloper.h"
 #include "Mask.h"
 #include "Spot.h"
@@ -960,6 +961,7 @@ static QImage applyGeometry(const QImage& input, const QJsonObject& obj) {
   // 3. Straighten (fine rotation)
   double straighten =
       obj.contains("straightenAngle") ? obj["straightenAngle"].toDouble() : 0.0;
+  const int straightW = output.width(), straightH = output.height();
   if (std::abs(straighten) > 0.01) {
     QTransform rot;
     rot.rotate(straighten);
@@ -975,10 +977,14 @@ static QImage applyGeometry(const QImage& input, const QJsonObject& obj) {
   int cropBottom = preCropH;
   if (obj.contains("cropRect")) {
     auto cropObj = obj["cropRect"].toObject();
-    double cx = cropObj.contains("x") ? cropObj["x"].toDouble() : 0.0;
-    double cy = cropObj.contains("y") ? cropObj["y"].toDouble() : 0.0;
-    double cw = cropObj.contains("w") ? cropObj["w"].toDouble() : 1.0;
-    double ch = cropObj.contains("h") ? cropObj["h"].toDouble() : 1.0;
+    const QRectF fitted = photon::geometry::fitCropToImage(
+        QRectF(cropObj.contains("x") ? cropObj["x"].toDouble() : 0.0,
+               cropObj.contains("y") ? cropObj["y"].toDouble() : 0.0,
+               cropObj.contains("w") ? cropObj["w"].toDouble() : 1.0,
+               cropObj.contains("h") ? cropObj["h"].toDouble() : 1.0),
+        straightW, straightH, straighten);
+    double cx = fitted.x(), cy = fitted.y();
+    double cw = fitted.width(), ch = fitted.height();
     // Only crop if not the full image
     if (cx > 0.001 || cy > 0.001 || cw < 0.999 || ch < 0.999) {
       double x0 = std::clamp(cx, 0.0, 1.0);

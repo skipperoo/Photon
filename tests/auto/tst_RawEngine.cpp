@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "AiDenoiser.h"
+#include "CropFit.h"
 #include "ColorSpace.h"
 #include "Denoiser.h"
 #include "EditVideo.h"
@@ -70,6 +71,7 @@ class TestRawEngine : public QObject {
   Q_OBJECT
 
  private slots:
+  void testStraightenCropStaysInsidePhoto();
   void testLoadInvalidFile();
   void testLoadValidFile();
   void testProperties();
@@ -1715,6 +1717,8 @@ void TestRawEngine::testSwitchingSourceResetsExposureAndContrast() {
   QVERIFY(contrastSpy.count() > contrastSignalsBeforeSwitch);
 }
 
+// A full rect on a straightened photo is the crop tool's auto crop: the
+// photo's aspect, inside its edges (not the rotated bounding box).
 void TestRawEngine::testApplyGeometryTransformsStraightenKeepsFullFrame() {
   QImage input(200, 100, QImage::Format_RGBA64);
   input.fill(Qt::black);
@@ -1722,17 +1726,18 @@ void TestRawEngine::testApplyGeometryTransformsStraightenKeepsFullFrame() {
   const QImage output = RawEngine::applyGeometryTransforms(
       input, 0, false, false, 10.0, QRectF(0, 0, 1, 1));
 
-  QVERIFY(output.width() > input.width());
-  QVERIFY(output.height() > input.height());
+  QVERIFY(output.width() < input.width());
+  QVERIFY(output.height() < input.height());
+  QVERIFY(std::abs(double(output.width()) / output.height() - 2.0) < 0.05);
 }
 
 void TestRawEngine::testApplyGeometryTransformsCropRectOnRotatedFrame() {
   QImage input(240, 120, QImage::Format_RGBA64);
   input.fill(Qt::black);
 
-  const QImage full = RawEngine::applyGeometryTransforms(
-      input, 0, false, false, 12.0, QRectF(0, 0, 1, 1));
-  const QRectF cropRect(0.1, 0.2, 0.5, 0.4);
+  // The rotated bounding box, which the crop rect is normalized to.
+  const QImage full = input.transformed(QTransform().rotate(12.0), Qt::SmoothTransformation);
+  const QRectF cropRect(0.3, 0.35, 0.4, 0.3);  // inside the rotated photo
   const QImage cropped = RawEngine::applyGeometryTransforms(
       input, 0, false, false, 12.0, cropRect);
 
@@ -1748,9 +1753,9 @@ void TestRawEngine::testApplyGeometryTransformsCropPreservesAspectAndFocus() {
   QImage input(333, 211, QImage::Format_RGBA64);
   input.fill(Qt::black);
 
-  const QRectF cropRect(0.123, 0.234, 0.456, 0.321);
-  const QImage full = RawEngine::applyGeometryTransforms(
-      input, 0, false, false, 17.0, QRectF(0, 0, 1, 1));
+  const QRectF cropRect(0.323, 0.334, 0.256, 0.221);  // inside the rotated photo
+  // The rotated bounding box, which the crop rect is normalized to.
+  const QImage full = input.transformed(QTransform().rotate(17.0), Qt::SmoothTransformation);
   const QImage cropped = RawEngine::applyGeometryTransforms(
       input, 0, false, false, 17.0, cropRect);
 
@@ -4814,6 +4819,35 @@ void TestRawEngine::testEditVideoLocalSteps() {
   QVERIFY(qGray(withMask.pixel(int(0.2 * before.width()), int(0.2 * before.height()))) <
           qGray(before.pixel(int(0.2 * before.width()), int(0.2 * before.height()))));
   QVERIFY(diff(withMask, 0.9, 0.9) <= 1);
+}
+
+// A straightened photo with a crop that runs past its edges (saved without
+// the crop tool, e.g. pasted from a photo of another shape) bakes and exports
+// without black corners; a rect the crop tool accepted is kept as it is.
+void TestRawEngine::testStraightenCropStaysInsidePhoto() {
+  QImage white(600, 400, QImage::Format_RGBX64);
+  white.fill(Qt::white);
+  auto cornersWhite = [](const QImage& img) {
+    const int w = img.width(), h = img.height();
+    for (const QPoint& p : {QPoint(1, 1), QPoint(w - 2, 1), QPoint(w - 2, h - 2), QPoint(1, h - 2)})
+      if (qGray(img.pixel(p)) < 200) return false;
+    return true;
+  };
+  for (const double angle : {8.0, -12.5, 30.0}) {
+    for (const QRectF& crop : {QRectF(0, 0, 1, 1), QRectF(0, 0, 0.9, 0.9), QRectF(0.3, 0.05, 0.7, 0.5)}) {
+      const QImage out = RawEngine::applyGeometryTransforms(white, 0, false, false, angle, crop, nullptr);
+      QVERIFY2(cornersWhite(out), qPrintable(QString("angle %1, crop %2,%3 %4x%5").arg(angle)
+          .arg(crop.x()).arg(crop.y()).arg(crop.width()).arg(crop.height())));
+    }
+  }
+  // The full rect becomes the crop tool's auto crop (the photo's aspect).
+  const QRectF autoRect = photon::geometry::fitCropToImage(QRectF(0, 0, 1, 1), 600, 400, 8.0);
+  const double rad = 8.0 * M_PI / 180.0;
+  const double bw = 600 * std::cos(rad) + 400 * std::sin(rad), bh = 600 * std::sin(rad) + 400 * std::cos(rad);
+  QVERIFY(std::abs(autoRect.width() * bw / (autoRect.height() * bh) - 1.5) < 1e-6);
+  // A rect inside the photo is untouched.
+  const QRectF inner(autoRect.x() + 0.01, autoRect.y() + 0.01, autoRect.width() - 0.02, autoRect.height() - 0.02);
+  QCOMPARE(photon::geometry::fitCropToImage(inner, 600, 400, 8.0), inner);
 }
 
 QTEST_MAIN(TestRawEngine)

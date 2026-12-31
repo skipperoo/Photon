@@ -30,6 +30,8 @@
 #include "../engine/Spot.h"
 #include "../engine/WhiteBalance.h"
 #include "../engine/ImageDecoder.h"
+#include "../engine/ExportDates.h"
+#include "FileScanner.h"
 #include "../engine/RawEngine.h"
 #include "CrashReporter.h"
 #include "LogManager.h"
@@ -313,6 +315,7 @@ void ExportManager::processExport(const QStringList& paths,
       fail(QStringLiteral("%1 could not be developed").arg(name));
     } else {
       setCurrent(name, QStringLiteral("Saving"), 0.95f);
+      const QDateTime shot = FileScanner::shotTime(photon::photo::filePath(path));
       // Never replace an earlier export, another photo's export (RAW+JPEG
       // pairs share a base name) or the source itself.
       const QString outPath = files::freePath(
@@ -325,12 +328,16 @@ void ExportManager::processExport(const QStringList& paths,
         QFile::remove(outPath);  // no half-written file
         fail(QStringLiteral("%1 could not be saved to %2: %3")
                  .arg(name, outPath, error));
+      } else if (!photon::exportdates::write(outPath, suffix, shot, QDateTime::currentDateTime())) {
+        LogManager::instance()->log(
+            QString("[ ExportManager.cpp ] - Could not write the capture date into %1").arg(outPath),
+            PHOTON_WARNING);
       }
 #ifdef Q_OS_ANDROID
       // Android: the gallery is the destination, the app's copy only staging.
       else {
         QString error;
-        if (!photon::android::addToGallery(outPath, &error))
+        if (!photon::android::addToGallery(outPath, shot, &error))
           fail(QStringLiteral("%1 could not be added to the gallery: %2").arg(name, error));
         QFile::remove(outPath);
       }
@@ -338,7 +345,7 @@ void ExportManager::processExport(const QStringList& paths,
       // iOS: Photos is the destination, as the gallery on Android.
       else {
         QString error;
-        if (!photon::ios::addToPhotos(outPath, &error))
+        if (!photon::ios::addToPhotos(outPath, shot, &error))
           fail(QStringLiteral("%1 could not be added to Photos: %2").arg(name, error));
         QFile::remove(outPath);
       }
@@ -452,9 +459,9 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
   // Android / iOS: the gallery (Photos) is the destination, as for the photos.
 #ifdef Q_OS_ANDROID
-  const bool added = photon::android::addToGallery(outPath, &error);
+  const bool added = photon::android::addToGallery(outPath, QDateTime(), &error);
 #else
-  const bool added = photon::ios::addToPhotos(outPath, &error);
+  const bool added = photon::ios::addToPhotos(outPath, QDateTime(), &error);
 #endif
   QFile::remove(outPath);
   if (!added) {

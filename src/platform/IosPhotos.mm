@@ -2,6 +2,8 @@
 
 #include "../managers/LogManager.h"
 
+#include <QDateTime>
+
 #import <Photos/Photos.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UIKit/UIKit.h>
@@ -148,35 +150,83 @@ void pickPhotos(std::function<void(const QList<QUrl>&)> done) {
   [top presentViewController:picker animated:YES completion:nil];
 }
 
-bool addToPhotos(const QString& file, QString* error) {
-  __block PHAuthorizationStatus status =
-      [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
+static PHAuthorizationStatus authorization(PHAccessLevel level) {
+  __block PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:level];
   if (status == PHAuthorizationStatusNotDetermined) {
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
-    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly
+    [PHPhotoLibrary requestAuthorizationForAccessLevel:level
                                                handler:^(PHAuthorizationStatus answer) {
                                                  status = answer;
                                                  dispatch_semaphore_signal(answered);
                                                }];
     dispatch_semaphore_wait(answered, DISPATCH_TIME_FOREVER);
   }
-  if (status != PHAuthorizationStatusAuthorized && status != PHAuthorizationStatusLimited) {
+  return status;
+}
+
+static bool allowed(PHAuthorizationStatus s) {
+  return s == PHAuthorizationStatusAuthorized || s == PHAuthorizationStatusLimited;
+}
+
+// The "Photon" album, created the first time. Nil when Photos refuses.
+static PHAssetCollection* photonAlbum() {
+  PHFetchOptions* options = [PHFetchOptions new];
+  options.predicate = [NSPredicate predicateWithFormat:@"title = %@", @"Photon"];
+  PHAssetCollection* album =
+      [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeAlbum
+                                               subtype:PHAssetCollectionSubtypeAlbumRegular
+                                               options:options].firstObject;
+  if (album) return album;
+  __block NSString* created = nil;
+  NSError* failure = nil;
+  [[PHPhotoLibrary sharedPhotoLibrary]
+      performChangesAndWait:^{
+        created = [PHAssetCollectionChangeRequest creationRequestForAssetCollectionWithTitle:@"Photon"]
+                      .placeholderForCreatedAssetCollection.localIdentifier;
+      }
+                      error:&failure];
+  if (!created) return nil;
+  return [PHAssetCollection fetchAssetCollectionsWithLocalIdentifiers:@[ created ] options:nil].firstObject;
+}
+
+bool addToPhotos(const QString& file, const QDateTime& taken, QString* error) {
+  // Reading the library is needed to find or create the album; without it
+  // (or with it refused) the photo still goes to the library.
+  const bool library = allowed(authorization(PHAccessLevelReadWrite));
+  if (!library && !allowed(authorization(PHAccessLevelAddOnly))) {
     if (error) *error = QStringLiteral("Photon may not add to Photos (Settings > Privacy > Photos)");
     return false;
   }
   NSURL* url = [NSURL fileURLWithPath:file.toNSString()];
   const QString suffix = file.section(QLatin1Char('.'), -1).toLower();
   const bool video = suffix == QLatin1String("mp4") || suffix == QLatin1String("mov");
+  PHAssetCollection* album = library ? photonAlbum() : nil;
+  NSDate* date = taken.isValid() ? taken.toNSDate() : nil;
   NSError* failure = nil;
-  const BOOL ok = [[PHPhotoLibrary sharedPhotoLibrary]
+  auto add = [&](PHAssetCollection* into) {
+    NSError* e = nil;  // a local: ARC's write-back takes no captured variable
+    const BOOL done = [[PHPhotoLibrary sharedPhotoLibrary]
       performChangesAndWait:^{
         PHAssetCreationRequest* request = [PHAssetCreationRequest creationRequestForAsset];
         [request addResourceWithType:video ? PHAssetResourceTypeVideo : PHAssetResourceTypePhoto
                              fileURL:url
                              options:nil];
+        if (date) request.creationDate = date;  // the capture, not the export
+        if (into && request.placeholderForCreatedAsset)
+          [[PHAssetCollectionChangeRequest changeRequestForAssetCollection:into]
+              addAssets:@[ request.placeholderForCreatedAsset ]];
       }
-                      error:&failure];
+                      error:&e];
+    if (!done) failure = e;
+    return done;
+  };
+  BOOL ok = add(album);
+  if (!ok && album) ok = add(nil);  // limited access may refuse the album: the photo still goes in
   if (!ok && error) *error = QString::fromNSString(failure.localizedDescription);
+  if (ok && library && !album)
+    LogManager::instance()->log(
+        QStringLiteral("[ IosPhotos.mm ] - Added to Photos without the Photon album (Photos refused it)"),
+        PHOTON_WARNING);
   return ok;
 }
 

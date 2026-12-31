@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QList>
 #include <QString>
 #include <QUrl>
@@ -13,9 +14,11 @@ namespace photon::ios {
 // originals (RAW when the asset has one), empty when cancelled.
 void pickPhotos(std::function<void(const QList<QUrl>&)> done);
 
-// Adds an exported image or video to the Photos library (add-only access,
-// asked once). Blocks: call it from a worker thread. Returns false with
-// *error set when it fails.
-bool addToPhotos(const QString& file, QString* error);
+// Adds an exported image or video to the Photos library, in a "Photon"
+// album when Photon may read the library (asked once; add-only access
+// otherwise, without the album). `taken` (the capture time) orders it in the
+// library; invalid: now. Blocks: call it from a worker thread. Returns false
+// with *error set when it fails.
+bool addToPhotos(const QString& file, const QDateTime& taken, QString* error);
 
 }  // namespace photon::ios

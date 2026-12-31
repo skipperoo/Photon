@@ -25,6 +25,14 @@ void put(QJniObject& values, const char* key, const QString& value) {
                           QJniObject::fromString(value).object<jstring>());
 }
 
+void put(QJniObject& values, const char* key, qint64 value) {
+  const QJniObject boxed = QJniObject::callStaticObjectMethod(
+      "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", jlong(value));
+  values.callMethod<void>("put", "(Ljava/lang/String;Ljava/lang/Long;)V",
+                          QJniObject::fromString(QString::fromLatin1(key)).object<jstring>(),
+                          boxed.object());
+}
+
 void put(QJniObject& values, const char* key, int value) {
   values.callMethod<void>("put", "(Ljava/lang/String;Ljava/lang/Integer;)V",
                           QJniObject::fromString(QString::fromLatin1(key)).object<jstring>(),
@@ -33,7 +41,7 @@ void put(QJniObject& values, const char* key, int value) {
 
 }  // namespace
 
-bool addToGallery(const QString& file, QString* error) {
+bool addToGallery(const QString& file, const QDateTime& taken, QString* error) {
   QFile source(file);
   if (!source.open(QIODevice::ReadOnly)) {
     *error = source.errorString();
@@ -50,9 +58,10 @@ bool addToGallery(const QString& file, QString* error) {
   const QString mime = QMimeDatabase().mimeTypeForFile(info).name();
   put(values, "_display_name", info.fileName());
   put(values, "mime_type", mime);
-  // Videos in Movies/: Android 10 refuses them under Pictures/ (11+ allows it).
+  // DCIM/ takes images and videos alike (Android 10 refuses videos under Pictures/).
   const bool video = mime.startsWith(QLatin1String("video/"));
-  put(values, "relative_path", video ? QStringLiteral("Movies/Photon") : QStringLiteral("Pictures/Photon"));
+  put(values, "relative_path", QStringLiteral("DCIM/Photon"));
+  if (taken.isValid()) put(values, "datetaken", taken.toMSecsSinceEpoch());  // the capture, not the export
   put(values, "is_pending", 1);
 
   QJniObject collection = QJniObject::callStaticObjectMethod(

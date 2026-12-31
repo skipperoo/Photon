@@ -1,3 +1,4 @@
+#include "CropFit.h"
 #include "Mask.h"
 
 #include "ColorSpace.h"
@@ -252,6 +253,7 @@ FrameMap frameMap(const QSize& sourceSize, const QJsonObject& g,
                QTransform().scale(flipH ? -1.0 : 1.0, flipV ? -1.0 : 1.0));
   const double straighten =
       g.value(QStringLiteral("straightenAngle")).toDouble(0.0);
+  const QSizeF straightSize = size;
   if (std::abs(straighten) > 0.01) {
     QTransform rot;
     rot.rotate(straighten);
@@ -260,10 +262,14 @@ FrameMap frameMap(const QSize& sourceSize, const QJsonObject& g,
 
   // Crop, with the bake's pixel rounding.
   const QJsonObject crop = g.value(QStringLiteral("cropRect")).toObject();
-  const double cx = crop.value(QStringLiteral("x")).toDouble(0.0);
-  const double cy = crop.value(QStringLiteral("y")).toDouble(0.0);
-  const double cw = crop.value(QStringLiteral("w")).toDouble(1.0);
-  const double ch = crop.value(QStringLiteral("h")).toDouble(1.0);
+  const QRectF fitted = photon::geometry::fitCropToImage(
+      QRectF(crop.value(QStringLiteral("x")).toDouble(0.0),
+             crop.value(QStringLiteral("y")).toDouble(0.0),
+             crop.value(QStringLiteral("w")).toDouble(1.0),
+             crop.value(QStringLiteral("h")).toDouble(1.0)),
+      straightSize.width(), straightSize.height(), straighten);
+  const double cx = fitted.x(), cy = fitted.y();
+  const double cw = fitted.width(), ch = fitted.height();
   const int preW = int(std::lround(size.width()));
   const int preH = int(std::lround(size.height()));
   if (cx > 0.001 || cy > 0.001 || cw < 0.999 || ch < 0.999) {

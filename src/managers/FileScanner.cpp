@@ -86,6 +86,10 @@ QJsonObject loadShotCache(const QString& path) {
 }
 }  // namespace
 
+QDateTime FileScanner::shotTime(const QString& file) {
+  return readShotTime(QFileInfo(file));
+}
+
 QVariantList FileScanner::scanForRawFiles(const QString& folderPath) const {
   return scan(folderPath, m_supportedExtensions);
 }

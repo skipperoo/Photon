@@ -5,6 +5,7 @@
 #include <QtTest>
 
 #include "BitmapTestUtils.h"
+#include "ExportDates.h"
 #include "HeifDecoder.h"
 #include "ImageDecoder.h"
 
@@ -15,6 +16,7 @@ class TestImageDecoder : public QObject {
   Q_OBJECT
 
  private slots:
+  void testExportKeepsCaptureDate();
   void testExtensionClassification();
   void testTiff16BitExactPixels();
   void testTiffOrientation();
@@ -325,6 +327,27 @@ void TestImageDecoder::testHeif() {
   const BitmapImage scaled = ImageDecoder::decodeScaled(path, 150);
   QCOMPARE(scaled.width, 150);
   QCOMPARE(scaled.height, 100);
+}
+
+// An exported JPEG / TIFF keeps the photo's capture time (DateTimeOriginal,
+// which galleries sort by); DateTime is the export.
+void TestImageDecoder::testExportKeepsCaptureDate() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QImage img(64, 48, QImage::Format_RGB888);
+  img.fill(Qt::gray);
+  const QDateTime shot(QDate(2026, 7, 14), QTime(18, 42, 5));
+  const QDateTime exported(QDate(2026, 12, 31), QTime(10, 0, 0));
+  for (const QString suffix : {QStringLiteral("jpg"), QStringLiteral("tif")}) {
+    const QString path = dir.filePath(QStringLiteral("out.") + suffix);
+    QVERIFY(img.save(path));
+    QVERIFY(photon::exportdates::write(path, suffix, shot, exported));
+    QCOMPARE(photon::ImageDecoder::readMetadata(path).value(QStringLiteral("timestamp")).toString(),
+             QStringLiteral("2026-07-14 18:42:05"));
+    QImage back;
+    QVERIFY(back.load(path));  // still a valid file
+    QCOMPARE(back.size(), img.size());
+  }
 }
 
 QTEST_MAIN(TestImageDecoder)

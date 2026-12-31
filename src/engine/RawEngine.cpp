@@ -1,3 +1,4 @@
+#include "CropFit.h"
 #include "RawEngine.h"
 #include "DeviceMemory.h"
 
@@ -5480,15 +5481,17 @@ QImage RawEngine::applyGeometryTransforms(const QImage& input, int orientSteps,
   }
 
   // 3. Straighten (fine rotation)
+  const QRectF fitted = photon::geometry::fitCropToImage(
+      cropRect, output.width(), output.height(), straighten);
   if (std::abs(straighten) > 0.01) {
     QTransform rot;
     rot.rotate(straighten);
     output = output.transformed(rot, Qt::SmoothTransformation);
   }
 
-  // 4. Crop rect (normalized 0–1)
-  double cx = cropRect.x(), cy = cropRect.y();
-  double cw = cropRect.width(), ch = cropRect.height();
+  // 4. Crop rect (normalized 0–1), kept inside the straightened photo
+  double cx = fitted.x(), cy = fitted.y();
+  double cw = fitted.width(), ch = fitted.height();
   const int preCropW = output.width();
   const int preCropH = output.height();
   int cropLeft = 0;

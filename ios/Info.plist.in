@@ -56,6 +56,8 @@
         <string>processing</string>
     </array>
     <!-- Exports are added to Photos (add-only access) -->
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Photon puts your exported photos and videos in a Photon album in Photos.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Photon saves your exported photos and videos to Photos.</string>
 </dict>

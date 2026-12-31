@@ -102,6 +102,10 @@ class PresetManager : public QObject {
                                         const QString& scope,
                                         const QString& folder);
 
+  // A preset from the community presets site, into the user's "Community"
+  // folder. Returns the name it was saved under ("" when not a preset).
+  QString importCommunityPreset(const QByteArray& data, const QString& name);
+
   // Limits for imported data (a preset is a few KB).
   static constexpr qint64 kMaxPresetBytes = 1 << 20;
   static constexpr int kMaxZipEntries = 2000;

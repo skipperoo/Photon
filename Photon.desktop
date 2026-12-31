@@ -2,7 +2,8 @@
 Type=Application
 Name=Photon
 Comment=High-performance native RAW image editor
-Exec=Photon
+Exec=Photon %u
+MimeType=x-scheme-handler/photon;
 Icon=photon
 Categories=Graphics;Photography;
 Terminal=false

@@ -66,6 +66,8 @@ void SingleInstance::onConnection() {
         emit showRequested();
       } else if (command == "quit") {
         emit quitRequested();
+      } else if (command.startsWith("open ")) {
+        emit openRequested(QUrl(QString::fromUtf8(command.mid(5))));
       } else if (command == "ping") {
         reply = m_role + ' ' + QByteArray::number(QCoreApplication::applicationPid());
       } else {

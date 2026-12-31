@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QObject>
+#include <QUrl>
 
 class QLocalServer;
 
@@ -27,6 +28,8 @@ class SingleInstance : public QObject {
  signals:
   void showRequested();
   void quitRequested();
+  // "open <url>": a photon:// link a later launch was started with.
+  void openRequested(const QUrl& url);
 
  private:
   static QString serverName();

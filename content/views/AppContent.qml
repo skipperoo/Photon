@@ -134,6 +134,14 @@ Rectangle {
     property var copiedSettings: ({})
     property string contextMenuSourcePath: ""
     PhotonToastManager { id: toaster }
+    // photon://preset/<id> links from the community presets site.
+    PresetOfferDialog { id: presetOffer }
+    Connections {
+        target: PresetInstaller
+        function onOffered(name, author, description, settingCount) { presetOffer.offer(name, author, description, settingCount) }
+        function onInstalled(name) { toaster.show(name + " is in your presets, in the Community folder", "info") }
+        function onFailed(message) { toaster.show(message, "error") }
+    }
     // File scanner for finding RAW files in the current folder
     FileScanner {
         id: fileScanner

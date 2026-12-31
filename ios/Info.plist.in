@@ -56,6 +56,18 @@
         <string>processing</string>
     </array>
     <!-- Exports are added to Photos (add-only access) -->
+    <!-- photon://preset/<id>: community presets from the website -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>net.rblabs.photon.preset</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>photon</string>
+            </array>
+        </dict>
+    </array>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Photon saves your exported photos and videos to Photos.</string>
 </dict>

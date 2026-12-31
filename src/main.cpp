@@ -51,6 +51,9 @@ class QVulkanInstance;
 #include "platform/Background.h"
 #include "managers/KeyTracker.h"
 #include "managers/PresetManager.h"
+#include "managers/PresetInstaller.h"
+#include <QDesktopServices>
+#include "platform/UrlScheme.h"
 #include "managers/RemoteSession.h"
 #ifdef PHOTON_HAS_REMOTE
 #include "managers/RemoteServer.h"
@@ -321,11 +324,16 @@ int main(int argc, char* argv[]) {
   // One Photon per user. A later launch shows the running one's window; a
   // server started while the desktop app is open takes its place (the app
   // quits; the server opens its window).
+  // A photon:// link (community presets) the desktop launched Photon with.
+  QUrl launchUrl;
+  for (const QString& a : args)
+    if (a.startsWith(QLatin1String("photon://"))) launchUrl = QUrl(a);
   photon::SingleInstance instance;
   instance.setRole(serverMode ? "server" : "app");
   bool handedOver = false;
   if (const QByteArray running = photon::SingleInstance::send("ping", 500); !running.isNull()) {
     if (!serverMode) {
+      if (!launchUrl.isEmpty()) photon::SingleInstance::send("open " + launchUrl.toEncoded());
       photon::SingleInstance::send("show");
       return 0;
     }
@@ -433,6 +441,14 @@ int main(int argc, char* argv[]) {
   // In the tray, closing the window keeps Photon running (Quit in the tray menu ends it).
   app.setQuitOnLastWindowClosed(!serverMode);
   qmlRegisterSingletonInstance("Main", 1, 0, "PresetManager", presetManager);
+  auto* presetInstaller = new photon::PresetInstaller(presetManager, &app);
+  qmlRegisterSingletonInstance("Main", 1, 0, "PresetInstaller", presetInstaller);
+  // photon://preset/<id>: Android and iOS hand links to the URL handler; the
+  // desktop passes them as an argument (to this launch, or to the running one).
+  QDesktopServices::setUrlHandler(QStringLiteral("photon"), presetInstaller, "handleUrl");
+  QObject::connect(&instance, &photon::SingleInstance::openRequested, presetInstaller,
+                   &photon::PresetInstaller::handleUrl);
+  if (!serverMode) photon::urlscheme::registerHandler();
   qmlRegisterSingletonInstance("Main", 1, 0, "PreviewManager", previewManager);
   qmlRegisterSingletonInstance("Main", 1, 0, "ExportManager", exportManager);
   qmlRegisterSingletonInstance("Main", 1, 0, "EditVideo", editVideo);
@@ -521,6 +537,9 @@ int main(int argc, char* argv[]) {
       Qt::QueuedConnection);
 
   engine.load(url);
+  if (!launchUrl.isEmpty())
+    QMetaObject::invokeMethod(presetInstaller, [presetInstaller, launchUrl]() { presetInstaller->handleUrl(launchUrl); },
+                              Qt::QueuedConnection);
 
   // Release the AI denoise GPU context once the QML engine (and its photo
   // engines) are gone, before the Vulkan driver unloads.

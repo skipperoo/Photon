@@ -261,6 +261,8 @@ add_executable(tst_PresetManager
     auto/tst_PresetManager.cpp
     ../src/managers/PresetManager.cpp
     ../src/managers/PresetManager.h
+    ../src/managers/PresetInstaller.cpp
+    ../src/managers/PresetInstaller.h
     ../src/managers/CrashReporter.cpp
     ../src/managers/CrashReporter.h
     ../src/managers/LogManager.cpp
@@ -268,7 +270,7 @@ add_executable(tst_PresetManager
 )
 
 target_link_libraries(tst_PresetManager
-    PRIVATE Qt6::Test Qt6::Gui Qt6::GuiPrivate Qt6::Qml
+    PRIVATE Qt6::Test Qt6::Gui Qt6::GuiPrivate Qt6::Qml Qt6::Network
 )
 
 if(WIN32)

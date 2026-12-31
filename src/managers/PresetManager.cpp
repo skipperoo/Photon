@@ -456,6 +456,15 @@ bool PresetManager::importPresetData(const QByteArray& data, const QString& scop
   return writePreset(presetPath(scope, folder, freeName(scope, folder, n)), doc.object());
 }
 
+QString PresetManager::importCommunityPreset(const QByteArray& data, const QString& name) {
+  const QString folder = QStringLiteral("Community");
+  const QString saved = freeName(kGlobal, folder, name);
+  if (saved.isEmpty() || !importPresetData(data, kGlobal, folder, saved)) return QString();
+  refresh();
+  log(QString("community preset saved as %1/%2").arg(folder, saved));
+  return saved;
+}
+
 QVariantMap PresetManager::importPresets(const QStringList& files, const QString& scope,
                                          const QString& folder) {
   int imported = 0, skipped = 0;

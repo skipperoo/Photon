@@ -2,6 +2,7 @@
 
 #include <QtTest>
 
+#include "PresetInstaller.h"
 #include "PresetManager.h"
 
 class TestPresetManager : public QObject {
@@ -15,6 +16,7 @@ class TestPresetManager : public QObject {
   void testExportImportRoundTrip();
   void testImportRejectsBadData();
   void testProjectScope();
+  void testCommunityPresetLinks();
 };
 
 namespace {
@@ -223,6 +225,25 @@ void TestPresetManager::testProjectScope() {
   pm.setProjectFolder(QString());
   QVERIFY(!pm.projectAvailable());
   QVERIFY(pm.projectLibrary().isEmpty());
+}
+
+// photon://preset/<id>: only the site's ids; a preset lands in Community,
+// a second copy under a free name.
+void TestPresetManager::testCommunityPresetLinks() {
+  using photon::PresetInstaller;
+  QCOMPARE(PresetInstaller::presetId(QUrl("photon://preset/cobtxczl2f")), QString("cobtxczl2f"));
+  for (const char* bad : {"photon://preset/../etc/pass", "photon://preset/COBTXCZL2F", "photon://preset/cobtxczl2",
+                          "photon://other/cobtxczl2f", "https://preset/cobtxczl2f", "photon://preset/cobtxczl2f/x",
+                          "photon://preset/cobtxczl21"})
+    QVERIFY2(PresetInstaller::presetId(QUrl(bad)).isEmpty(), bad);
+
+  QTemporaryDir dir;
+  PresetManager pm(dir.path(), nullptr);
+  QCOMPARE(pm.importCommunityPreset("{\"exposure\": -0.5}", "Lagoon dusk"), QString("Lagoon dusk"));
+  QCOMPARE(pm.importCommunityPreset("{\"exposure\": -0.5}", "Lagoon dusk"), QString("Lagoon dusk (2)"));
+  QVERIFY(pm.importCommunityPreset("not json", "Broken").isEmpty());
+  QVERIFY(pm.presetExists(G, "Community", "Lagoon dusk"));
+  QCOMPARE(pm.loadPreset(G, "Community", "Lagoon dusk").value("exposure").toDouble(), -0.5);
 }
 
 QTEST_MAIN(TestPresetManager)

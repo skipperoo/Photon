@@ -289,6 +289,8 @@ qt_add_executable(Photon
     src/managers/ExportManager.h
     src/managers/PresetRender.cpp
     src/managers/PresetRender.h
+    src/managers/PresetInstaller.cpp
+    src/managers/PresetInstaller.h
     src/managers/EditVideoSource.cpp
     src/managers/EditVideoSource.h
     src/managers/EditVideoController.cpp
@@ -402,6 +404,8 @@ qt_add_qml_module(Photon
         src/managers/ExportManager.h
         src/managers/PresetRender.cpp
         src/managers/PresetRender.h
+        src/managers/PresetInstaller.cpp
+        src/managers/PresetInstaller.h
         src/managers/EditVideoSource.cpp
         src/managers/EditVideoSource.h
         src/managers/EditVideoController.cpp
@@ -450,6 +454,7 @@ qt_add_qml_module(Photon
         content/components/PanoramaDialog.qml
         content/components/BulkEditDialog.qml
         content/components/AlbumNameDialog.qml
+        content/components/PresetOfferDialog.qml
         content/components/AlbumPicker.qml
         content/components/PhotonIcon.qml
         content/components/FolderPicker.qml
@@ -586,7 +591,8 @@ endif()
 
 target_sources(Photon PRIVATE src/platform/Haptics.cpp src/platform/Haptics.h
     src/platform/Motion.cpp src/platform/Motion.h
-    src/platform/AppIcon.cpp src/platform/AppIcon.h)
+    src/platform/AppIcon.cpp src/platform/AppIcon.h
+    src/platform/UrlScheme.cpp src/platform/UrlScheme.h)
 # Settings > App icon: thumbnails of the variants (scripts/app-icons.py).
 file(GLOB PHOTON_APP_ICON_THUMBS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS assets/app-icons/*.png)
 qt_add_resources(Photon "app_icons" PREFIX "/Main" FILES ${PHOTON_APP_ICON_THUMBS})
@@ -860,6 +866,10 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "High-performance native RAW image editor"
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 
 include(CPack)
+
+# The community presets site that photon://preset/<id> links install from.
+set(PHOTON_PRESETS_SITE "https://photon.rblabs.net" CACHE STRING "Community presets site (scheme and host)")
+target_compile_definitions(Photon PRIVATE PHOTON_PRESETS_SITE="${PHOTON_PRESETS_SITE}")
 
 option(PHOTON_BUILD_TESTS "Build the unit tests" ON)
 if(PHOTON_BUILD_TESTS)

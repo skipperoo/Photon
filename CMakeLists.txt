@@ -287,6 +287,8 @@ qt_add_executable(Photon
     src/managers/LogManager.h
     src/managers/ExportManager.cpp
     src/managers/ExportManager.h
+    src/managers/PresetRender.cpp
+    src/managers/PresetRender.h
     src/managers/EditVideoSource.cpp
     src/managers/EditVideoSource.h
     src/managers/EditVideoController.cpp
@@ -398,6 +400,8 @@ qt_add_qml_module(Photon
         src/managers/LogManager.h
         src/managers/ExportManager.cpp
         src/managers/ExportManager.h
+        src/managers/PresetRender.cpp
+        src/managers/PresetRender.h
         src/managers/EditVideoSource.cpp
         src/managers/EditVideoSource.h
         src/managers/EditVideoController.cpp

@@ -43,6 +43,7 @@ class QVulkanInstance;
 #include "managers/EditVideoController.h"
 #include "components/EditVideoPreview.h"
 #include "managers/ExportManager.h"
+#include "managers/PresetRender.h"
 #include "managers/FileScanner.h"
 #include "managers/LogManager.h"
 #include "managers/SystemMemory.h"
@@ -200,6 +201,9 @@ int main(int argc, char* argv[]) {
     if (args.contains(QLatin1String(action)))
       return runServiceCommand(argc, argv, QLatin1String(action));
   }
+  // photon --render-preset: checks a preset and renders it on sample photos
+  // (the community presets server), no window.
+  if (args.contains(QLatin1String("--render-preset"))) return photon::presetrender::run(argc, argv);
   // photon --server: the tray, remote access on; started at login by the
   // service. On Windows this first process only supervises a child that
   // runs it, restarting it after a crash.

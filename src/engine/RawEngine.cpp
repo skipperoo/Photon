@@ -4174,6 +4174,14 @@ static QJsonObject stateToJson(const RawEngine* e) {
   return obj;
 }
 
+QStringList RawEngine::settingKeys() {
+  static const QStringList keys = [] {
+    RawEngine defaults;
+    return stateToJson(&defaults).keys();
+  }();
+  return keys;
+}
+
 static void applyJsonToState(RawEngine* e, const QJsonObject& obj) {
   // Use setters to trigger signals
   if (obj.contains("exposure")) e->setExposure(obj["exposure"].toDouble());

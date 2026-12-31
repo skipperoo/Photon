@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "AiDenoiser.h"
+#include "PresetRender.h"
 #include "ColorSpace.h"
 #include "Denoiser.h"
 #include "EditVideo.h"
@@ -70,6 +71,7 @@ class TestRawEngine : public QObject {
   Q_OBJECT
 
  private slots:
+  void testCommunityPresetKeepsOnlyTheLook();
   void testLoadInvalidFile();
   void testLoadValidFile();
   void testProperties();
@@ -4814,6 +4816,20 @@ void TestRawEngine::testEditVideoLocalSteps() {
   QVERIFY(qGray(withMask.pixel(int(0.2 * before.width()), int(0.2 * before.height()))) <
           qGray(before.pixel(int(0.2 * before.width()), int(0.2 * before.height()))));
   QVERIFY(diff(withMask, 0.9, 0.9) <= 1);
+}
+
+// A shared preset keeps its look: one photo's geometry, masks and lens go,
+// and keys Photon has no setting for are reported.
+void TestRawEngine::testCommunityPresetKeepsOnlyTheLook() {
+  const QJsonObject preset{{"exposure", 0.5}, {"highlights", -40}, {"cropRect", QJsonObject{{"x", 0.1}}},
+                           {"straightenAngle", 3.0}, {"masks", QJsonArray{}}, {"lensProfileLens", "50mm"},
+                           {"notASetting", 1}, {"__step", "Edit"}};
+  const auto cleaned = photon::presetrender::clean(preset);
+  QCOMPARE(cleaned.settings, (QJsonObject{{"exposure", 0.5}, {"highlights", -40}}));
+  QStringList dropped = cleaned.dropped, unknown = cleaned.unknown;
+  dropped.sort(); unknown.sort();
+  QCOMPARE(dropped, (QStringList{"cropRect", "lensProfileLens", "masks", "straightenAngle"}));
+  QCOMPARE(unknown, (QStringList{"__step", "notASetting"}));
 }
 
 QTEST_MAIN(TestRawEngine)

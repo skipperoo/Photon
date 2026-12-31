@@ -895,6 +895,8 @@ class RawEngine : public QObject {
   void reloadWithGeometry(bool showLoading = false);
   void enterCropMode();
   void exitCropMode();
+  // Every key a saved edit (and so a preset) may hold.
+  static QStringList settingKeys();
   static QImage applyGeometryTransforms(const QImage& input, int orientSteps,
                                         bool flipH, bool flipV,
                                         double straighten,

@@ -276,6 +276,8 @@ QVariantList AppStateManager::libraryAlbums() const {
   // Album folders are named by date (ISO), so name order is date order.
   for (const QFileInfo& dir : library.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed)) {
     const QFileInfoList photos = QDir(dir.absoluteFilePath()).entryInfoList(filters, QDir::Files, QDir::Name);
+    // An emptied day, or the export staging folder older versions left here.
+    if (photos.isEmpty()) continue;
     albums << QVariantMap{{QStringLiteral("path"), dir.absoluteFilePath()},
                           {QStringLiteral("name"), dir.fileName()},
                           {QStringLiteral("count"), photos.size()},

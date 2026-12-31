@@ -17,6 +17,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QtConcurrent>
 
@@ -90,8 +91,15 @@ namespace {
 // The folder field holds a path, or a file:// URL when picked with the
 // folder dialog: always write to the local path.
 QString localFolder(const QString& folder) {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  // The gallery (Photos) is the destination: stage outside the library, whose
+  // folders are its albums.
+  Q_UNUSED(folder);
+  return QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/Export");
+#else
   return folder.startsWith(QLatin1String("file:")) ? QUrl(folder).toLocalFile()
                                                    : folder;
+#endif
 }
 }  // namespace
 
@@ -328,28 +336,25 @@ void ExportManager::processExport(const QStringList& paths,
         QFile::remove(outPath);  // no half-written file
         fail(QStringLiteral("%1 could not be saved to %2: %3")
                  .arg(name, outPath, error));
-      } else if (!photon::exportdates::write(outPath, suffix, shot, QDateTime::currentDateTime())) {
-        LogManager::instance()->log(
-            QString("[ ExportManager.cpp ] - Could not write the capture date into %1").arg(outPath),
-            PHOTON_WARNING);
-      }
+      } else {
+        if (!photon::exportdates::write(outPath, suffix, shot, QDateTime::currentDateTime()))
+          LogManager::instance()->log(
+              QString("[ ExportManager.cpp ] - Could not write the capture date into %1").arg(outPath),
+              PHOTON_WARNING);
 #ifdef Q_OS_ANDROID
-      // Android: the gallery is the destination, the app's copy only staging.
-      else {
+        // Android: the gallery is the destination, the app's copy only staging.
         QString error;
         if (!photon::android::addToGallery(outPath, shot, &error))
           fail(QStringLiteral("%1 could not be added to the gallery: %2").arg(name, error));
         QFile::remove(outPath);
-      }
 #elif defined(Q_OS_IOS)
-      // iOS: Photos is the destination, as the gallery on Android.
-      else {
+        // iOS: Photos is the destination, as the gallery on Android.
         QString error;
         if (!photon::ios::addToPhotos(outPath, shot, &error))
           fail(QStringLiteral("%1 could not be added to Photos: %2").arg(name, error));
         QFile::remove(outPath);
-      }
 #endif
+      }
     }
 
     m_doneCount++;

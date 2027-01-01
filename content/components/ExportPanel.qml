@@ -12,7 +12,6 @@ Control {
     readonly property bool videoAvailable: videoSupported && AppState.selectionCount === 1
     readonly property bool video: formatCombo.currentText === "Edit video (MP4)"
     readonly property bool mobile: Qt.platform.os === "android" || Qt.platform.os === "ios"
-    readonly property string galleryName: Qt.platform.os === "ios" ? "Photos" : "Gallery"
     // The album exported from (none for All photos): the other destination.
     readonly property string albumName: AppState.currentCollection === "library" ? "" : window.libraryTitle()
 
@@ -157,18 +156,10 @@ FolderDialog {
                     Layout.fillWidth: true
                     spacing: 8
                     
-                    Text { text: root.mobile ? "Save to" : "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
+                    Text { visible: !root.mobile; text: "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
 
                     // Android / iOS: the gallery (Photos), in the Photon album or,
                     // grouped, one named after the album exported from (made when missing).
-                    Text {
-                        visible: root.mobile
-                        Layout.fillWidth: true
-                        text: root.galleryName + ", " + (groupCheck.checked ? "album \u201c" + root.albumName + "\u201d" : "Photon album")
-                        color: Theme.foreground
-                        font: Theme.fontRegular
-                        wrapMode: Text.WordWrap
-                    }
                     PhotonCheckbox {
                         id: groupCheck
                         visible: root.mobile && !root.video && root.albumName !== ""

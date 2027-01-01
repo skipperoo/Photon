@@ -335,8 +335,11 @@ Control {
             PhoneIconButton {
                 visible: root.selecting
                 iconName: "square-check"
-                label: "Select all"
-                onClicked: AppState.selectAll(root.getAllPaths())
+                // Again with everything selected: nothing selected.
+                readonly property bool all: AppState.selectionCount > 0 && AppState.selectionCount === rawFilesModel.count
+                label: all ? "Deselect all" : "Select all"
+                highlighted: all
+                onClicked: all ? AppState.clearSelection() : AppState.selectAll(root.getAllPaths())
             }
             PhoneIconButton {
                 visible: !root.selecting

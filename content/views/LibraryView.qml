@@ -1115,10 +1115,8 @@ Control {
                     showLabel: true; iconName: "ellipsis"; label: "More"
                     enabled: AppState.selectionCount > 0
                     onClicked: {
-                        // Above the button (the bottom bar), right-aligned with it.
                         root.menuSourcePath = AppState.selectedImages[0]
-                        const p = moreButton.mapToItem(null, moreButton.width, 0)
-                        thumbnailContextMenu.openAbove(p.x, p.y - 4)
+                        moreSheet.open()
                     }
                 }
             }
@@ -1181,11 +1179,13 @@ Control {
         exit: PopupExit {}
         focus: true  // closes on Back (Android) and Esc
         x: 12
-        y: root.height - height - 72
+        y: root.height - height - 72 - window.barInset  // above the bar, which grows by the inset
         width: root.width - 24
         height: 56
         padding: 4
         background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
+        FontMetrics { id: digitFont; font: Theme.fontValue }
+        TextMetrics { id: digitInk; font: Theme.fontValue; text: "5" }
         contentItem: RowLayout {
             spacing: 0
             Repeater {
@@ -1203,12 +1203,20 @@ Control {
                         Row {
                             anchors.centerIn: parent
                             spacing: 4
-                            Text {
+                            // The digit's ink centred on the star, not its line box
+                            // (the font's ascent and descent differ per platform).
+                            Item {
                                 visible: index > 0
-                                text: index
-                                font: Theme.fontValue
-                                color: Theme.foreground
+                                width: digit.implicitWidth
+                                height: 18
                                 anchors.verticalCenter: parent.verticalCenter
+                                Text {
+                                    id: digit
+                                    text: index
+                                    font: Theme.fontValue
+                                    color: Theme.foreground
+                                    y: parent.height / 2 - (digitFont.ascent + digitInk.tightBoundingRect.y + digitInk.tightBoundingRect.height / 2)
+                                }
                             }
                             PhotonIcon {
                                 name: index === 0 ? "x" : "star-filled"
@@ -1223,6 +1231,141 @@ Control {
             }
         }
     }
+    // Phone: what the bottom bar has no room for, as a sheet. Grouped by what
+    // it changes; the one destructive action last, apart.
+    component SheetRow: T.AbstractButton {
+        id: sheetRow
+        property string iconName
+        property bool destructive: false
+        Layout.fillWidth: true
+        implicitHeight: 48
+        leftPadding: 14
+        rightPadding: 14
+        onClicked: moreSheet.close()
+        background: Rectangle { color: sheetRow.pressed ? Theme.highlight : "transparent" }
+        contentItem: RowLayout {
+            spacing: 12
+            opacity: sheetRow.enabled ? 1 : 0.4
+            PhotonIcon {
+                name: sheetRow.iconName
+                size: 18
+                color: sheetRow.destructive ? Theme.destructive : Theme.foreground
+            }
+            Text {
+                Layout.fillWidth: true
+                text: sheetRow.text
+                font: Theme.fontRegular
+                color: sheetRow.destructive ? Theme.destructive : Theme.foreground
+                elide: Text.ElideRight
+            }
+        }
+    }
+    component SheetGroup: Rectangle {
+        default property alias rows: groupColumn.data
+        Layout.fillWidth: true
+        implicitHeight: groupColumn.implicitHeight
+        radius: Theme.radiusLg
+        color: Theme.surface
+        clip: true
+        ColumnLayout {
+            id: groupColumn
+            width: parent.width
+            spacing: 0
+        }
+    }
+    component SheetTile: T.AbstractButton {
+        id: tile
+        property string iconName
+        Layout.fillWidth: true
+        implicitHeight: 64
+        onClicked: moreSheet.close()
+        background: Rectangle { radius: Theme.radiusLg; color: tile.pressed ? Theme.highlight : Theme.surface }
+        contentItem: Column {
+            spacing: 6
+            topPadding: 12
+            PhotonIcon { anchors.horizontalCenter: parent.horizontalCenter; name: tile.iconName; size: 20 }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: tile.text
+                font: Theme.fontSmall
+                color: Theme.mutedFg
+            }
+        }
+    }
+    Popup {
+        id: moreSheet
+        popupType: Popup.Item
+        transformOrigin: Popup.Bottom
+        enter: PopupEnter {}
+        exit: PopupExit {}
+        focus: true  // closes on Back (Android) and Esc
+        modal: true
+        dim: true
+        y: root.height - height
+        width: root.width
+        padding: 16
+        bottomPadding: 16 + window.safeBottom
+        background: Rectangle { color: Theme.background; border.color: Theme.border; radius: Theme.radiusLg }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Text {
+                text: AppState.selectionCount === 1 ? "1 photo" : AppState.selectionCount + " photos"
+                font: Theme.fontTitle
+                color: Theme.foreground
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                SheetTile { text: "Rotate left"; iconName: "rotate-ccw"; onClicked: window.rotateSelectionLeft() }
+                SheetTile { text: "Rotate right"; iconName: "rotate-cw"; onClicked: window.rotateSelectionRight() }
+                SheetTile { text: "Flip H"; iconName: "flip-horizontal"; onClicked: window.flipSelectionHorizontal() }
+                SheetTile { text: "Flip V"; iconName: "flip-vertical"; onClicked: window.flipSelectionVertical() }
+            }
+            SheetGroup {
+                SheetRow {
+                    text: AppState.selectionCount > 1 ? "Bulk edit " + AppState.selectionCount + " photos" : "Bulk edit"
+                    iconName: "sliders-horizontal"
+                    onClicked: bulkEditDialog.openFor(AppState.selectionCount)
+                }
+                SheetRow {
+                    text: AppState.selectionCount > 1 ? "Create virtual copies" : "Create virtual copy"
+                    iconName: "copy"
+                    onClicked: window.createVirtualCopiesOfSelection()
+                }
+                SheetRow {
+                    visible: thumbnailContextMenu.canRemoveCopy
+                    text: "Remove virtual copy"
+                    iconName: "trash"
+                    onClicked: AppState.removeVirtualCopies(AppState.selectedImages)
+                }
+            }
+            SheetGroup {
+                visible: window.mobileLibrary
+                SheetRow { text: "Add to album"; iconName: "plus"; onClicked: thumbnailContextMenu.addToAlbumRequested() }
+                SheetRow {
+                    visible: window.currentAlbumId !== ""
+                    text: "Move to album"
+                    iconName: "folder"
+                    onClicked: thumbnailContextMenu.moveToAlbumRequested()
+                }
+                SheetRow {
+                    visible: window.currentAlbumId !== ""
+                    text: "Remove from this album"
+                    iconName: "x"
+                    onClicked: thumbnailContextMenu.removeFromAlbumRequested()
+                }
+            }
+            SheetGroup {
+                visible: thumbnailContextMenu.canRemoveFromLibrary
+                SheetRow {
+                    text: "Remove from library"
+                    iconName: "trash"
+                    destructive: true
+                    onClicked: thumbnailContextMenu.removeFromLibraryRequested()
+                }
+            }
+        }
+    }
     Popup {
         id: mergePopup
         popupType: Popup.Item
@@ -1231,7 +1374,7 @@ Control {
         exit: PopupExit {}
         focus: true  // closes on Back (Android) and Esc
         x: 12
-        y: root.height - height - 72
+        y: root.height - height - 72 - window.barInset  // above the bar, which grows by the inset
         width: root.width - 24
         padding: 12
         background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }

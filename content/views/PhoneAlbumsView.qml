@@ -124,15 +124,15 @@ Item {
 
     // Two icon tabs in a muted track; the chosen one is a raised chip.
     component ViewTabs: Rectangle {
-        implicitHeight: 44
+        implicitHeight: 36
         radius: Theme.radiusLg
         color: Theme.secondary
         Rectangle {
             // The chip slides to the chosen tab.
-            x: 4 + (AppState.libraryByDate ? (parent.width - 8) / 2 : 0)
-            y: 4
-            width: (parent.width - 8) / 2
-            height: parent.height - 8
+            x: 3 + (AppState.libraryByDate ? (parent.width - 6) / 2 : 0)
+            y: 3
+            width: (parent.width - 6) / 2
+            height: parent.height - 6
             radius: Theme.radius
             color: Theme.background
             border.color: Theme.border
@@ -140,7 +140,7 @@ Item {
         }
         Row {
             anchors.fill: parent
-            anchors.margins: 4
+            anchors.margins: 3
             Repeater {
                 model: [{ label: "Imported", icon: "download", byDate: false }, { label: "Date", icon: "calendar", byDate: true }]
                 T.AbstractButton {
@@ -158,13 +158,13 @@ Item {
                             PhotonIcon {
                                 anchors.verticalCenter: parent.verticalCenter
                                 name: tab.modelData.icon
-                                size: 16
+                                size: 14
                                 color: tab.current ? Theme.foreground : Theme.mutedFg
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: tab.modelData.label
-                                font: Theme.fontMedium
+                                font: Theme.fontSmall
                                 color: tab.current ? Theme.foreground : Theme.mutedFg
                             }
                         }

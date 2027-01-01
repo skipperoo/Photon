@@ -159,14 +159,21 @@ FolderDialog {
                     
                     Text { text: root.mobile ? "Save to" : "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
 
-                    // Android / iOS: the gallery (Photos), in the Photon album or
-                    // one named after the album exported from (made when missing).
-                    PhotonComboBox {
-                        id: destinationCombo
+                    // Android / iOS: the gallery (Photos), in the Photon album or,
+                    // grouped, one named after the album exported from (made when missing).
+                    Text {
                         visible: root.mobile
                         Layout.fillWidth: true
-                        model: root.video || root.albumName === "" ? [root.galleryName + ", Photon album"]
-                                                                   : [root.galleryName + ", Photon album", root.galleryName + ", album \u201c" + root.albumName + "\u201d"]
+                        text: root.galleryName + ", " + (groupCheck.checked ? "album \u201c" + root.albumName + "\u201d" : "Photon album")
+                        color: Theme.foreground
+                        font: Theme.fontRegular
+                        wrapMode: Text.WordWrap
+                    }
+                    PhotonCheckbox {
+                        id: groupCheck
+                        visible: root.mobile && !root.video && root.albumName !== ""
+                        text: "Group in an album"
+                        onVisibleChanged: if (!visible) checked = false
                     }
 
                     RowLayout {
@@ -304,7 +311,7 @@ FolderDialog {
                             videoDialog.open()
                         } else
                             ExportManager.startExport(AppState.selectedImages, folderInput.text, formatCombo.currentText, Math.round(qualitySlider.value), bitDepthCombo.currentIndex === 1 ? 16 : 8, colorSpaceCombo.currentIndex === 1 ? "adobergb" : "srgb",
-                                                       destinationCombo.currentIndex === 1 ? root.albumName : "")
+                                                       groupCheck.checked ? root.albumName : "")
                     }
                 }
             }

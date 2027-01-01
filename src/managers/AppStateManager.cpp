@@ -36,6 +36,7 @@
 #include <QtConcurrent>
 #include <QUrl>
 
+#include "FileScanner.h"
 #include "LogManager.h"
 #include "PreviewManager.h"
 #include "Version.h"
@@ -145,6 +146,7 @@ void AppStateManager::loadSettings() {
   m_librarySort = qBound(0, m_settings.value(KEY_LIBRARY_SORT, 0).toInt(), 3);
   m_librarySortAscending = m_settings.value(KEY_LIBRARY_SORT_ASCENDING, true).toBool();
   m_phoneRuler = m_settings.value(KEY_PHONE_RULER, !tablet()).toBool();
+  m_libraryByDate = m_settings.value(KEY_LIBRARY_BY_DATE, false).toBool();
   m_haptics = m_settings.value(KEY_HAPTICS, true).toBool();
   // The system's, not a setting: it stays right after a reinstall.
   m_appIcon = photon::appicon::current();
@@ -172,6 +174,7 @@ void AppStateManager::loadSettings() {
   emit libraryColumnsChanged();
   emit librarySortChanged();
   emit phoneRulerChanged();
+  emit libraryByDateChanged();
   emit hapticsChanged();
 }
 
@@ -184,6 +187,7 @@ void AppStateManager::saveSettings() {
   m_settings.setValue(KEY_LIBRARY_SORT, m_librarySort);
   m_settings.setValue(KEY_LIBRARY_SORT_ASCENDING, m_librarySortAscending);
   m_settings.setValue(KEY_PHONE_RULER, m_phoneRuler);
+  m_settings.setValue(KEY_LIBRARY_BY_DATE, m_libraryByDate);
   m_settings.setValue(KEY_HAPTICS, m_haptics);
   m_settings.setValue(KEY_DARK_MODE, m_isDarkMode);
   m_settings.setValue(KEY_ACCENT_COLOR, m_accentColor);
@@ -452,7 +456,8 @@ QStringList AppStateManager::collectionFolders() const {
   QStringList folders;
   if (m_currentCollection == QStringLiteral("library")) {
     for (const QVariant& a : libraryAlbums()) folders << a.toMap().value(QStringLiteral("path")).toString();
-  } else if (m_currentCollection.startsWith(QStringLiteral("album:"))) {
+  } else if (m_currentCollection.startsWith(QStringLiteral("album:")) ||
+             m_currentCollection.startsWith(QStringLiteral("date:"))) {
     for (const QString& id : collectionPhotos()) {
       const QString folder = QFileInfo(photon::photo::filePath(id)).absolutePath();
       if (!folders.contains(folder)) folders << folder;
@@ -462,6 +467,21 @@ QStringList AppStateManager::collectionFolders() const {
 }
 
 QStringList AppStateManager::collectionPhotos() const {
+  if (m_currentCollection.startsWith(QStringLiteral("date:"))) {
+    // Shot dates come from each folder's cache (the home's scan fills it).
+    const QDate day = QDate::fromString(m_currentCollection.mid(5), Qt::ISODate);
+    QStringList extensions;
+    for (const QString& e : photon::ImageDecoder::rawExtensions() + photon::ImageDecoder::bitmapExtensions())
+      extensions << e.toLower();
+    QStringList ids;
+    for (const QVariant& a : libraryAlbums())
+      for (const QVariant& f : FileScanner::scan(a.toMap().value(QStringLiteral("path")).toString(), extensions, true)) {
+        const QVariantMap photo = f.toMap();
+        if (photo.value(QStringLiteral("shot")).toDateTime().date() == day)
+          ids << photo.value(QStringLiteral("path")).toString();
+      }
+    return ids;
+  }
   if (!m_currentCollection.startsWith(QStringLiteral("album:"))) return {};
   const QString library = libraryFolder();
   QList<photon::albums::Album> albums = photon::albums::load(library);
@@ -893,6 +913,13 @@ void AppStateManager::setLibrarySortAscending(bool ascending) {
   if (m_librarySortAscending == ascending) return;
   m_librarySortAscending = ascending;
   emit librarySortChanged();
+  saveSettings();
+}
+
+void AppStateManager::setLibraryByDate(bool byDate) {
+  if (m_libraryByDate == byDate) return;
+  m_libraryByDate = byDate;
+  emit libraryByDateChanged();
   saveSettings();
 }
 

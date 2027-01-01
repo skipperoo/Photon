@@ -32,6 +32,7 @@ class TestAppStateManager : public QObject {
   void testLibraryAlbums();
   void testCollectionScan();
   void testImportIntoAlbum();
+  void testShotDayCollection();
   void testScanOnSmallStack();
 
  private:
@@ -403,6 +404,40 @@ void TestAppStateManager::testCollectionScan() {
   QCOMPARE(album.size(), 1);
   QCOMPARE(album[0].toMap()["path"].toString(), root.filePath("2026-12-26/c.jpg"));
   QVERIFY(!album[0].toMap().contains("shot"));
+}
+
+// A shot day lists the library's photos taken that day, from every import
+// day; a day with none lists nothing (not the whole library).
+void TestAppStateManager::testShotDayCollection() {
+  QStandardPaths::setTestModeEnabled(true);
+  const QString library = m_manager->libraryFolder();
+  QDir(library).removeRecursively();
+  auto photo = [&](const QString& day, const QString& name, const QDateTime& time) {
+    QDir().mkpath(library + "/" + day);
+    QFile f(library + "/" + day + "/" + name);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("x");
+    f.flush();  // else closing writes it, and the time with it
+    QVERIFY(f.setFileTime(time, QFileDevice::FileModificationTime));  // no EXIF: the shot time
+  };
+  const QDateTime may(QDate(2026, 5, 1), QTime(10, 0));
+  photo("2026-12-20", "a.jpg", may);
+  photo("2026-12-26", "b.jpg", may.addSecs(3600));
+  photo("2026-12-26", "c.jpg", may.addDays(1));
+
+  m_manager->openCollection("date:2026-05-01");
+  QStringList photos = m_manager->collectionPhotos();
+  photos.sort();
+  QCOMPARE(photos, QStringList({library + "/2026-12-20/a.jpg", library + "/2026-12-26/b.jpg"}));
+  QStringList folders = m_manager->collectionFolders();
+  folders.sort();
+  QCOMPARE(folders, QStringList({library + "/2026-12-20", library + "/2026-12-26"}));
+
+  m_manager->openCollection("date:2020-01-01");
+  QVERIFY(m_manager->collectionPhotos().isEmpty());
+  QVERIFY(m_manager->collectionFolders().isEmpty());
+  m_manager->setCurrentFolder(library);
+  QDir(library).removeRecursively();
 }
 
 // A photo imported into an album lands in today's folder, so it is in the

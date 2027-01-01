@@ -498,6 +498,7 @@ qt_add_qml_module(Photon
         assets/icons/tube.svg
         assets/icons/trash.svg
         assets/icons/download.svg
+        assets/icons/calendar.svg
         assets/icons/upload.svg
         assets/icons/layout-grid.svg
         assets/icons/film.svg

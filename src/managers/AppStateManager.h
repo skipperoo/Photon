@@ -80,6 +80,8 @@ class AppStateManager : public QObject {
   // The system asks for less motion (see Motion.h): the UI's transitions are off.
   Q_PROPERTY(bool reduceMotion READ reduceMotion NOTIFY reduceMotionChanged)
   // Phone Adjust: the ruler (true, default; false on tablets) or the full slider lists.
+  // The albums home lists the library by shot day instead of import day, kept.
+  Q_PROPERTY(bool libraryByDate READ libraryByDate WRITE setLibraryByDate NOTIFY libraryByDateChanged)
   Q_PROPERTY(bool phoneRuler READ phoneRuler WRITE setPhoneRuler NOTIFY phoneRulerChanged)
   Q_PROPERTY(bool haptics READ haptics WRITE setHaptics NOTIFY hapticsChanged)
   // The home-screen icon ("dark-p", see AppIcon.h); phones and tablets only.
@@ -133,6 +135,8 @@ class AppStateManager : public QObject {
   int librarySort() const { return m_librarySort; }
   bool librarySortAscending() const { return m_librarySortAscending; }
   bool phoneRuler() const { return m_phoneRuler; }
+  bool libraryByDate() const { return m_libraryByDate; }
+  void setLibraryByDate(bool byDate);
   bool tablet() const;
   bool reduceMotion() const { return m_reduceMotion; }
   bool lowMemoryDevice() const { return photon::lowMemoryDevice(); }
@@ -185,10 +189,11 @@ class AppStateManager : public QObject {
   Q_INVOKABLE void removeFromAlbum(const QString& id, const QStringList& paths);
   Q_INVOKABLE void moveToAlbum(const QString& fromId, const QString& toId,
                                const QStringList& paths);
-  // Lists "library" or "album:<id>" in the Library (see currentCollection).
+  // Lists "library", "album:<id>" or "date:<yyyy-MM-dd>" (the library's
+  // photos shot that day) in the Library (see currentCollection).
   Q_INVOKABLE void openCollection(const QString& collection);
-  // The folders to scan for the current collection, and (albums) the photo
-  // ids to keep from them; empty `collectionPhotos` keeps every photo.
+  // The folders to scan for the current collection, and (albums, days) the
+  // photo ids to keep from them; empty `collectionPhotos` keeps every photo.
   Q_INVOKABLE QStringList collectionFolders() const;
   Q_INVOKABLE QStringList collectionPhotos() const;
   // Deletes the workspace's generated data (.PhotonData/cache: thumbnails,
@@ -271,6 +276,7 @@ class AppStateManager : public QObject {
   void libraryColumnsChanged();
   void librarySortChanged();
   void phoneRulerChanged();
+  void libraryByDateChanged();
   void hapticsChanged();
   void reduceMotionChanged();
   void appIconChanged();
@@ -302,6 +308,7 @@ class AppStateManager : public QObject {
   int m_librarySort = 0;
   bool m_librarySortAscending = true;
   bool m_phoneRuler = true;
+  bool m_libraryByDate = false;
   bool m_haptics = true;
   bool m_reduceMotion = false;
   QString m_appIcon;  // the system's, read at start
@@ -322,6 +329,7 @@ class AppStateManager : public QObject {
   static constexpr const char* KEY_LIBRARY_COLUMNS = "library/columns";
   static constexpr const char* KEY_LIBRARY_SORT = "library/sort";
   static constexpr const char* KEY_LIBRARY_SORT_ASCENDING = "library/sortAscending";
+  static constexpr const char* KEY_LIBRARY_BY_DATE = "library/byDate";
   static constexpr const char* KEY_PHONE_RULER = "phone/ruler";
   static constexpr const char* KEY_HAPTICS = "phone/haptics";
 

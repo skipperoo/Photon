@@ -39,6 +39,7 @@ Rectangle {
     }
     function libraryTitle() {
         if (AppState.currentCollection === "library") return "All photos"
+        if (AppState.currentCollection.startsWith("date:")) return albumTitle(AppState.currentCollection.substring(5))
         if (currentAlbumId !== "") return AppState.albumName(currentAlbumId)
         return albumTitle(AppState.currentFolder)
     }

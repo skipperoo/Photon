@@ -15,10 +15,32 @@ Item {
 
     property var days: []
     property var albums: []
+    // The library by shot day ({path: "yyyy-MM-dd", count, cover}), newest first.
+    property var shotDays: []
     readonly property int photoCount: days.reduce((n, d) => n + d.count, 0)
     function refresh() {
         days = AppState.libraryAlbums()
         albums = AppState.userAlbums()
+        if (AppState.libraryByDate) dayScanner.scanCollectionAsync("home-dates", days.map(d => d.path), [], true)
+    }
+
+    FileScanner {
+        id: dayScanner
+        onScanFinished: (key, files) => {
+            if (key !== "home-dates") return
+            const groups = {}
+            for (const f of files) {
+                if (f.copyIndex > 0) continue  // counted as Imported counts: files
+                const day = Qt.formatDate(f.shot, "yyyy-MM-dd")
+                if (!groups[day]) groups[day] = { path: day, count: 0, cover: f.path }
+                groups[day].count++
+            }
+            root.shotDays = Object.keys(groups).sort().reverse().map(k => groups[k])
+        }
+    }
+    Connections {
+        target: AppState
+        function onLibraryByDateChanged() { root.refresh() }
     }
 
     Component.onCompleted: refresh()
@@ -100,6 +122,59 @@ Item {
         }
     }
 
+    // Two icon tabs in a muted track; the chosen one is a raised chip.
+    component ViewTabs: Rectangle {
+        implicitHeight: 44
+        radius: Theme.radiusLg
+        color: Theme.secondary
+        Rectangle {
+            // The chip slides to the chosen tab.
+            x: 4 + (AppState.libraryByDate ? (parent.width - 8) / 2 : 0)
+            y: 4
+            width: (parent.width - 8) / 2
+            height: parent.height - 8
+            radius: Theme.radius
+            color: Theme.background
+            border.color: Theme.border
+            Behavior on x { NumberAnimation { duration: Theme.ms(200); easing.type: Theme.easeMove } }
+        }
+        Row {
+            anchors.fill: parent
+            anchors.margins: 4
+            Repeater {
+                model: [{ label: "Imported", icon: "download", byDate: false }, { label: "Date", icon: "calendar", byDate: true }]
+                T.AbstractButton {
+                    id: tab
+                    required property var modelData
+                    readonly property bool current: AppState.libraryByDate === modelData.byDate
+                    width: parent.width / 2
+                    height: parent.height
+                    Accessible.name: modelData.byDate ? "By shot date" : "By import day"
+                    onClicked: AppState.libraryByDate = modelData.byDate
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 8
+                            PhotonIcon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: tab.modelData.icon
+                                size: 16
+                                color: tab.current ? Theme.foreground : Theme.mutedFg
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: tab.modelData.label
+                                font: Theme.fontMedium
+                                color: tab.current ? Theme.foreground : Theme.mutedFg
+                            }
+                        }
+                    }
+                    background: null
+                }
+            }
+        }
+    }
+
     component SectionTitle: RowLayout {
         property alias text: label.text
         Layout.fillWidth: true
@@ -147,7 +222,7 @@ Item {
             clip: true
             bottomMargin: window.safeBottom  // clear of the home indicator
             spacing: 4
-            model: root.days
+            model: AppState.libraryByDate ? root.shotDays : root.days
             boundsBehavior: Flickable.StopAtBounds
 
             header: ColumnLayout {
@@ -289,9 +364,14 @@ Item {
                     }
                 }
 
-                SectionTitle {
+                // The library by import day or by shot day.
+                ViewTabs {
                     visible: root.days.length > 0
-                    text: "Imported"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 16
+                    Layout.bottomMargin: 4
                 }
             }
 
@@ -300,7 +380,8 @@ Item {
                 title: window.albumTitle(modelData.path)
                 count: modelData.count
                 cover: modelData.cover
-                onClicked: root.openFolder(modelData.path)
+                onClicked: AppState.libraryByDate ? root.openCollection("date:" + modelData.path)
+                                                  : root.openFolder(modelData.path)
             }
         }
     }

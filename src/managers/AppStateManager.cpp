@@ -133,6 +133,11 @@ bool AppStateManager::tablet() const {
 void AppStateManager::loadSettings() {
   QMutexLocker locker(&m_mutex);
   m_lastOpenedFolder = m_settings.value(KEY_LAST_FOLDER, QString()).toString();
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  // An update can move the app's data (iOS): a folder that is gone is no
+  // session to continue, and the albums home is the way back in.
+  if (!m_lastOpenedFolder.isEmpty() && !QFileInfo::exists(m_lastOpenedFolder)) m_lastOpenedFolder.clear();
+#endif
   m_preferredGpu = m_settings.value(KEY_PREFERRED_GPU, "Auto").toString();
   m_scanIntervalSeconds = m_settings.value(KEY_SCAN_INTERVAL, 10).toInt();
   m_libraryColumns =

@@ -123,7 +123,8 @@ ExportManager::~ExportManager() {
 void ExportManager::startExport(const QStringList& paths,
                                 const QString& outputFolder,
                                 const QString& format, int quality,
-                                int bitDepth, const QString& colorSpace) {
+                                int bitDepth, const QString& colorSpace,
+                                const QString& galleryAlbum) {
   if (m_isExporting) return;
   begin(int(paths.size()));
   const QString folder = localFolder(outputFolder);
@@ -132,14 +133,14 @@ void ExportManager::startExport(const QStringList& paths,
   const QString denoiseEngine = ::AppStateManager::instance()->denoiseEngine();
   m_watcher.setFuture(QtConcurrent::run([this, paths, folder, format, quality,
                                          bitDepth, colorSpace,
-                                         denoiseEngine]() {
+                                         denoiseEngine, galleryAlbum]() {
     // Keeps going with the screen locked (iOS).
     const photon::background::Activity activity(
         paths.size() == 1 ? QStringLiteral("Exporting a photo")
                           : QStringLiteral("Exporting %1 photos").arg(paths.size()),
         [this]() { return double(progress()); }, [this]() { m_abortExport = true; });
     processExport(paths, folder, format, quality, bitDepth, colorSpace,
-                  denoiseEngine);
+                  denoiseEngine, galleryAlbum);
   }));
 }
 
@@ -253,7 +254,11 @@ void ExportManager::processExport(const QStringList& paths,
                                   const QString& outputFolder,
                                   const QString& format, int quality,
                                   int bitDepth, const QString& colorSpace,
-                                  const QString& denoiseEngine) {
+                                  const QString& denoiseEngine,
+                                  const QString& galleryAlbum) {
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+  Q_UNUSED(galleryAlbum);
+#endif
   const QString suffix = format.toLower();
   const bool tiff = suffix.startsWith("tif");
   if (!QDir().mkpath(outputFolder)) {
@@ -344,13 +349,13 @@ void ExportManager::processExport(const QStringList& paths,
 #ifdef Q_OS_ANDROID
         // Android: the gallery is the destination, the app's copy only staging.
         QString error;
-        if (!photon::android::addToGallery(outPath, shot, &error))
+        if (!photon::android::addToGallery(outPath, shot, galleryAlbum, &error))
           fail(QStringLiteral("%1 could not be added to the gallery: %2").arg(name, error));
         QFile::remove(outPath);
 #elif defined(Q_OS_IOS)
         // iOS: Photos is the destination, as the gallery on Android.
         QString error;
-        if (!photon::ios::addToPhotos(outPath, shot, &error))
+        if (!photon::ios::addToPhotos(outPath, shot, galleryAlbum, &error))
           fail(QStringLiteral("%1 could not be added to Photos: %2").arg(name, error));
         QFile::remove(outPath);
 #endif
@@ -464,9 +469,9 @@ bool ExportManager::exportVideo(const QString& path, const QString& outPath,
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
   // Android / iOS: the gallery (Photos) is the destination, as for the photos.
 #ifdef Q_OS_ANDROID
-  const bool added = photon::android::addToGallery(outPath, QDateTime(), &error);
+  const bool added = photon::android::addToGallery(outPath, QDateTime(), QString(), &error);
 #else
-  const bool added = photon::ios::addToPhotos(outPath, QDateTime(), &error);
+  const bool added = photon::ios::addToPhotos(outPath, QDateTime(), QString(), &error);
 #endif
   QFile::remove(outPath);
   if (!added) {

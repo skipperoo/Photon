@@ -168,10 +168,10 @@ static bool allowed(PHAuthorizationStatus s) {
   return s == PHAuthorizationStatusAuthorized || s == PHAuthorizationStatusLimited;
 }
 
-// The "Photon" album, created the first time. Nil when Photos refuses.
-static PHAssetCollection* photonAlbum() {
+// The album with this title, created the first time. Nil when Photos refuses.
+static PHAssetCollection* albumNamed(NSString* title) {
   PHFetchOptions* options = [PHFetchOptions new];
-  options.predicate = [NSPredicate predicateWithFormat:@"title = %@", @"Photon"];
+  options.predicate = [NSPredicate predicateWithFormat:@"title = %@", title];
   PHAssetCollection* album =
       [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeAlbum
                                                subtype:PHAssetCollectionSubtypeAlbumRegular
@@ -181,7 +181,7 @@ static PHAssetCollection* photonAlbum() {
   NSError* failure = nil;
   [[PHPhotoLibrary sharedPhotoLibrary]
       performChangesAndWait:^{
-        created = [PHAssetCollectionChangeRequest creationRequestForAssetCollectionWithTitle:@"Photon"]
+        created = [PHAssetCollectionChangeRequest creationRequestForAssetCollectionWithTitle:title]
                       .placeholderForCreatedAssetCollection.localIdentifier;
       }
                       error:&failure];
@@ -189,7 +189,8 @@ static PHAssetCollection* photonAlbum() {
   return [PHAssetCollection fetchAssetCollectionsWithLocalIdentifiers:@[ created ] options:nil].firstObject;
 }
 
-bool addToPhotos(const QString& file, const QDateTime& taken, QString* error) {
+bool addToPhotos(const QString& file, const QDateTime& taken, const QString& albumName,
+                 QString* error) {
   // Reading the library is needed to find or create the album; without it
   // (or with it refused) the photo still goes to the library.
   const bool library = allowed(authorization(PHAccessLevelReadWrite));
@@ -200,7 +201,8 @@ bool addToPhotos(const QString& file, const QDateTime& taken, QString* error) {
   NSURL* url = [NSURL fileURLWithPath:file.toNSString()];
   const QString suffix = file.section(QLatin1Char('.'), -1).toLower();
   const bool video = suffix == QLatin1String("mp4") || suffix == QLatin1String("mov");
-  PHAssetCollection* album = library ? photonAlbum() : nil;
+  const QString title = albumName.trimmed().isEmpty() ? QStringLiteral("Photon") : albumName.trimmed();
+  PHAssetCollection* album = library ? albumNamed(title.toNSString()) : nil;
   NSDate* date = taken.isValid() ? taken.toNSDate() : nil;
   NSError* failure = nil;
   auto add = [&](PHAssetCollection* into) {
@@ -225,7 +227,7 @@ bool addToPhotos(const QString& file, const QDateTime& taken, QString* error) {
   if (!ok && error) *error = QString::fromNSString(failure.localizedDescription);
   if (ok && library && !album)
     LogManager::instance()->log(
-        QStringLiteral("[ IosPhotos.mm ] - Added to Photos without the Photon album (Photos refused it)"),
+        QStringLiteral("[ IosPhotos.mm ] - Added to Photos without the album %1 (Photos refused it)").arg(title),
         PHOTON_WARNING);
   return ok;
 }

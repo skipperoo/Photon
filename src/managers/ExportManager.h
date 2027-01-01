@@ -75,12 +75,14 @@ class ExportManager : public QObject {
   float itemProgress() const { return m_itemProgress; }
 
   // bitDepth: 8 or 16 (16 applies to TIFF only); colorSpace: "srgb" or
-  // "adobergb".
+  // "adobergb". galleryAlbum (Android / iOS): the gallery album the photos go
+  // in, made when missing; empty: "Photon".
   Q_INVOKABLE void startExport(const QStringList& paths,
                                const QString& outputFolder,
                                const QString& format, int quality = 90,
                                int bitDepth = 8,
-                               const QString& colorSpace = "srgb");
+                               const QString& colorSpace = "srgb",
+                               const QString& galleryAlbum = QString());
   // Edit video (MP4) of one photo: the original, the shown Develop groups
   // fading in one by one under a pill with their names (the others together
   // as "Tweaks"), then the before/after sliders. Written to
@@ -121,7 +123,8 @@ class ExportManager : public QObject {
   void fail(const QString& error);
   void processExport(const QStringList& paths, const QString& outputFolder,
                      const QString& format, int quality, int bitDepth,
-                     const QString& colorSpace, const QString& denoiseEngine);
+                     const QString& colorSpace, const QString& denoiseEngine,
+                     const QString& galleryAlbum);
   bool exportVideo(const QString& path, const QString& outPath,
                    const VideoExportOptions& options);
 };

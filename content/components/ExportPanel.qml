@@ -11,6 +11,10 @@ Control {
     readonly property bool videoSupported: ExportManager.videoExportAvailable()
     readonly property bool videoAvailable: videoSupported && AppState.selectionCount === 1
     readonly property bool video: formatCombo.currentText === "Edit video (MP4)"
+    readonly property bool mobile: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    readonly property string galleryName: Qt.platform.os === "ios" ? "Photos" : "Gallery"
+    // The album exported from (none for All photos): the other destination.
+    readonly property string albumName: AppState.currentCollection === "library" ? "" : window.libraryTitle()
 
     onVideoAvailableChanged: {
         if (!videoAvailable && formatCombo.currentIndex > 1)
@@ -153,16 +157,16 @@ FolderDialog {
                     Layout.fillWidth: true
                     spacing: 8
                     
-                    Text { text: "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
+                    Text { text: root.mobile ? "Save to" : "Output Folder"; color: Theme.mutedFg; font: Theme.fontSmall }
 
-                    // Android / iOS: the export is staged in the album, then moved to the gallery (Photos).
-                    Text {
-                        visible: Qt.platform.os === "android" || Qt.platform.os === "ios"
-                        text: Qt.platform.os === "ios" ? "Saved to Photos" : (root.video ? "Saved to the gallery (Movies/Photon)" : "Saved to the gallery (Pictures/Photon)")
-                        color: Theme.foreground
-                        font: Theme.fontRegular
+                    // Android / iOS: the gallery (Photos), in the Photon album or
+                    // one named after the album exported from (made when missing).
+                    PhotonComboBox {
+                        id: destinationCombo
+                        visible: root.mobile
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        model: root.video || root.albumName === "" ? [root.galleryName + ", Photon album"]
+                                                                   : [root.galleryName + ", Photon album", root.galleryName + ", album \u201c" + root.albumName + "\u201d"]
                     }
 
                     RowLayout {
@@ -299,7 +303,8 @@ FolderDialog {
                             videoDialog.outputFolder = folderInput.text
                             videoDialog.open()
                         } else
-                            ExportManager.startExport(AppState.selectedImages, folderInput.text, formatCombo.currentText, Math.round(qualitySlider.value), bitDepthCombo.currentIndex === 1 ? 16 : 8, colorSpaceCombo.currentIndex === 1 ? "adobergb" : "srgb")
+                            ExportManager.startExport(AppState.selectedImages, folderInput.text, formatCombo.currentText, Math.round(qualitySlider.value), bitDepthCombo.currentIndex === 1 ? 16 : 8, colorSpaceCombo.currentIndex === 1 ? "adobergb" : "srgb",
+                                                       destinationCombo.currentIndex === 1 ? root.albumName : "")
                     }
                 }
             }

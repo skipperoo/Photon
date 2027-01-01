@@ -41,7 +41,18 @@ void put(QJniObject& values, const char* key, int value) {
 
 }  // namespace
 
-bool addToGallery(const QString& file, const QDateTime& taken, QString* error) {
+QString albumFolder(const QString& album) {
+  QString name = album;
+  static const QString bad = QStringLiteral("/\\:*?\"<>|");
+  for (QChar& c : name)
+    if (bad.contains(c) || c.unicode() < 0x20) c = QLatin1Char('_');
+  name = name.trimmed();
+  while (name.startsWith(QLatin1Char('.'))) name.remove(0, 1);  // no hidden folder
+  return name.isEmpty() ? QStringLiteral("Photon") : name;
+}
+
+bool addToGallery(const QString& file, const QDateTime& taken, const QString& album,
+                  QString* error) {
   QFile source(file);
   if (!source.open(QIODevice::ReadOnly)) {
     *error = source.errorString();
@@ -60,7 +71,7 @@ bool addToGallery(const QString& file, const QDateTime& taken, QString* error) {
   put(values, "mime_type", mime);
   // DCIM/ takes images and videos alike (Android 10 refuses videos under Pictures/).
   const bool video = mime.startsWith(QLatin1String("video/"));
-  put(values, "relative_path", QStringLiteral("DCIM/Photon"));
+  put(values, "relative_path", QStringLiteral("DCIM/") + albumFolder(album));
   if (taken.isValid()) put(values, "datetaken", taken.toMSecsSinceEpoch());  // the capture, not the export
   put(values, "is_pending", 1);
 

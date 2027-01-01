@@ -347,6 +347,13 @@ Control {
             }
             PhoneIconButton {
                 visible: !root.selecting
+                iconName: "share-2"
+                label: "Export album"
+                enabled: rawFilesModel.count > 0
+                onClicked: { AppState.selectAll(root.getAllPaths()); root.selecting = true; exportPopup.open() }
+            }
+            PhoneIconButton {
+                visible: !root.selecting
                 iconName: "square-check"
                 label: "Select photos"
                 onClicked: { AppState.clearSelection(); root.selecting = true }
